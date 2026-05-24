@@ -23,6 +23,7 @@
 #include "rme/game/PlayerController.hpp"
 #include "rme/game/Level.hpp"
 #include "rme/scene/SceneFile.hpp"
+#include "rme/asset/AssetImport.hpp"
 #include "rme/geometry/ObjLoader.hpp"
 #include "rme/physics/Collision.hpp"
 
@@ -219,6 +220,20 @@ inline VkDeviceMemory gAvatarIM = VK_NULL_HANDLE;
 inline uint32_t       gAvatarIndexCount = 0;
 inline Matrix         gAvatarModel = Matrix::Identity;   // world transform this frame
 inline bool           gThirdPerson = true;               // V toggles 1st/3rd person
+
+// Textured props (RenderWare .dff + .txd) — Godot-style per-surface texture binding.
+struct GpuSurface { uint32_t firstIndex = 0, indexCount = 0; VkDescriptorSet set = VK_NULL_HANDLE; };
+struct GpuProp {
+    VkBuffer       vb = VK_NULL_HANDLE, ib = VK_NULL_HANDLE;
+    VkDeviceMemory vm = VK_NULL_HANDLE, im = VK_NULL_HANDLE;
+    uint32_t       indexCount = 0;
+    std::vector<GpuSurface>     surfaces;
+    std::vector<VkImage>        texImgs;   // owned GPU textures
+    std::vector<VkDeviceMemory> texMems;
+    std::vector<VkImageView>    texViews;
+};
+inline std::vector<GpuProp> gProps;
+inline VkDescriptorPool     gPropPool = VK_NULL_HANDLE;
 
 inline std::array<VkCommandBuffer, kFramesInFlight> gCmd{};
 inline std::array<VkSemaphore,     kFramesInFlight> gImageAvail{};

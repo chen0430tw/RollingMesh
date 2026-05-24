@@ -99,21 +99,18 @@ Container of one or more models: spheres + boxes + triangle mesh, versions
 > `assets/` and they can be implemented and verified against it — a proprietary binary
 > format can't be parsed reliably without a reference file.
 
-### Texturing imported models — the Godot way ⬜ (plan)
-How Godot does it: a mesh is split into **surfaces, one per material**; each surface is
-drawn separately, binding its material's **uniform set** (descriptor set) which carries
-that material's albedo texture (`ArrayMesh.add_surface_from_arrays` + `surface_set_material`;
-the renderer issues one draw per surface and binds the descriptor via `draw_list_bind_uniform_set`).
-RME mirrors this:
-1. **`loadDff`**: stop skipping UVs; parse each Geometry's Material List → per-material
-   texture name; emit the mesh as **surfaces** `{indexRange, textureName}` (triangles grouped
-   by material).
-2. **`loadTxd`** (done): decode → a `name → RGBA` map.
-3. Upload each referenced texture as a GPU image + a combined-image-sampler descriptor set
-   (one per texture, like `gAlbedoSet` today but per-texture).
-4. Render imported textured props as their **own objects**: per surface, bind its texture
-   descriptor + draw its index range (shading mode = textured). The baked static level stays
-   a single draw; textured props are separate per-surface draws — exactly Godot's model.
+### Texturing imported models — the Godot way ✅ (implemented)
+Modeled on Godot (mesh split into **surfaces, one per material**; one draw per surface
+binding that material's uniform set / descriptor with its albedo texture). RME:
+1. **`loadDffModel`**: keeps UVs, parses each Geometry's Material List → per-material texture
+   name, groups triangles into **surfaces** `{firstIndex, indexCount, textureName}`.
+2. **`loadTxd`**: decode → textures by name.
+3. Each referenced texture → a sampled GPU image + a combined-image-sampler descriptor set
+   (`gAlbedoSetLayout`: binding 0 = albedo, binding 1 = shadow map), deduplicated per name.
+4. The scene `prop <dff> <txd> <x> <z> <fit> [solid]` directive loads a **textured prop** —
+   its own vertex/index buffers, drawn per-surface (each binding its texture descriptor) with
+   shading **mode 6 (textured + point-light + shadow)**. The baked static level stays one draw.
+   Verified: the Sabre shows its yellow body texture, the alien its skin — lit and shadowed.
 
 ---
 

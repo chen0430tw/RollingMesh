@@ -2,6 +2,7 @@
 #include "rme/geometry/GeometryTypes.hpp"
 #include "rme/physics/Collision.hpp"
 #include <vector>
+#include <string>
 
 namespace rme {
 
@@ -19,6 +20,10 @@ struct Level {
     float             floorY = 0.0f;    // ground plane for walk-mode clamp
     bool              hasLight = false; // scene specified a static light position
     Vec3              lightPos{};       // static point-light position (if hasLight)
+
+    // Textured model props (loaded + GPU-uploaded by the viewport, not baked here).
+    struct PropPlacement { std::string dff, txd; Vec3 pos{}; float fit = 2.0f; bool solid = false; };
+    std::vector<PropPlacement> props;
 };
 
 // Append an axis-aligned box (flat-shaded, INWARD normals matching the RME

@@ -29,7 +29,8 @@ Mesh loadModelAsset(const std::string& path) {
 // CLUMP(0x10) -> GEOMETRYLIST(0x1A) -> GEOMETRY(0x0F) -> STRUCT(0x01).
 namespace {
     enum RwId : uint32_t {
-        RW_STRUCT = 0x01, RW_FRAMELIST = 0x0E, RW_GEOMETRY = 0x0F,
+        RW_STRUCT = 0x01, RW_STRING = 0x02, RW_TEXTURE = 0x06, RW_MATERIAL = 0x07,
+        RW_MATLIST = 0x08, RW_FRAMELIST = 0x0E, RW_GEOMETRY = 0x0F,
         RW_CLUMP = 0x10, RW_ATOMIC = 0x14, RW_GEOMETRYLIST = 0x1A,
     };
     // A frame transform (RW Z-up): rotation columns rx/ry/rz + translation pos.
@@ -76,15 +77,45 @@ namespace {
         }
         return false;
     }
+    // Read a RW String chunk's text (stops at the NUL terminator).
+    std::string readChunkString(Reader& r, std::streampos parentEnd) {
+        Chunk s;
+        if (!findChild(r, RW_STRING, parentEnd, s)) return {};
+        std::vector<char> buf(s.size + 1, 0);
+        r.bytes(buf.data(), s.size);
+        return std::string(buf.data());
+    }
+    // A Material chunk -> its texture name (first String inside its Texture child), or "".
+    std::string materialTexture(Reader& r, const Chunk& mat) {
+        std::streampos matEnd = r.f.tellg() + std::streamoff(mat.size);
+        Chunk ms;
+        if (!findChild(r, RW_STRUCT, matEnd, ms)) { r.f.seekg(matEnd); return {}; }
+        std::streampos structEnd = r.f.tellg() + std::streamoff(ms.size);
+        r.u32(); r.u32(); r.u32();                 // flags, color RGBA, unused
+        uint32_t textured = r.u32();
+        r.f.seekg(structEnd);                      // skip any surface props
+        std::string name;
+        if (textured) {
+            Chunk tex;
+            if (findChild(r, RW_TEXTURE, matEnd, tex)) {
+                std::streampos texEnd = r.f.tellg() + std::streamoff(tex.size);
+                Chunk ts; if (findChild(r, RW_STRUCT, texEnd, ts)) r.skip(ts.size); // filter/addressing
+                name = readChunkString(r, texEnd);
+            }
+        }
+        r.f.seekg(matEnd);     // leave the stream past this material for the next findChild
+        return name;
+    }
 }
 
-Mesh loadDff(const std::string& path) {
-    Mesh mesh;
+ImportedModel loadDffModel(const std::string& path) {
+    ImportedModel model;
+    Mesh& mesh = model.mesh;
     Reader r(path);
-    if (!r.ok()) { std::printf("[dff] cannot open %s\n", path.c_str()); return mesh; }
+    if (!r.ok()) { std::printf("[dff] cannot open %s\n", path.c_str()); return model; }
 
     Chunk clump = readHeader(r);
-    if (clump.type != RW_CLUMP) { std::printf("[dff] not a Clump (%s)\n", path.c_str()); return mesh; }
+    if (clump.type != RW_CLUMP) { std::printf("[dff] not a Clump (%s)\n", path.c_str()); return model; }
     std::streampos clumpEnd = r.f.tellg() + std::streamoff(clump.size);
 
     // --- 1. Frame List: per-frame world transforms (RW Z-up) ---
@@ -116,13 +147,14 @@ Mesh loadDff(const std::string& path) {
         }
     }
 
-    // --- 2. Geometry List: collect each geometry in its local (Z-up) space ---
-    struct Geo { std::vector<Vec3> pos, nrm; std::vector<uint32_t> idx; };
+    // --- 2. Geometry List: collect each geometry (local Z-up) + UVs + material textures ---
+    struct Tri { uint32_t v[3]; uint32_t mat; };
+    struct Geo { std::vector<Vec3> pos, nrm; std::vector<Vec2> uv; std::vector<Tri> tris; std::vector<std::string> matTex; };
     std::vector<Geo> geos;
     uint32_t rwVer = 0;
     {
         Chunk gl;
-        if (!findChild(r, RW_GEOMETRYLIST, clumpEnd, gl)) { std::printf("[dff] no GeometryList\n"); return mesh; }
+        if (!findChild(r, RW_GEOMETRYLIST, clumpEnd, gl)) { std::printf("[dff] no GeometryList\n"); return model; }
         std::streampos glEnd = r.f.tellg() + std::streamoff(gl.size);
         Chunk gls; if (findChild(r, RW_STRUCT, glEnd, gls)) r.u32();   // numGeometries
         Chunk geom;
@@ -133,27 +165,53 @@ Mesh loadDff(const std::string& path) {
             if (!findChild(r, RW_STRUCT, geomEnd, gs)) { r.f.seekg(geomEnd); geos.push_back({}); continue; }
             uint32_t flags = r.u32(), numTris = r.u32(), numVerts = r.u32(); r.u32();
             if (ver < 0x34000) { r.f32(); r.f32(); r.f32(); }
-            const bool prelit = (flags & 0x08), textured = (flags & 0x04) || (flags & 0x80);
             if (flags & 0x01000000u) { r.f.seekg(geomEnd); geos.push_back({}); continue; }   // native
-            if (prelit)   r.skip(std::streamoff(numVerts) * 4);
-            if (textured) r.skip(std::streamoff(numVerts) * 2 * 4);
-            Geo g; g.idx.reserve(numTris * 3);
+            const bool prelit = (flags & 0x08);
+            uint32_t numTexSets = (flags >> 16) & 0xFF;
+            if (numTexSets == 0) numTexSets = (flags & 0x80) ? 2u : (flags & 0x04) ? 1u : 0u;
+            Geo g;
+            if (prelit) r.skip(std::streamoff(numVerts) * 4);
+            if (numTexSets > 0) {
+                g.uv.assign(numVerts, {0,0});
+                for (uint32_t i = 0; i < numVerts; ++i) g.uv[i] = { r.f32(), r.f32() };  // set 0
+                if (numTexSets > 1) r.skip(std::streamoff(numVerts) * 2 * 4 * (numTexSets - 1));
+            }
+            g.tris.reserve(numTris);
             for (uint32_t i = 0; i < numTris; ++i) {
-                uint16_t v1 = r.u16(); uint16_t v0 = r.u16(); r.u16(); uint16_t v2 = r.u16();
-                g.idx.push_back(v0); g.idx.push_back(v1); g.idx.push_back(v2);
+                uint16_t v1 = r.u16(), v0 = r.u16(), mid = r.u16(), v2 = r.u16();
+                g.tris.push_back({ {v0, v1, v2}, mid });
             }
             r.f32(); r.f32(); r.f32(); r.f32();
             uint32_t hasV = r.u32(), hasN = r.u32();
             g.pos.assign(numVerts, {0,0,0}); g.nrm.assign(numVerts, {0,0,0});
             if (hasV) for (uint32_t i = 0; i < numVerts; ++i) g.pos[i] = {r.f32(), r.f32(), r.f32()};
             if (hasN) for (uint32_t i = 0; i < numVerts; ++i) g.nrm[i] = {r.f32(), r.f32(), r.f32()};
+
+            // Material List -> texture name per material slot.
+            Chunk ml;
+            if (findChild(r, RW_MATLIST, geomEnd, ml)) {
+                std::streampos mlEnd = r.f.tellg() + std::streamoff(ml.size);
+                Chunk mls;
+                if (findChild(r, RW_STRUCT, mlEnd, mls)) {
+                    std::streampos msEnd = r.f.tellg() + std::streamoff(mls.size);
+                    uint32_t numMat = r.u32();
+                    std::vector<int> midx(numMat);
+                    for (uint32_t i = 0; i < numMat; ++i) midx[i] = int(r.u32());
+                    r.f.seekg(msEnd);
+                    g.matTex.assign(numMat, "");
+                    for (uint32_t m = 0; m < numMat; ++m) {
+                        if (midx[m] < 0) { Chunk mat; if (findChild(r, RW_MATERIAL, mlEnd, mat)) g.matTex[m] = materialTexture(r, mat); }
+                        else if (midx[m] < int(numMat)) g.matTex[m] = g.matTex[size_t(midx[m])];
+                    }
+                }
+            }
             geos.push_back(std::move(g));
             r.f.seekg(geomEnd);
         }
         r.f.seekg(glEnd);
     }
 
-    // --- 3. Atomics: place geometry[geomIdx] at frame[frameIdx]; emit to the mesh ---
+    // --- 3. Atomics: place geometry at its frame, emit grouped-by-material surfaces ---
     auto emit = [&](const Geo& g, const Frame& w) {
         uint32_t base = uint32_t(mesh.vertices.size());
         for (size_t i = 0; i < g.pos.size(); ++i) {
@@ -161,12 +219,22 @@ Mesh loadDff(const std::string& path) {
             Vec3 n = w.applyN(g.nrm[i]);
             Vertex v;
             v.position = { p.x, p.z, -p.y };     // -> RME Y-up
-            v.normal   = { -n.x, -n.z, n.y };    // Y-up, outward -> inward
-            v.color    = {0.8f, 0.8f, 0.85f, 1.0f};
+            v.normal   = { -n.x, -n.z, n.y };
+            v.color    = {0.85f, 0.85f, 0.88f, 1.0f};
+            v.uv       = (i < g.uv.size()) ? g.uv[i] : Vec2{0,0};
             mesh.vertices.push_back(v);
         }
-        for (size_t i = 0; i + 3 <= g.idx.size(); i += 3)
-            mesh.triangles.push_back({ base + g.idx[i], base + g.idx[i+1], base + g.idx[i+2], 0 });
+        uint32_t numMat = g.matTex.empty() ? 1u : uint32_t(g.matTex.size());
+        for (uint32_t m = 0; m < numMat; ++m) {
+            uint32_t first = uint32_t(mesh.triangles.size()) * 3, count = 0;
+            for (const auto& t : g.tris)
+                if (g.matTex.empty() || t.mat == m) {
+                    mesh.triangles.push_back({ base + t.v[0], base + t.v[1], base + t.v[2], 0 });
+                    count += 3;
+                }
+            if (count > 0)
+                model.surfaces.push_back({ first, count, (m < g.matTex.size()) ? g.matTex[m] : std::string() });
+        }
     };
     int placed = 0;
     {
@@ -182,12 +250,14 @@ Mesh loadDff(const std::string& path) {
             r.f.seekg(atEnd);
         }
     }
-    if (placed == 0) { Frame id; for (const auto& g : geos) emit(g, id); }  // no atomics -> dump at origin
+    if (placed == 0) { Frame id; for (const auto& g : geos) emit(g, id); }
 
-    std::printf("[dff] %s: %zu geometries, %d atomics, %zu verts, %zu tris (RW ver 0x%05x)\n",
-                path.c_str(), geos.size(), placed, mesh.vertices.size(), mesh.triangles.size(), rwVer);
-    return mesh;
+    std::printf("[dff] %s: %zu geoms, %d atomics, %zu verts, %zu tris, %zu surfaces (RW 0x%05x)\n",
+                path.c_str(), geos.size(), placed, mesh.vertices.size(), mesh.triangles.size(), model.surfaces.size(), rwVer);
+    return model;
 }
+
+Mesh loadDff(const std::string& path) { return loadDffModel(path).mesh; }
 
 // ---- RenderWare TXD --------------------------------------------------------
 namespace {

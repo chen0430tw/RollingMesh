@@ -19,6 +19,10 @@
 out/*.bmp
 out/*.ppm
 out/txd/
+# Screenshots that contain imported GTA/RenderWare content (IP) — keep out of git
+out/v1_dff_car.png
+out/v1_alien.png
+out/v1_textured.png
 *.tmp
 
 # Downloaded CC0 test models — fetch with vulkan/assets/fetch_models.ps1

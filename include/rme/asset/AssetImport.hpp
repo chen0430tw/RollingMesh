@@ -20,6 +20,16 @@ Mesh loadModelAsset(const std::string& path);
 // real .dff from a GTA install. Returns empty mesh on failure.
 Mesh loadDff(const std::string& path);
 
+// A material group within an imported model: an index range into the mesh's
+// triangle list (in indices, i.e. triangles*3) + the texture name it uses.
+struct ModelSurface { uint32_t firstIndex = 0, indexCount = 0; std::string texture; };
+struct ImportedModel { Mesh mesh; std::vector<ModelSurface> surfaces; };
+
+// Full RenderWare DFF import: keeps UVs, parses material lists -> per-material
+// texture names, and groups triangles into surfaces (for per-material texturing,
+// Godot-style). loadDff() above is a thin wrapper returning just the merged mesh.
+ImportedModel loadDffModel(const std::string& path);
+
 // A decoded texture from a RenderWare .txd (RGBA8, top-down rows).
 struct TxdTexture {
     std::string           name;

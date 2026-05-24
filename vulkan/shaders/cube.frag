@@ -64,8 +64,8 @@ void main() {
     } else if (mode == 4) {
         c = texture(albedoTex, vUV).rgb * (0.30 + 0.70 * lam);
     } else {
-        // Mode 5: real point light, Blinn-Phong with distance attenuation.
-        vec3  albedo  = vColor;
+        // Mode 5: vertex-color lit. Mode 6: textured lit (albedo from albedoTex).
+        vec3  albedo  = (mode >= 6) ? texture(albedoTex, vUV).rgb : vColor;
         vec3  toLight = pc.lightPos.xyz - vWorldPos;
         float dist    = length(toLight);
         vec3  L       = toLight / max(dist, 1e-4);

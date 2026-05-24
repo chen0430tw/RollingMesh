@@ -24,9 +24,10 @@ model assets/spot.obj     1.5  -3.0   2.4   0.95 0.85 0.78   solid
 model assets/suzanne.obj -3.5   2.5   2.0   0.80 0.72 0.30   solid
 model assets/teapot.obj   3.5  -2.0   2.2   0.55 0.78 0.88   solid
 
-# --- RenderWare .dff import (GTA, Z-up auto-converted to Y-up) ---
-model assets/Cholo_Sabre/cholsabr.dff   0.0  0.0   3.6   0.72 0.24 0.20   solid
-model assets/GTA3IMG/ALI0.dff          -2.0  0.5   2.6   0.45 0.85 0.50   solid
+# --- RenderWare textured props (.dff model + .txd textures, per-material surfaces) ---
+# prop <dff> <txd> <x> <z> <fit> [solid]
+prop assets/Cholo_Sabre/cholsabr.dff assets/Cholo_Sabre/cholsabr.txd   0.0  0.0  3.6  solid
+prop assets/GTA3IMG/ALI0.dff         assets/GTA3IMG/ALI0.txd          -2.0  0.5  2.6  solid
 
 # --- goal: glowing pad + win trigger (cx cz) ---
 goal 5.2 5.2

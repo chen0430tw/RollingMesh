@@ -698,6 +698,123 @@ void createAlbedoTexture() {
     std::printf("[info] albedo texture ready: %dx%d (mode 5 = textured)\n", TW, TH);
 }
 
+// Create a sampled GPU texture from RGBA8 pixels (linear host-visible, like the albedo).
+void createSampledImage(const std::vector<uint8_t>& rgba, int w, int h,
+                        VkImage& img, VkDeviceMemory& mem, VkImageView& view) {
+    VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ii.imageType = VK_IMAGE_TYPE_2D; ii.format = VK_FORMAT_R8G8B8A8_UNORM;
+    ii.extent = {uint32_t(w), uint32_t(h), 1}; ii.mipLevels = 1; ii.arrayLayers = 1;
+    ii.samples = VK_SAMPLE_COUNT_1_BIT; ii.tiling = VK_IMAGE_TILING_LINEAR;
+    ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT; ii.initialLayout = VK_IMAGE_LAYOUT_PREINITIALIZED;
+    VK_CHECK(vkCreateImage(gDevice, &ii, nullptr, &img));
+    VkMemoryRequirements req{}; vkGetImageMemoryRequirements(gDevice, img, &req);
+    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = findMemoryType(req.memoryTypeBits,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    VK_CHECK(vkAllocateMemory(gDevice, &ai, nullptr, &mem));
+    VK_CHECK(vkBindImageMemory(gDevice, img, mem, 0));
+    VkImageSubresource sr{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
+    VkSubresourceLayout sl{}; vkGetImageSubresourceLayout(gDevice, img, &sr, &sl);
+    void* dst = nullptr; VK_CHECK(vkMapMemory(gDevice, mem, 0, req.size, 0, &dst));
+    for (int y = 0; y < h; ++y)
+        std::memcpy(static_cast<uint8_t*>(dst) + size_t(y)*sl.rowPitch, rgba.data() + size_t(y)*w*4, size_t(w)*4);
+    vkUnmapMemory(gDevice, mem);
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = img; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = VK_FORMAT_R8G8B8A8_UNORM;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VK_CHECK(vkCreateImageView(gDevice, &vi, nullptr, &view));
+    // PREINITIALIZED -> GENERAL one-shot.
+    VkCommandBufferAllocateInfo cba{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    cba.commandPool = gCmdPool; cba.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; cba.commandBufferCount = 1;
+    VkCommandBuffer cb; VK_CHECK(vkAllocateCommandBuffers(gDevice, &cba, &cb));
+    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    VK_CHECK(vkBeginCommandBuffer(cb, &bi));
+    VkImageMemoryBarrier mb{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    mb.oldLayout = VK_IMAGE_LAYOUT_PREINITIALIZED; mb.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    mb.srcQueueFamilyIndex = mb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    mb.image = img; mb.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    mb.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,0,nullptr,0,nullptr,1,&mb);
+    VK_CHECK(vkEndCommandBuffer(cb));
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount = 1; si.pCommandBuffers = &cb;
+    VK_CHECK(vkQueueSubmit(gQueue, 1, &si, VK_NULL_HANDLE)); vkQueueWaitIdle(gQueue);
+    vkFreeCommandBuffers(gDevice, gCmdPool, 1, &cb);
+}
+
+// Build GPU textured props from the scene's prop placements (Godot-style: each
+// material surface gets its own texture descriptor set, drawn separately).
+void createProps() {
+    if (gLevel.props.empty()) return;
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 256};
+    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pi.maxSets = 128; pi.poolSizeCount = 1; pi.pPoolSizes = &ps;
+    VK_CHECK(vkCreateDescriptorPool(gDevice, &pi, nullptr, &gPropPool));
+
+    auto lower = [](std::string s){ for (char& c : s) c = char(std::tolower((unsigned char)c)); return s; };
+
+    for (const auto& pp : gLevel.props) {
+        rme::ImportedModel m = rme::loadDffModel(pp.dff);
+        if (m.mesh.vertices.empty()) { std::printf("[prop] %s empty, skipping\n", pp.dff.c_str()); continue; }
+
+        // Fit to size + drop on floor (same transform as appendModelOnFloor), in place.
+        rme::AABB b = rme::meshAABB(m.mesh);
+        rme::Vec3 size = b.mx - b.mn;
+        float maxDim = std::max(size.x, std::max(size.y, size.z));
+        float s = (maxDim > 1e-6f) ? pp.fit / maxDim : 1.0f;
+        rme::Vec3 ctr = (b.mn + b.mx) * 0.5f;
+        float bottom = (b.mn.y - ctr.y) * s;
+        rme::Vec3 trans{ pp.pos.x, gLevel.floorY - bottom, pp.pos.z };
+        for (auto& v : m.mesh.vertices) v.position = (v.position - ctr) * s + trans;
+        if (pp.solid) gLevel.colliders.push_back({ (b.mn - ctr)*s + trans, (b.mx - ctr)*s + trans });
+
+        std::vector<rme::TxdTexture> texs = rme::loadTxd(pp.txd);
+
+        GpuProp prop;
+        std::vector<uint32_t> idx; idx.reserve(m.mesh.triangles.size()*3);
+        for (const auto& t : m.mesh.triangles) { idx.push_back(t.a); idx.push_back(t.b); idx.push_back(t.c); }
+        prop.indexCount = uint32_t(idx.size());
+        createHostBuffer(VkDeviceSize(m.mesh.vertices.size()*sizeof(rme::Vertex)),
+                         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, prop.vb, prop.vm, m.mesh.vertices.data());
+        createHostBuffer(VkDeviceSize(idx.size()*sizeof(uint32_t)),
+                         VK_BUFFER_USAGE_INDEX_BUFFER_BIT, prop.ib, prop.im, idx.data());
+
+        std::vector<std::pair<std::string, VkDescriptorSet>> setByTex;   // dedup per texture name
+        for (const auto& surf : m.surfaces) {
+            VkDescriptorSet set = VK_NULL_HANDLE;
+            std::string key = lower(surf.texture);
+            for (auto& kv : setByTex) if (kv.first == key) { set = kv.second; break; }
+            if (set == VK_NULL_HANDLE) {
+                VkImageView texView = gAlbedoView;   // fallback: procedural albedo
+                for (const auto& tx : texs)
+                    if (!tx.rgba.empty() && lower(tx.name) == key) {
+                        VkImage ti; VkDeviceMemory tm; VkImageView tv;
+                        createSampledImage(tx.rgba, tx.width, tx.height, ti, tm, tv);
+                        prop.texImgs.push_back(ti); prop.texMems.push_back(tm); prop.texViews.push_back(tv);
+                        texView = tv; break;
+                    }
+                VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+                da.descriptorPool = gPropPool; da.descriptorSetCount = 1; da.pSetLayouts = &gAlbedoSetLayout;
+                VK_CHECK(vkAllocateDescriptorSets(gDevice, &da, &set));
+                VkDescriptorImageInfo a{gAlbedoSampler, texView, VK_IMAGE_LAYOUT_GENERAL};
+                VkDescriptorImageInfo sh{gShadowSampler, gShadowView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                VkWriteDescriptorSet w[2]{};
+                w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; w[0].dstSet=set; w[0].dstBinding=0; w[0].descriptorCount=1;
+                w[0].descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[0].pImageInfo=&a;
+                w[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; w[1].dstSet=set; w[1].dstBinding=1; w[1].descriptorCount=1;
+                w[1].descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[1].pImageInfo=&sh;
+                vkUpdateDescriptorSets(gDevice, 2, w, 0, nullptr);
+                setByTex.push_back({key, set});
+            }
+            prop.surfaces.push_back({ surf.firstIndex, surf.indexCount, set });
+        }
+        std::printf("[prop] %s: %u idx, %zu surfaces, %zu textures uploaded\n",
+                    pp.dff.c_str(), prop.indexCount, prop.surfaces.size(), prop.texImgs.size());
+        gProps.push_back(std::move(prop));
+    }
+}
+
 void createPipeline() {
     VkShaderModule vert = loadShader("shaders/cube.vert.spv");
     VkShaderModule frag = loadShader("shaders/cube.frag.spv");
@@ -1246,6 +1363,13 @@ void recordCube(VkCommandBuffer cmd, uint32_t imageIndex, const PushConstants& p
             vkCmdBindIndexBuffer(cmd, gAvatarIB, 0, VK_INDEX_TYPE_UINT32);
             vkCmdDrawIndexed(cmd, gAvatarIndexCount, 1, 0, 0, 0);
         }
+        for (const auto& prop : gProps) {           // props cast shadows too (world-space, identity model)
+            vkCmdPushConstants(cmd, gShadowPipeLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowPush), &sp);
+            VkDeviceSize po = 0;
+            vkCmdBindVertexBuffers(cmd, 0, 1, &prop.vb, &po);
+            vkCmdBindIndexBuffer(cmd, prop.ib, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(cmd, prop.indexCount, 1, 0, 0, 0);
+        }
         vkCmdEndRenderPass(cmd);
     }
 
@@ -1321,6 +1445,22 @@ void recordCube(VkCommandBuffer cmd, uint32_t imageIndex, const PushConstants& p
             vkCmdBindVertexBuffers(cmd, 0, 1, &gAvatarVB, &ao);
             vkCmdBindIndexBuffer(cmd, gAvatarIB, 0, VK_INDEX_TYPE_UINT32);
             vkCmdDrawIndexed(cmd, gAvatarIndexCount, 1, 0, 0, 0);
+        }
+        // Textured props: per-surface texture binding (Godot-style), textured-lit (mode 6).
+        if (gLevelMode) {
+            PushConstants ppc = pc;                 // mvp = viewProj, model = identity (props are world-space)
+            ppc.params[0] = 6.0f;
+            for (const auto& prop : gProps) {
+                VkDeviceSize po = 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &prop.vb, &po);
+                vkCmdBindIndexBuffer(cmd, prop.ib, 0, VK_INDEX_TYPE_UINT32);
+                for (const auto& surf : prop.surfaces) {
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gPipelineLayout, 0, 1, &surf.set, 0, nullptr);
+                    vkCmdPushConstants(cmd, gPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                                       0, sizeof(PushConstants), &ppc);
+                    vkCmdDrawIndexed(cmd, surf.indexCount, 1, surf.firstIndex, 0, 0);
+                }
+            }
         }
     }
 
@@ -1442,6 +1582,16 @@ void cleanup() {
     if (gAvatarVM) vkFreeMemory(gDevice, gAvatarVM, nullptr);
     if (gAvatarIB) vkDestroyBuffer(gDevice, gAvatarIB, nullptr);
     if (gAvatarIM) vkFreeMemory(gDevice, gAvatarIM, nullptr);
+    for (auto& prop : gProps) {
+        if (prop.vb) vkDestroyBuffer(gDevice, prop.vb, nullptr);
+        if (prop.vm) vkFreeMemory(gDevice, prop.vm, nullptr);
+        if (prop.ib) vkDestroyBuffer(gDevice, prop.ib, nullptr);
+        if (prop.im) vkFreeMemory(gDevice, prop.im, nullptr);
+        for (auto v : prop.texViews) vkDestroyImageView(gDevice, v, nullptr);
+        for (auto i : prop.texImgs)  vkDestroyImage(gDevice, i, nullptr);
+        for (auto m : prop.texMems)  vkFreeMemory(gDevice, m, nullptr);
+    }
+    if (gPropPool) vkDestroyDescriptorPool(gDevice, gPropPool, nullptr);
     if (gVertexBuffer) vkDestroyBuffer(gDevice, gVertexBuffer, nullptr);
     if (gVertexMemory) vkFreeMemory(gDevice, gVertexMemory, nullptr);
     if (gIndexBuffer)  vkDestroyBuffer(gDevice, gIndexBuffer, nullptr);
@@ -1517,6 +1667,7 @@ int main() {
     writePostDescriptors();     // point post sets at the scene/bloom image views
     createHud(); createHudPipeline();
     createMeshResources();
+    createProps();              // textured RenderWare props (.dff + .txd)
 
     // Build per-face cluster bounds/cone once (cube local space) for cone culling.
     gClusters = rme::buildClusters(rme::makeCubeMesh());
