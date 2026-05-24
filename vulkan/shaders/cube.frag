@@ -64,24 +64,47 @@ void main() {
     } else if (mode == 4) {
         c = texture(albedoTex, vUV).rgb * (0.30 + 0.70 * lam);
     } else {
-        // Mode 5: vertex-color lit. Mode 6: textured lit (albedo from albedoTex).
+        // Lit (mode 5 = vertex color, mode 6 = textured). PBR when params.w>0.5,
+        // else Blinn-Phong. metallic = lightPos.w, roughness = eyePos.w.
         vec3  albedo  = (mode >= 6) ? texture(albedoTex, vUV).rgb : vColor;
         vec3  toLight = pc.lightPos.xyz - vWorldPos;
         float dist    = length(toLight);
         vec3  L       = toLight / max(dist, 1e-4);
-        vec3  V        = normalize(pc.eyePos.xyz - vWorldPos);
-        vec3  H        = normalize(L + V);
+        vec3  V       = normalize(pc.eyePos.xyz - vWorldPos);
+        vec3  H       = normalize(L + V);
+        float ndl     = max(dot(N, L), 0.0);
+        float atten   = 1.0 / (1.0 + 0.06 * dist + 0.018 * dist * dist);
+        float sh      = (pc.params.z > 0.5) ? shadowFactor(vWorldPos, ndl) : 1.0;
+        vec3  lightCol = vec3(1.0, 0.96, 0.88) * 3.0;
 
-        float diff  = max(dot(N, L), 0.0);
-        float spec  = (diff > 0.0) ? pow(max(dot(N, H), 0.0), 56.0) : 0.0;
-        float atten = 1.0 / (1.0 + 0.06 * dist + 0.018 * dist * dist);
-
-        float sh = (pc.params.z > 0.5) ? shadowFactor(vWorldPos, diff) : 1.0;
-
-        vec3 lightCol = vec3(1.0, 0.96, 0.88);
-        vec3 ambient  = albedo * vec3(0.14, 0.15, 0.18);          // cool fill (unshadowed)
-        vec3 lit      = (albedo * diff + vec3(0.9) * spec) * lightCol * atten * 3.0 * sh;
-        c = ambient + lit;        // linear HDR; composite pass tonemaps + gamma
+        if (pc.params.w > 0.5) {
+            // --- Physically-based (Cook-Torrance GGX) + procedural-env IBL ---
+            float metallic = clamp(pc.lightPos.w, 0.0, 1.0);
+            float rough    = clamp(pc.eyePos.w, 0.04, 1.0);
+            float ndv = max(dot(N, V), 1e-4), ndh = max(dot(N, H), 0.0), vdh = max(dot(V, H), 0.0);
+            vec3  F0  = mix(vec3(0.04), albedo, metallic);
+            float a = rough*rough, a2 = a*a;
+            float dn = ndh*ndh*(a2 - 1.0) + 1.0;
+            float NDF = a2 / (3.14159265 * dn * dn);
+            float k = (rough + 1.0); k = k*k/8.0;
+            float G = (ndv/(ndv*(1.0-k)+k)) * (ndl/(ndl*(1.0-k)+k));
+            vec3  F = F0 + (1.0 - F0) * pow(1.0 - vdh, 5.0);
+            vec3  spec = (NDF * G * F) / (4.0 * ndv * ndl + 1e-4);
+            vec3  kd = (1.0 - F) * (1.0 - metallic);
+            vec3  Lo = (kd * albedo / 3.14159265 + spec) * lightCol * ndl * atten * sh;
+            // Procedural environment: sky gradient sampled by N (irradiance) and R (reflection).
+            vec3 R   = reflect(-V, N);
+            vec3 sky = mix(vec3(0.16,0.18,0.22), vec3(0.45,0.55,0.75), clamp(R.y*0.5+0.5, 0.0, 1.0));
+            vec3 irr = mix(vec3(0.09,0.10,0.12), vec3(0.22,0.26,0.34), clamp(N.y*0.5+0.5, 0.0, 1.0));
+            vec3 Fa  = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - ndv, 5.0);
+            vec3 amb = (1.0 - Fa)*(1.0 - metallic) * albedo * irr + Fa * sky;
+            c = amb + Lo;
+        } else {
+            // --- Blinn-Phong (legacy / "no PBR" comparison baseline) ---
+            float spec = (ndl > 0.0) ? pow(max(dot(N, H), 0.0), 56.0) : 0.0;
+            vec3 ambient = albedo * vec3(0.14, 0.15, 0.18);
+            c = ambient + (albedo * ndl + vec3(0.9) * spec) * lightCol * atten * sh;
+        }
     }
     outColor = vec4(c * brightness, 1.0);
 }

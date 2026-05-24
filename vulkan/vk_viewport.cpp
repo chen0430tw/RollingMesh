@@ -29,6 +29,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             else if (wp == 'V') { gThirdPerson = !gThirdPerson; std::printf("[view] %s\n", gThirdPerson ? "third-person" : "first-person"); }
             else if (wp == 'H') { gShadows = !gShadows; std::printf("[shadow] %s\n", gShadows ? "on" : "off"); }
             else if (wp == 'B') { gBloom = !gBloom; std::printf("[bloom] %s\n", gBloom ? "on" : "off"); }
+            else if (wp == 'J') { gPBR = !gPBR; std::printf("[pbr] %s\n", gPBR ? "on" : "off"); }
             return 0;
     }
     return DefWindowProc(hwnd, msg, wp, lp);
@@ -782,6 +783,7 @@ void createProps() {
         std::vector<rme::TxdTexture> texs = rme::loadTxd(pp.txd);
 
         GpuProp prop;
+        prop.metallic = pp.metallic; prop.roughness = pp.roughness;
         std::vector<uint32_t> idx; idx.reserve(m.mesh.triangles.size()*3);
         for (const auto& t : m.mesh.triangles) { idx.push_back(t.a); idx.push_back(t.b); idx.push_back(t.c); }
         prop.indexCount = uint32_t(idx.size());
@@ -1166,7 +1168,7 @@ void updateHud(int f) {
             std::snprintf(line, sizeof(line), "GPU MESH-SHADER: task-shader cone culling %u meshlets (VK_EXT_mesh_shader)", gMeshletCount);
             rme::drawText(img, 10, 74, line, Color{0.55f,0.85f,0.55f,1.0f}, 1);
         }
-        rme::drawText(img, 10, 96, "WASD/QE arrows 1-6 F=fly/walk V=view H=shadow B=bloom M=MVDG P=pages ESC", mute, 1);
+        rme::drawText(img, 10, 96, "WASD arrows 1-6 F=fly/walk V=view H=shadow B=bloom J=PBR M=MVDG P=pages ESC", mute, 1);
         img.fillRect(0, kHudH - 3, kHudW, 3, accent);              // bottom accent bar
         img.toRGBA8(rgba);
     }
@@ -1458,9 +1460,11 @@ void recordCube(VkCommandBuffer cmd, uint32_t imageIndex, const PushConstants& p
         }
         // Textured props: per-surface texture binding (Godot-style), textured-lit (mode 6).
         if (gLevelMode) {
-            PushConstants ppc = pc;                 // mvp = viewProj, model = identity (props are world-space)
-            ppc.params[0] = 6.0f;
             for (const auto& prop : gProps) {
+                PushConstants ppc = pc;             // mvp = viewProj, model = identity (props are world-space)
+                ppc.params[0] = 6.0f;               // textured-lit
+                ppc.lightPos[3] = prop.metallic;    // PBR material params
+                ppc.eyePos[3]   = prop.roughness;
                 VkDeviceSize po = 0;
                 vkCmdBindVertexBuffers(cmd, 0, 1, &prop.vb, &po);
                 vkCmdBindIndexBuffer(cmd, prop.ib, 0, VK_INDEX_TYPE_UINT32);
@@ -1718,6 +1722,7 @@ int main() {
     const bool  gShotOver  = []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "over") == 0; }();
     const uint64_t kShotFrame = 45;
     gCapturePath = gShotPath;
+    if (const char* p = std::getenv("RME_PBR")) gPBR = (p[0] != '0');   // comparison override
 
     auto t0 = std::chrono::high_resolution_clock::now();
     auto last = t0, lastReport = t0; uint64_t frames = 0;
@@ -1853,8 +1858,10 @@ int main() {
         pc.params[0] = float(gMode);
         pc.params[1] = 1.0f;
         pc.params[2] = (gShadows && gLevelMode) ? 1.0f : 0.0f;
-        pc.lightPos[0] = lightPos.x; pc.lightPos[1] = lightPos.y; pc.lightPos[2] = lightPos.z; pc.lightPos[3] = 1.0f;
-        pc.eyePos[0]   = camEye.x;   pc.eyePos[1]   = camEye.y;   pc.eyePos[2]   = camEye.z;   pc.eyePos[3]   = 1.0f;
+        pc.params[3] = gPBR ? 1.0f : 0.0f;
+        // lightPos.w = metallic, eyePos.w = roughness (level is matte dielectric).
+        pc.lightPos[0] = lightPos.x; pc.lightPos[1] = lightPos.y; pc.lightPos[2] = lightPos.z; pc.lightPos[3] = 0.0f;
+        pc.eyePos[0]   = camEye.x;   pc.eyePos[1]   = camEye.y;   pc.eyePos[2]   = camEye.z;   pc.eyePos[3]   = 0.85f;
         gCaptureNow = (gShotPath && gFrame == kShotFrame);
         drawFrame(pc);
         if (gCaptureNow) gQuit = true;

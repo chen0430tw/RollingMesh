@@ -56,9 +56,9 @@ bool loadScene(const std::string& path, Level& lv) {
                 } else std::printf("[scene] model '%s' missing/empty (line %d)\n", objp.c_str(), lineNo);
             } else std::printf("[scene] bad 'model' (line %d)\n", lineNo);
         } else if (cmd == "prop") {
-            // prop <dff> <txd> <x> <z> <fit> [solid]  — textured model (GPU-loaded by viewport)
+            // prop <dff> <txd> <x> <z> <fit> <metallic> <roughness> [solid]
             Level::PropPlacement pp; float x = 0, z = 0; std::string flag;
-            if (ss >> pp.dff >> pp.txd >> x >> z >> pp.fit) {
+            if (ss >> pp.dff >> pp.txd >> x >> z >> pp.fit >> pp.metallic >> pp.roughness) {
                 ss >> flag; pp.pos = { x, lv.floorY, z }; pp.solid = (flag == "solid");
                 lv.props.push_back(pp);
             } else std::printf("[scene] bad 'prop' (line %d)\n", lineNo);

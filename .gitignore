@@ -23,6 +23,7 @@ out/txd/
 out/v1_dff_car.png
 out/v1_alien.png
 out/v1_textured.png
+out/cmp_*.png
 *.tmp
 
 # Downloaded CC0 test models — fetch with vulkan/assets/fetch_models.ps1

@@ -220,6 +220,7 @@ inline VkDeviceMemory gAvatarIM = VK_NULL_HANDLE;
 inline uint32_t       gAvatarIndexCount = 0;
 inline Matrix         gAvatarModel = Matrix::Identity;   // world transform this frame
 inline bool           gThirdPerson = true;               // V toggles 1st/3rd person
+inline bool           gPBR         = true;               // J toggles PBR vs Blinn-Phong
 
 // Textured props (RenderWare .dff + .txd) — Godot-style per-surface texture binding.
 struct GpuSurface { uint32_t firstIndex = 0, indexCount = 0; VkDescriptorSet set = VK_NULL_HANDLE; };
@@ -227,6 +228,7 @@ struct GpuProp {
     VkBuffer       vb = VK_NULL_HANDLE, ib = VK_NULL_HANDLE;
     VkDeviceMemory vm = VK_NULL_HANDLE, im = VK_NULL_HANDLE;
     uint32_t       indexCount = 0;
+    float          metallic = 0.0f, roughness = 0.6f;
     std::vector<GpuSurface>     surfaces;
     std::vector<VkImage>        texImgs;   // owned GPU textures
     std::vector<VkDeviceMemory> texMems;
