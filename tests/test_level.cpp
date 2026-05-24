@@ -71,6 +71,22 @@ int main() {
         check(!stuck(lv, p), "player no longer stuck after wall push-out");
     }
 
+    // Walking player vs a knee-high obstacle: an eye-height sphere alone misses
+    // it (the bug the user hit), but clamping the test sphere's Y into the box's
+    // height range (the capsule fix) blocks horizontally.
+    {
+        AABB low{{-0.5f, 0.0f, 2.0f}, {0.5f, 0.8f, 3.0f}};   // top at 0.8m
+        Vec3 eye{0.0f, 1.6f, 1.7f};                          // just outside the near face, eye above the box
+        Vec3 p;
+        bool naive = sphereVsAABB(Sphere{eye, 0.45f}, low, p);
+        Vec3 c = eye; c.y = (c.y > low.mx.y) ? low.mx.y : (c.y < low.mn.y ? low.mn.y : c.y);
+        Vec3 push;
+        bool capsule = sphereVsAABB(Sphere{c, 0.45f}, low, push);
+        check(!naive, "eye-height sphere misses a knee-high obstacle (the reported bug)");
+        check(capsule && std::fabs(push.z) > 0.0f && std::fabs(push.y) < 1.0f,
+              "capsule clamp blocks the low obstacle horizontally");
+    }
+
     std::printf(failures == 0 ? "[OK] all level tests passed\n"
                               : "[FAIL] %d test(s) failed\n", failures);
     return failures == 0 ? 0 : 1;

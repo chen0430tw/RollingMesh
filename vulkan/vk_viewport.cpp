@@ -1584,10 +1584,17 @@ int main() {
             float floorEye = gFloorY + gEyeHeight;
             if (gPlayer.position.y < floorEye) gPlayer.position.y = floorEye;
             gHitObstacle = false;
+            // Treat the player as a vertical capsule: clamp the test sphere's Y into
+            // each box's height range so floor-resting obstacles block by footprint
+            // (a single eye-height sphere would miss anything shorter than ~1.2m),
+            // and resolve horizontally only so we never get popped up/down.
             auto resolve = [&](const rme::AABB& box) {
-                rme::Sphere s{gPlayer.position, gPlayer.radius};
+                rme::Vec3 c = gPlayer.position;
+                c.y = std::clamp(c.y, box.mn.y, box.mx.y);
+                rme::Sphere s{c, gPlayer.radius};
                 rme::Vec3 push;
                 if (rme::sphereVsAABB(s, box, push)) {
+                    push.y = 0.0f;
                     gPlayer.position = gPlayer.position + push;   // re-resolve per box
                     gHitObstacle = true;
                 }
