@@ -54,7 +54,11 @@ periphery is opened.
   subsystem (CORE/moat) extracted out of `vk_viewport.cpp` into its own file,
   textually `#include`d (single TU, behavior-identical). This is the first file
   drawn on the open/core line: a public viewer build swaps it for a stub.
-- [ ] Next: extract MVDG overlay + cone-cull visualizers into `viewport/moat_viewer.inc`.
+- [x] **`vulkan/viewport/moat_viewer.inc`** — MVDG dilution-grid overlay (`updateMvdg`)
+  extracted out of `vk_viewport.cpp` (same TU, behavior-identical, build + validation
+  verified). Second file on the open/core line.
+- [ ] Next: wrap the loop-embedded cone-cull + MVDG bbox-projection blocks into
+  functions and move them into `moat_viewer.inc` too (currently still inline in main).
 - [ ] Then: lift shared state into a header and split the open renderer into real TUs.
 
 ## Planned modularization (maintainability)

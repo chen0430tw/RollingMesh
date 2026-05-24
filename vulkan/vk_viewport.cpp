@@ -1328,76 +1328,7 @@ void updateHud(int f) {
         std::memcpy(dst + size_t(y) * gHud[f].rowPitch, rgba.data() + size_t(y) * srcPitch, srcPitch);
 }
 
-void updateMvdg(int f) {
-    using rme::Color;
-    auto heat = [](float t) -> Color {
-        t = std::clamp(t, 0.0f, 1.0f);
-        if (t < 0.5f) { float u = t * 2.0f; return {0.15f + 0.6f*u, 0.70f + 0.15f*u, 0.25f, 1}; }
-        float u = (t - 0.5f) * 2.0f; return {0.85f + 0.10f*u, 0.85f - 0.70f*u, 0.20f, 1};
-    };
-    const Color panelBg{0.13f, 0.15f, 0.20f, 0.96f};            // lighter so it reads against the dark scene
-    const Color accent {0.34f, 0.72f, 0.92f, 1.0f};
-    const Color frame  {0.45f, 0.55f, 0.68f, 1.0f};
-    static rme::Image img(kMvdgW, kMvdgH, panelBg);   // persistent — avoid per-frame heap churn
-    static std::vector<uint8_t> rgba;
-    using clk = std::chrono::steady_clock;
-    static auto lastDraw = clk::now(); static bool firstDraw = true;
-    auto nowD = clk::now();
-    if (firstDraw || std::chrono::duration<float>(nowD - lastDraw).count() > (1.0f/30.0f)) {  // ~30 Hz
-        firstDraw = false; lastDraw = nowD;
-        img.clear(panelBg);
-        const int titleH = kMvdgTitleH;
-        img.fillRect(0, 0, kMvdgW, 4, accent);                       // top accent bar
-        img.drawRect(0, 0, kMvdgW, kMvdgH, frame);                   // panel border
-        const Color cellBorder{0.30f, 0.36f, 0.46f, 0.9f};
-
-        if (gPageMode) {
-            // Page residency grid (kPageGridN x kPageGridN), state-colored.
-            rme::drawText(img, 8, 9, "Page Residency (5x5)", accent, 1);
-            int cell = std::min(kMvdgW / kPageGridN, (kMvdgH - titleH) / kPageGridN);
-            int ox = (kMvdgW - cell * kPageGridN) / 2;
-            int oy = titleH + ((kMvdgH - titleH) - cell * kPageGridN) / 2;
-            for (int i = 0; i < int(gPages.size()) && i < kPageCount; ++i) {
-                int gx = i % kPageGridN, gy = i / kPageGridN;
-                Color sc;
-                switch (gPages[size_t(i)].state) {
-                    case rme::RMEResidencyState::Resident:       sc = {0.34f,0.72f,0.42f,0.95f}; break; // green
-                    case rme::RMEResidencyState::Streaming:      sc = {0.92f,0.55f,0.20f,0.95f}; break; // orange
-                    case rme::RMEResidencyState::EvictCandidate: sc = {0.85f,0.35f,0.30f,0.95f}; break; // red
-                    default:                                     sc = {0.26f,0.28f,0.33f,0.95f}; break; // gray
-                }
-                int cx = ox + gx*cell, cy = oy + gy*cell;
-                img.fillRect(cx + 1, cy + 1, cell - 2, cell - 2, sc);
-                img.drawRect(cx, cy, cell, cell, cellBorder);
-            }
-        } else {
-            rme::drawText(img, 8, 9, "MVDG Dilution Grid (9x6)", accent, 1);
-            const float minU = gCubeBBox[0], minV = gCubeBBox[1], maxU = gCubeBBox[2], maxV = gCubeBBox[3];
-            float sum = 0.0f; int cnt = 0;
-            for (int j = 0; j < kMvdgRows; ++j) {
-                for (int i = 0; i < kMvdgCols; ++i) {
-                    float cu = (i + 0.5f) / kMvdgCols, cv = (j + 0.5f) / kMvdgRows;
-                    float dx = std::max({minU - cu, 0.0f, cu - maxU});
-                    float dy = std::max({minV - cv, 0.0f, cv - maxV});
-                    float dist = std::sqrt(dx*dx + dy*dy);
-                    float D = std::clamp(0.06f + dist * 3.4f, 0.0f, 1.0f);
-                    sum += D; ++cnt;
-                    int cx = i*kMvdgCell, cy = titleH + j*kMvdgCell;
-                    Color hc = heat(D); hc.a = 0.95f;
-                    img.fillRect(cx + 1, cy + 1, kMvdgCell - 2, kMvdgCell - 2, hc);
-                    img.drawRect(cx, cy, kMvdgCell, kMvdgCell, cellBorder);
-                }
-            }
-            gFrameDilution = cnt ? sum / cnt : 0.0f;
-        }
-        img.toRGBA8(rgba);
-    }
-
-    auto* dst = static_cast<uint8_t*>(gMvdg[f].mapped);
-    const size_t srcPitch = size_t(kMvdgW) * 4;
-    for (int y = 0; y < kMvdgH; ++y)
-        std::memcpy(dst + size_t(y) * gMvdg[f].rowPitch, rgba.data() + size_t(y) * srcPitch, srcPitch);
-}
+#include "viewport/moat_viewer.inc"   // CORE/moat: MVDG dilution overlay (private)
 
 void createMeshResources() {
     if (!gMeshSupported) return;
