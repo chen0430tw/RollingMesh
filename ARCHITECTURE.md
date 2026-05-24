@@ -48,9 +48,18 @@ periphery is opened.
 > cone-cull). To open a viewer, the moat pieces must first be extracted behind an
 > interface (see "Planned modularization"). Until then the whole viewport stays CORE.
 
+## Modularization progress
+
+- [x] **`vulkan/viewport/page_streaming.inc`** — the DPA page-streaming residency
+  subsystem (CORE/moat) extracted out of `vk_viewport.cpp` into its own file,
+  textually `#include`d (single TU, behavior-identical). This is the first file
+  drawn on the open/core line: a public viewer build swaps it for a stub.
+- [ ] Next: extract MVDG overlay + cone-cull visualizers into `viewport/moat_viewer.inc`.
+- [ ] Then: lift shared state into a header and split the open renderer into real TUs.
+
 ## Planned modularization (maintainability)
 
-`vulkan/vk_viewport.cpp` (~1900 lines) should be split into translation units:
+`vulkan/vk_viewport.cpp` (~1860 lines) should be split into translation units:
 - `vk_context.*` — instance/device/swapchain/sync
 - `vk_targets.*` — MSAA/HDR/depth/shadow images + render passes + framebuffers
 - `vk_pipelines.*` — scene / shadow / post pipelines + descriptors
