@@ -71,11 +71,20 @@ periphery is opened.
     no-ops `updatePageStreaming`/`updateMvdg`/`computeConeCull`/`computeMvdgBBox`/page funcs.
   Build (build_viewport.bat + CMake) + validation verified after the split.
 
-## Building an open (public) viewer later
+## Building an open (public) viewer — IMPLEMENTED & VERIFIED
 
-Compile `vk_viewport.cpp` + the open `src/` libs WITHOUT `viewer_moat.cpp`, and add a
-tiny `viewer_moat_stub.cpp` that defines the eight `rmevk::` moat entry points as no-ops
-(and forces gPageMode/gShowMvdg/gMeshMode off). Nothing else changes.
+`vulkan/viewer_moat_stub.cpp` defines the eight `rmevk::` moat entry points as no-ops;
+`vulkan/build_viewport_open.bat` links it INSTEAD of `viewer_moat.cpp`, producing
+`vk_viewport_open.exe` from only open source (vk_viewport.cpp + viewer_moat_stub.cpp +
+open `src/` libs + vk_engine.hpp). No MVDG/DPA/page-streaming/TPSR source is compiled.
+
+Verified: `BUILD_EXIT=0`, no unresolved symbols, runs with 0 validation errors and
+renders the full level + point light + shadows + bloom (moat overlays simply inert —
+the page-streaming/MVDG init logs are absent). out/v1_open_viewer.png.
+
+A real public repo would ship: `vulkan/{vk_viewport.cpp, vk_engine.hpp, viewer_moat_stub.cpp,
+build_viewport_open.bat, shaders/}` + `src|include/rme/{math,geometry,scene,game,physics,debug,input}`
++ tests + offline examples — and would NOT contain `viewer_moat.cpp` or `viewport/*.inc`.
 
 ## Planned modularization (maintainability)
 
