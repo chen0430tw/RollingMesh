@@ -780,10 +780,17 @@ void createProps() {
                     std::string ln = fr.name; for (char& c : ln) c = char(std::tolower((unsigned char)c));
                     if (ln.find("wheel") == std::string::npos) continue;
                     uint32_t base = uint32_t(m.mesh.vertices.size());
-                    uint32_t first = uint32_t(m.mesh.triangles.size()) * 3;
                     for (auto v : wheel.mesh.vertices) { v.position = (v.position - wc) * ws + fr.pos; m.mesh.vertices.push_back(v); }
-                    for (const auto& t : wheel.mesh.triangles) m.mesh.triangles.push_back({ t.a + base, t.b + base, t.c + base, 0 });
-                    m.surfaces.push_back({ first, uint32_t(wheel.mesh.triangles.size()) * 3, "__TIRE__" });
+                    // keep the wheel's own surfaces (rim / tread) + texture names (T_Wheel_*).
+                    for (const auto& wsf : wheel.surfaces) {
+                        uint32_t first = uint32_t(m.mesh.triangles.size()) * 3;
+                        uint32_t t0 = wsf.firstIndex / 3, tn = wsf.indexCount / 3;
+                        for (uint32_t k = t0; k < t0 + tn && k < wheel.mesh.triangles.size(); ++k) {
+                            const auto& t = wheel.mesh.triangles[k];
+                            m.mesh.triangles.push_back({ t.a + base, t.b + base, t.c + base, 0 });
+                        }
+                        m.surfaces.push_back({ first, wsf.indexCount, wsf.texture });
+                    }
                     ++nw;
                 }
             }
@@ -809,6 +816,12 @@ void createProps() {
         }
 
         std::vector<rme::TxdTexture> texs = rme::loadTxd(pp.txd);
+        {   // also load a sibling wheels.TXD so wheel materials (T_Wheel_*) get real textures
+            std::string d2 = pp.dff.substr(0, pp.dff.find_last_of("/\\") + 1);
+            auto wtx = rme::loadTxd(d2 + "wheels.TXD");
+            if (wtx.empty()) wtx = rme::loadTxd(d2 + "wheels.txd");
+            for (auto& t : wtx) texs.push_back(std::move(t));
+        }
 
         GpuProp prop;
         prop.metallic = pp.metallic; prop.roughness = pp.roughness;
@@ -825,8 +838,13 @@ void createProps() {
             VkDescriptorSet set = VK_NULL_HANDLE;
             std::string key = lower(surf.texture);
             for (auto& kv : setByTex) if (kv.first == key) { set = kv.second; break; }
+            // Wheel materials get metal-rim / rubber-tire properties; others use the prop default.
+            bool isWheel = key.find("wheel") != std::string::npos;
+            bool isTread = key.find("tread") != std::string::npos || key.find("tyre") != std::string::npos || key.find("tire") != std::string::npos;
+            float met  = isWheel ? (isTread ? 0.0f  : 0.75f) : -1.0f;
+            float rgh  = isWheel ? (isTread ? 0.92f : 0.28f) : -1.0f;
             if (set == VK_NULL_HANDLE) {
-                VkImageView texView = (key == "__tire__") ? gTireView : gWhiteView;   // tire/white fallback
+                VkImageView texView = isWheel ? gTireView : gWhiteView;   // fallback if texture missing
                 for (const auto& tx : texs)
                     if (!tx.rgba.empty() && lower(tx.name) == key) {
                         VkImage ti; VkDeviceMemory tm; VkImageView tv;
@@ -847,7 +865,7 @@ void createProps() {
                 vkUpdateDescriptorSets(gDevice, 2, w, 0, nullptr);
                 setByTex.push_back({key, set});
             }
-            prop.surfaces.push_back({ surf.firstIndex, surf.indexCount, set });
+            prop.surfaces.push_back({ surf.firstIndex, surf.indexCount, set, met, rgh });
         }
         std::printf("[prop] %s: %u idx, %zu surfaces, %zu textures uploaded\n",
                     pp.dff.c_str(), prop.indexCount, prop.surfaces.size(), prop.texImgs.size());
@@ -1491,12 +1509,12 @@ void recordCube(VkCommandBuffer cmd, uint32_t imageIndex, const PushConstants& p
             for (const auto& prop : gProps) {
                 PushConstants ppc = pc;             // mvp = viewProj, model = identity (props are world-space)
                 ppc.params[0] = 6.0f;               // textured-lit
-                ppc.lightPos[3] = prop.metallic;    // PBR material params
-                ppc.eyePos[3]   = prop.roughness;
                 VkDeviceSize po = 0;
                 vkCmdBindVertexBuffers(cmd, 0, 1, &prop.vb, &po);
                 vkCmdBindIndexBuffer(cmd, prop.ib, 0, VK_INDEX_TYPE_UINT32);
                 for (const auto& surf : prop.surfaces) {
+                    ppc.lightPos[3] = (surf.metallic  >= 0.0f) ? surf.metallic  : prop.metallic;   // per-surface material
+                    ppc.eyePos[3]   = (surf.roughness >= 0.0f) ? surf.roughness : prop.roughness;
                     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gPipelineLayout, 0, 1, &surf.set, 0, nullptr);
                     vkCmdPushConstants(cmd, gPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                                        0, sizeof(PushConstants), &ppc);

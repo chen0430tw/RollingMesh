@@ -223,7 +223,8 @@ inline bool           gThirdPerson = true;               // V toggles 1st/3rd pe
 inline bool           gPBR         = true;               // J toggles PBR vs Blinn-Phong
 
 // Textured props (RenderWare .dff + .txd) — Godot-style per-surface texture binding.
-struct GpuSurface { uint32_t firstIndex = 0, indexCount = 0; VkDescriptorSet set = VK_NULL_HANDLE; };
+struct GpuSurface { uint32_t firstIndex = 0, indexCount = 0; VkDescriptorSet set = VK_NULL_HANDLE;
+                    float metallic = -1.0f, roughness = -1.0f; };  // <0 = use the prop default
 struct GpuProp {
     VkBuffer       vb = VK_NULL_HANDLE, ib = VK_NULL_HANDLE;
     VkDeviceMemory vm = VK_NULL_HANDLE, im = VK_NULL_HANDLE;
