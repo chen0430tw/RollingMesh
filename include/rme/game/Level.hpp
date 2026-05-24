@@ -23,7 +23,9 @@ struct Level {
 
     // Textured model props (loaded + GPU-uploaded by the viewport, not baked here).
     struct PropPlacement { std::string dff, txd; Vec3 pos{}; float fit = 2.0f; bool solid = false;
-                           float metallic = 0.0f, roughness = 0.6f; };
+                           float metallic = 0.0f, roughness = 0.6f;
+                           bool gimi = false;   // dff holds a GIMI .ini (Genshin dump); render cel-shaded
+                           float yaw = 0.0f; }; // optional Y rotation (radians) to face the model
     std::vector<PropPlacement> props;
 };
 

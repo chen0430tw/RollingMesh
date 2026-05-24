@@ -83,6 +83,21 @@ void main() {
         c = vec3(d);
     } else if (mode == 4) {
         c = texture(albedoTex, vUV).rgb * (0.30 + 0.70 * lam);
+    } else if (mode == 7) {
+        // --- Anime cel / 赛璐璐: flat diffuse, hard-banded by a stable key light, + rim ---
+        vec3 albedo = texture(albedoTex, vUV).rgb;
+        vec3 V   = normalize(pc.eyePos.xyz - vWorldPos);
+        float ndl = dot(N, SUN_DIR);                          // stable key (the sky sun)
+        float hl  = ndl * 0.5 + 0.5;                          // half-lambert (soft wrap)
+        float sh  = (pc.params.z > 0.5) ? shadowFactor(vWorldPos, max(ndl, 0.0)) : 1.0;
+        // two crisp bands: lit vs core shadow (the defining cel terminator)
+        float band = smoothstep(0.48, 0.55, hl) * mix(0.7, 1.0, sh);
+        float tone = mix(0.58, 1.06, band);                   // shadow tone -> lit tone
+        // rim / edge light along the silhouette
+        float rim  = pow(1.0 - max(dot(N, V), 0.0), 4.0) * 0.45;
+        c = albedo * tone
+          + albedo * skyBase(N) * 0.18                        // faint sky ambient so shadows aren't dead
+          + vec3(0.75, 0.80, 0.95) * rim;                     // cool rim glow
     } else {
         // Lit (mode 5 = vertex color, mode 6 = textured). PBR when params.w>0.5,
         // else Blinn-Phong. metallic = lightPos.w, roughness = eyePos.w.

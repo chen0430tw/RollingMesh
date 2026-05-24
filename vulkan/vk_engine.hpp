@@ -189,6 +189,10 @@ inline VkPipelineLayout gSkyLayout   = VK_NULL_HANDLE;
 inline VkPipeline       gSkyPipeline = VK_NULL_HANDLE;
 inline float            gSkyInvVP[16]{};   // inverse(viewProj) for the current frame
 
+// Cel-shading outline: inverted-hull pass (expand back-faces along the normal,
+// draw dark). Reuses gPipelineLayout. Drawn for toon (GIMI) props.
+inline VkPipeline       gOutlinePipeline = VK_NULL_HANDLE;
+
 inline VkImage          gSceneImg      = VK_NULL_HANDLE;
 inline VkDeviceMemory   gSceneMem      = VK_NULL_HANDLE;
 inline VkImageView      gSceneView     = VK_NULL_HANDLE;
@@ -238,6 +242,7 @@ struct GpuProp {
     VkDeviceMemory vm = VK_NULL_HANDLE, im = VK_NULL_HANDLE;
     uint32_t       indexCount = 0;
     float          metallic = 0.0f, roughness = 0.6f;
+    bool           toon = false;   // cel-shaded (GIMI/Genshin char): banded light + outline pass
     std::vector<GpuSurface>     surfaces;
     std::vector<VkImage>        texImgs;   // owned GPU textures
     std::vector<VkDeviceMemory> texMems;

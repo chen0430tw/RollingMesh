@@ -761,12 +761,23 @@ void createProps() {
     auto lower = [](std::string s){ for (char& c : s) c = char(std::tolower((unsigned char)c)); return s; };
 
     for (const auto& pp : gLevel.props) {
-        rme::ImportedModel m = rme::loadDffModel(pp.dff);
+        rme::ImportedModel m = pp.gimi ? rme::loadGimi(pp.dff) : rme::loadDffModel(pp.dff);
         if (m.mesh.vertices.empty()) { std::printf("[prop] %s empty, skipping\n", pp.dff.c_str()); continue; }
+
+        // Optional Y rotation so an imported model faces the right way.
+        if (pp.yaw != 0.0f) {
+            float cy = std::cos(pp.yaw), sy = std::sin(pp.yaw);
+            for (auto& v : m.mesh.vertices) {
+                float x = v.position.x, z = v.position.z;
+                v.position.x = cy*x + sy*z; v.position.z = -sy*x + cy*z;
+                float nx = v.normal.x, nz = v.normal.z;
+                v.normal.x = cy*nx + sy*nz; v.normal.z = -sy*nx + cy*nz;
+            }
+        }
 
         // Attach wheels at the car's "wheel" dummy frames, instancing the sibling
         // wheel model (GTA cars carry only wheel dummies; the wheel mesh is separate).
-        {
+        if (!pp.gimi) {
             std::string dir = pp.dff.substr(0, pp.dff.find_last_of("/\\") + 1);
             rme::ImportedModel wheel = rme::loadDffModel(dir + "wheels.dff", "wheel_classic_l0");  // one stock wheel (high-LOD)
             if (wheel.mesh.vertices.empty()) wheel = rme::loadDffModel(dir + "nowheel.DFF");
@@ -825,16 +836,30 @@ void createProps() {
                 gLevel.colliders.push_back({ (cb.mn - ctr)*s + trans, (cb.mx - ctr)*s + trans });
         }
 
-        std::vector<rme::TxdTexture> texs = rme::loadTxd(pp.txd);
-        {   // also load a sibling wheels.TXD so wheel materials (T_Wheel_*) get real textures
+        std::vector<rme::TxdTexture> texs;
+        if (pp.gimi) {
+            // GIMI: each surface names a diffuse .dds (relative to the .ini folder); BC7-decode them.
             std::string d2 = pp.dff.substr(0, pp.dff.find_last_of("/\\") + 1);
-            auto wtx = rme::loadTxd(d2 + "wheels.TXD");
-            if (wtx.empty()) wtx = rme::loadTxd(d2 + "wheels.txd");
-            for (auto& t : wtx) texs.push_back(std::move(t));
+            for (const auto& surf : m.surfaces) {
+                if (surf.texture.empty()) continue;
+                bool have = false; for (auto& t : texs) if (t.name == surf.texture) { have = true; break; }
+                if (have) continue;
+                rme::TxdTexture t = rme::loadDds(d2 + surf.texture);
+                if (!t.rgba.empty()) { t.name = surf.texture; texs.push_back(std::move(t)); }
+            }
+        } else {
+            texs = rme::loadTxd(pp.txd);
+            {   // also load a sibling wheels.TXD so wheel materials (T_Wheel_*) get real textures
+                std::string d2 = pp.dff.substr(0, pp.dff.find_last_of("/\\") + 1);
+                auto wtx = rme::loadTxd(d2 + "wheels.TXD");
+                if (wtx.empty()) wtx = rme::loadTxd(d2 + "wheels.txd");
+                for (auto& t : wtx) texs.push_back(std::move(t));
+            }
         }
 
         GpuProp prop;
         prop.metallic = pp.metallic; prop.roughness = pp.roughness;
+        prop.toon = pp.gimi;
         std::vector<uint32_t> idx; idx.reserve(m.mesh.triangles.size()*3);
         for (const auto& t : m.mesh.triangles) { idx.push_back(t.a); idx.push_back(t.b); idx.push_back(t.c); }
         prop.indexCount = uint32_t(idx.size());
@@ -1030,6 +1055,55 @@ void createSkyPipeline() {
     VK_CHECK(vkCreateGraphicsPipelines(gDevice, VK_NULL_HANDLE, 1, &gp, nullptr, &gSkyPipeline));
     vkDestroyShaderModule(gDevice, vert, nullptr); vkDestroyShaderModule(gDevice, frag, nullptr);
     std::printf("[info] procedural sky pipeline ready (MSAA %dx, shared with PBR IBL)\n", int(gSamples));
+}
+
+// Inverted-hull outline pipeline: same vertex layout + push layout as the scene
+// pipeline, but expands back-faces (cull FRONT) and writes a dark silhouette ring.
+void createOutlinePipeline() {
+    VkShaderModule vert = loadShader("shaders/outline.vert.spv");
+    VkShaderModule frag = loadShader("shaders/outline.frag.spv");
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;   stages[0].module = vert; stages[0].pName = "main";
+    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; stages[1].module = frag; stages[1].pName = "main";
+
+    VkVertexInputBindingDescription bind{0, sizeof(rme::Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
+    VkVertexInputAttributeDescription attrs[4]{};
+    attrs[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(rme::Vertex, position)};
+    attrs[1] = {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(rme::Vertex, normal)};
+    attrs[2] = {2, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(rme::Vertex, color)};
+    attrs[3] = {3, 0, VK_FORMAT_R32G32_SFLOAT,    offsetof(rme::Vertex, uv)};
+    VkPipelineVertexInputStateCreateInfo vin{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    vin.vertexBindingDescriptionCount = 1; vin.pVertexBindingDescriptions = &bind;
+    vin.vertexAttributeDescriptionCount = 4; vin.pVertexAttributeDescriptions = attrs;
+    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vp.viewportCount = 1; vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL; rs.cullMode = VK_CULL_MODE_FRONT_BIT;   // keep expanded back-faces
+    rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE; rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = gSamples;
+    VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_TRUE; ds.depthCompareOp = VK_COMPARE_OP_LESS;
+    VkPipelineColorBlendAttachmentState cba{};
+    cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    cb.attachmentCount = 1; cb.pAttachments = &cba;
+    VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynState{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dynState.dynamicStateCount = 2; dynState.pDynamicStates = dyn;
+    VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    gp.stageCount = 2; gp.pStages = stages;
+    gp.pVertexInputState = &vin; gp.pInputAssemblyState = &ia; gp.pViewportState = &vp;
+    gp.pRasterizationState = &rs; gp.pMultisampleState = &ms; gp.pDepthStencilState = &ds;
+    gp.pColorBlendState = &cb; gp.pDynamicState = &dynState;
+    gp.layout = gPipelineLayout; gp.renderPass = gRenderPass; gp.subpass = 0;
+    VK_CHECK(vkCreateGraphicsPipelines(gDevice, VK_NULL_HANDLE, 1, &gp, nullptr, &gOutlinePipeline));
+    vkDestroyShaderModule(gDevice, vert, nullptr); vkDestroyShaderModule(gDevice, frag, nullptr);
+    std::printf("[info] cel outline pipeline ready (inverted hull, MSAA %dx)\n", int(gSamples));
 }
 
 void createPostResources() {
@@ -1582,10 +1656,20 @@ void recordCube(VkCommandBuffer cmd, uint32_t imageIndex, const PushConstants& p
         if (gLevelMode) {
             for (const auto& prop : gProps) {
                 PushConstants ppc = pc;             // mvp = viewProj, model = identity (props are world-space)
-                ppc.params[0] = 6.0f;               // textured-lit
+                ppc.params[0] = prop.toon ? 7.0f : 6.0f;   // cel-shaded (GIMI char) vs textured-lit
                 VkDeviceSize po = 0;
                 vkCmdBindVertexBuffers(cmd, 0, 1, &prop.vb, &po);
                 vkCmdBindIndexBuffer(cmd, prop.ib, 0, VK_INDEX_TYPE_UINT32);
+                // Cel outline first: dark expanded back-face hull behind the mesh.
+                if (prop.toon && gOutlinePipeline) {
+                    PushConstants opc = pc; opc.lightPos[3] = 0.014f;   // outline width (world units)
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gOutlinePipeline);
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gPipelineLayout, 0, 1, &gAlbedoSet, 0, nullptr);
+                    vkCmdPushConstants(cmd, gPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                                       0, sizeof(PushConstants), &opc);
+                    vkCmdDrawIndexed(cmd, prop.indexCount, 1, 0, 0, 0);
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gPipeline);   // back to scene pipeline
+                }
                 for (const auto& surf : prop.surfaces) {
                     ppc.lightPos[3] = (surf.metallic  >= 0.0f) ? surf.metallic  : prop.metallic;   // per-surface material
                     ppc.eyePos[3]   = (surf.roughness >= 0.0f) ? surf.roughness : prop.roughness;
@@ -1769,6 +1853,7 @@ void cleanup() {
     if (gPipelineLayout) vkDestroyPipelineLayout(gDevice, gPipelineLayout, nullptr);
     if (gSkyPipeline)    vkDestroyPipeline(gDevice, gSkyPipeline, nullptr);
     if (gSkyLayout)      vkDestroyPipelineLayout(gDevice, gSkyLayout, nullptr);
+    if (gOutlinePipeline) vkDestroyPipeline(gDevice, gOutlinePipeline, nullptr);
     if (gBrightPipe)    vkDestroyPipeline(gDevice, gBrightPipe, nullptr);
     if (gBlurPipe)      vkDestroyPipeline(gDevice, gBlurPipe, nullptr);
     if (gCompositePipe) vkDestroyPipeline(gDevice, gCompositePipe, nullptr);
@@ -1806,6 +1891,7 @@ int main() {
     createAlbedoTexture();      // before createPipeline — vertex pipeline layout needs gAlbedoSetLayout
     createPipeline();
     createSkyPipeline();        // background sky into the scene pass (needs gRenderPass/gSamples)
+    createOutlinePipeline();    // cel outline (reuses gPipelineLayout)
     createPostResources();      // bloom + composite pipelines (need gBloomPass/gCompositePass)
     writePostDescriptors();     // point post sets at the scene/bloom image views
     createHud(); createHudPipeline();
@@ -1946,6 +2032,10 @@ int main() {
         if (gShotPath && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "skytest") == 0; }()) {
             camEye = {0.0f, 1.6f, -3.0f};        // look up & forward to verify sky orientation + sun
             tgt    = {0.35f, 4.6f, 1.5f};
+        }
+        if (gShotPath && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "char") == 0; }()) {
+            camEye = {-3.2f, 1.78f, 2.5f};       // 3/4 portrait of the GIMI character at (-4.5, 0)
+            tgt    = {-4.5f, 1.45f, 0.0f};
         }
         if (gShotPath && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "hero") == 0; }()) {
             camEye = {4.5f, 3.0f, -4.5f};        // high front-3/4 (car front faces -Z), clear of clutter: hood/roof reflect sky

@@ -6,6 +6,11 @@
 #include <cstring>
 #include <algorithm>
 #include <cctype>
+#include <map>
+#include <iterator>
+
+#define BCDEC_IMPLEMENTATION
+#include "../../third_party/bcdec/bcdec.h"   // public-domain BC1/3/7 block decoder
 
 namespace rme {
 
@@ -473,6 +478,156 @@ std::vector<AABB> loadCol(const std::string& path) {
         std::printf("[col] %s: COL version '%.4s' not supported yet\n", path.c_str(), cc);
     }
     return out;
+}
+
+// ---- DDS (BC1/BC3/BC7) -----------------------------------------------------
+TxdTexture loadDds(const std::string& path) {
+    TxdTexture out;
+    std::ifstream f(path, std::ios::binary);
+    if (!f) { std::printf("[dds] cannot open %s\n", path.c_str()); return out; }
+    std::vector<uint8_t> b((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (b.size() < 128 || std::memcmp(b.data(), "DDS ", 4) != 0) {
+        std::printf("[dds] not a DDS: %s\n", path.c_str()); return out;
+    }
+    auto u32 = [&](size_t o){ return uint32_t(b[o] | (b[o+1]<<8) | (b[o+2]<<16) | (uint32_t(b[o+3])<<24)); };
+    uint32_t height = u32(12), width = u32(16);
+    char fourcc[4]; std::memcpy(fourcc, &b[84], 4);
+    size_t dataOff = 128;            // magic(4)+DDS_HEADER(124)
+    int bc = 0;                      // 1, 3, or 7
+    if (std::memcmp(fourcc, "DX10", 4) == 0) {
+        uint32_t dxgi = u32(128);    // DDS_HEADER_DXT10.dxgiFormat
+        dataOff = 148;               // + 20-byte DX10 header
+        if      (dxgi >= 70 && dxgi <= 72) bc = 1;   // BC1_*
+        else if (dxgi >= 76 && dxgi <= 78) bc = 3;   // BC3_*
+        else if (dxgi >= 97 && dxgi <= 100) bc = 7;  // BC7_*
+        else { std::printf("[dds] %s: unsupported dxgiFormat %u\n", path.c_str(), dxgi); return out; }
+    } else if (std::memcmp(fourcc, "DXT1", 4) == 0) bc = 1;
+      else if (std::memcmp(fourcc, "DXT5", 4) == 0) bc = 3;
+      else { std::printf("[dds] %s: unsupported fourCC '%.4s'\n", path.c_str(), fourcc); return out; }
+
+    const int blockBytes = (bc == 1) ? BCDEC_BC1_BLOCK_SIZE : BCDEC_BC7_BLOCK_SIZE; // BC3==BC7==16
+    out.width = int(width); out.height = int(height);
+    out.rgba.assign(size_t(width) * height * 4, 0);
+    const int bx = (int(width) + 3) / 4, by = (int(height) + 3) / 4;
+    const int pitch = int(width) * 4;
+    size_t off = dataOff;
+    for (int yb = 0; yb < by; ++yb)
+    for (int xb = 0; xb < bx; ++xb, off += size_t(blockBytes)) {
+        if (off + blockBytes > b.size()) { yb = by; break; }
+        uint8_t* dst = &out.rgba[(size_t(yb) * 4 * width + size_t(xb) * 4) * 4];
+        switch (bc) {
+            case 1: bcdec_bc1(&b[off], dst, pitch); break;
+            case 3: bcdec_bc3(&b[off], dst, pitch); break;
+            case 7: bcdec_bc7(&b[off], dst, pitch); break;
+        }
+    }
+    size_t s = path.find_last_of("/\\");
+    out.name = (s == std::string::npos) ? path : path.substr(s + 1);
+    std::printf("[dds] %s: %dx%d BC%d\n", path.c_str(), out.width, out.height, bc);
+    return out;
+}
+
+// ---- GIMI / 3DMigoto frame-dump --------------------------------------------
+namespace {
+    std::string trimv(std::string s) {
+        size_t a = s.find_first_not_of(" \t\r\n");
+        size_t b = s.find_last_not_of(" \t\r\n");
+        if (a == std::string::npos) return "";
+        s = s.substr(a, b - a + 1);
+        if (size_t c = s.find(';'); c != std::string::npos) s = s.substr(0, c);  // strip inline comment
+        b = s.find_last_not_of(" \t\r\n");
+        return (b == std::string::npos) ? "" : s.substr(0, b + 1);
+    }
+    std::string fixPath(std::string p) {            // ".\00\X" -> "00/X"
+        for (char& c : p) if (c == '\\') c = '/';
+        if (p.rfind("./", 0) == 0) p = p.substr(2);
+        return p;
+    }
+}
+
+ImportedModel loadGimi(const std::string& iniPath) {
+    ImportedModel model;
+    std::ifstream f(iniPath);
+    if (!f) { std::printf("[gimi] cannot open %s\n", iniPath.c_str()); return model; }
+    std::string baseDir = iniPath.substr(0, iniPath.find_last_of("/\\") + 1);
+
+    struct Res  { std::string filename; int stride = 0; };
+    struct Part { std::string ib, diffuse; };
+    std::map<std::string, Res> res;
+    std::vector<Part> parts;
+
+    std::string line, section;
+    Part cur; bool curHasIb = false;
+    auto flush = [&]{ if (curHasIb && !cur.ib.empty() && !cur.diffuse.empty()) parts.push_back(cur); cur = Part{}; curHasIb = false; };
+
+    while (std::getline(f, line)) {
+        std::string t = trimv(line);
+        if (t.empty()) continue;
+        if (t[0] == '[') { flush(); section = t.substr(1, t.find(']') - 1); continue; }
+        size_t eq = t.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = trimv(t.substr(0, eq)), val = trimv(t.substr(eq + 1));
+        bool isRes = section.rfind("Resource", 0) == 0;
+        if (isRes) {
+            if      (key == "filename") res[section].filename = fixPath(val);
+            else if (key == "stride")   res[section].stride   = std::atoi(val.c_str());
+        } else {
+            if      (key == "ib")    { cur.ib = val; curHasIb = (val != "null"); }
+            else if (key == "ps-t1") cur.diffuse = val;                 // GIMI: t0=normal, t1=diffuse, t2=lightmap
+            else if (key == "ps-t0" && cur.diffuse.empty()) cur.diffuse = val;
+        }
+    }
+    flush();
+
+    // Locate the shared Position (stride 40) and Texcoord (stride 20) buffers.
+    std::string posRes, texRes;
+    for (auto& [name, r] : res) {
+        if (r.stride == 40 && posRes.empty()) posRes = name;
+        if (r.stride == 20 && texRes.empty()) texRes = name;
+    }
+    if (posRes.empty() || texRes.empty()) { std::printf("[gimi] %s: no pos/texcoord buffer\n", iniPath.c_str()); return model; }
+
+    auto readAll = [&](const std::string& fn) {
+        std::ifstream g(baseDir + fn, std::ios::binary);
+        return std::vector<uint8_t>((std::istreambuf_iterator<char>(g)), std::istreambuf_iterator<char>());
+    };
+    std::vector<uint8_t> pb = readAll(res[posRes].filename);
+    std::vector<uint8_t> tb = readAll(res[texRes].filename);
+    if (pb.empty()) { std::printf("[gimi] %s: empty position buffer\n", iniPath.c_str()); return model; }
+    auto f32 = [](const std::vector<uint8_t>& v, size_t o){ float x; std::memcpy(&x, &v[o], 4); return x; };
+
+    size_t n = pb.size() / 40;
+    size_t nt = tb.size() / 20;
+    model.mesh.vertices.resize(n);
+    for (size_t i = 0; i < n; ++i) {
+        Vertex& v = model.mesh.vertices[i];
+        v.position = { f32(pb, i*40 + 0), f32(pb, i*40 + 4), f32(pb, i*40 + 8) };   // Y-up already
+        Vec3 nrm   = { f32(pb, i*40 + 12), f32(pb, i*40 + 16), f32(pb, i*40 + 20) };
+        v.normal   = { -nrm.x, -nrm.y, -nrm.z };                                     // RME inward convention
+        v.uv       = (i < nt) ? Vec2{ f32(tb, i*20 + 4), f32(tb, i*20 + 8) } : Vec2{0, 0};
+        v.color    = {1, 1, 1, 1};
+    }
+
+    // One surface per drawn part; its IB indexes the shared vertices.
+    for (const auto& part : parts) {
+        auto itIb = res.find(part.ib); auto itTex = res.find(part.diffuse);
+        if (itIb == res.end()) continue;
+        std::vector<uint8_t> ib = readAll(itIb->second.filename);
+        size_t tris = ib.size() / 12;                       // R32_UINT, 3 per tri
+        if (tris == 0) continue;
+        uint32_t first = uint32_t(model.mesh.triangles.size()) * 3;
+        for (size_t k = 0; k < tris; ++k) {
+            uint32_t a, b, c;
+            std::memcpy(&a, &ib[k*12 + 0], 4); std::memcpy(&b, &ib[k*12 + 4], 4); std::memcpy(&c, &ib[k*12 + 8], 4);
+            if (a < n && b < n && c < n) model.mesh.triangles.push_back({ a, b, c, 0 });
+        }
+        std::string tex = (itTex != res.end()) ? itTex->second.filename : std::string();
+        uint32_t count = uint32_t(model.mesh.triangles.size()) * 3 - first;
+        model.surfaces.push_back({ first, count, tex, Color{1,1,1,1} });
+    }
+    std::printf("[gimi] %s: %zu verts, %zu tris, %zu surfaces\n",
+                iniPath.c_str(), model.mesh.vertices.size(), model.mesh.triangles.size(), model.surfaces.size());
+    return model;
 }
 
 } // namespace rme

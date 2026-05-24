@@ -29,5 +29,9 @@ model assets/teapot.obj   3.5  -2.0   2.2   0.55 0.78 0.88   solid
 prop assets/Cholo_Sabre/cholsabr.dff assets/Cholo_Sabre/cholsabr.txd   0.0  0.0  3.6  0.12 0.50  solid
 prop assets/GTA3IMG/ALI0.dff         assets/GTA3IMG/ALI0.txd          -2.0  0.5  2.6  0.00 0.55  solid
 
+# --- GIMI / 3DMigoto dump (Genshin char), BC7 textures, cel-shaded ---
+# gimi <ini>  <x> <z> <fit> <yaw_deg> [solid]
+gimi assets/Citlali/Citlali.ini      -4.5  0.0  2.6   0     solid
+
 # --- goal: glowing pad + win trigger (cx cz) ---
 goal 5.2 5.2

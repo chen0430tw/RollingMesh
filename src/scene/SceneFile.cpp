@@ -62,6 +62,17 @@ bool loadScene(const std::string& path, Level& lv) {
                 ss >> flag; pp.pos = { x, lv.floorY, z }; pp.solid = (flag == "solid");
                 lv.props.push_back(pp);
             } else std::printf("[scene] bad 'prop' (line %d)\n", lineNo);
+        } else if (cmd == "gimi") {
+            // gimi <ini> <x> <z> <fit> <yaw_deg> [solid]   (Genshin/3DMigoto dump, cel-shaded)
+            Level::PropPlacement pp; float x = 0, z = 0, yawDeg = 0; std::string flag;
+            if (ss >> pp.dff >> x >> z >> pp.fit >> yawDeg) {
+                ss >> flag;
+                pp.gimi = true; pp.txd = "";
+                pp.pos = { x, lv.floorY, z }; pp.solid = (flag == "solid");
+                pp.yaw = yawDeg * 3.14159265f / 180.0f;
+                pp.roughness = 0.85f;
+                lv.props.push_back(pp);
+            } else std::printf("[scene] bad 'gimi' (line %d)\n", lineNo);
         } else if (cmd == "goal") {
             float cx = 0, cz = 0; ss >> cx >> cz;
             Vec3 padC{ cx, lv.floorY + 0.04f, cz };

@@ -53,4 +53,14 @@ std::vector<TxdTexture> loadTxd(const std::string& path);
 // into AABB colliders. Returns empty until a sample .col is available to verify.
 std::vector<AABB> loadCol(const std::string& path);
 
+// DDS texture decode (BC1/BC3/BC7, incl. DX10 extended header). Decodes the top
+// mip to RGBA8 (top-down) via bcdec. Genshin/XXMI dumps are typically BC7.
+TxdTexture loadDds(const std::string& path);
+
+// GIMI / 3DMigoto frame-dump (Genshin etc.): parses the mod .ini, loads the
+// shared Position (POSITION@0, NORMAL@12) + Texcoord (UV@4) buffers, and groups
+// each drawn part's index buffer into a surface tagged with its diffuse .dds
+// (relative to the .ini's folder). Mesh is Y-up; normals stored RME-inward.
+ImportedModel loadGimi(const std::string& iniPath);
+
 } // namespace rme
