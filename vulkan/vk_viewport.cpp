@@ -26,6 +26,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             else if (wp == 'P') { gPageMode = !gPageMode; std::printf("[page] %s\n", gPageMode ? "on" : "off"); }
             else if (wp == 'G') { if (gMeshSupported) { gMeshMode = !gMeshMode; std::printf("[mesh] %s\n", gMeshMode ? "on" : "off"); } }
             else if (wp == 'F') { gPlayer.fly = !gPlayer.fly; std::printf("[move] %s\n", gPlayer.fly ? "fly" : "walk"); }
+            else if (wp == 'V') { gThirdPerson = !gThirdPerson; std::printf("[view] %s\n", gThirdPerson ? "third-person" : "first-person"); }
             else if (wp == 'H') { gShadows = !gShadows; std::printf("[shadow] %s\n", gShadows ? "on" : "off"); }
             else if (wp == 'B') { gBloom = !gBloom; std::printf("[bloom] %s\n", gBloom ? "on" : "off"); }
             return 0;
@@ -302,6 +303,20 @@ void createLevelBuffers() {
                      VK_BUFFER_USAGE_INDEX_BUFFER_BIT, gIndexBuffer, gIndexMemory, idx.data());
     std::printf("[info] level buffers: %zu verts, %u indices, %zu colliders\n",
                 m.vertices.size(), gIndexCount, gLevel.colliders.size());
+}
+
+// Upload the blocky humanoid avatar to its own buffers (drawn at the player
+// transform in third person).
+void createAvatarBuffers() {
+    rme::Mesh m = rme::makeMannequin();
+    gAvatarIndexCount = uint32_t(m.triangles.size() * 3);
+    std::vector<uint32_t> idx; idx.reserve(gAvatarIndexCount);
+    for (const auto& t : m.triangles) { idx.push_back(t.a); idx.push_back(t.b); idx.push_back(t.c); }
+    createHostBuffer(VkDeviceSize(m.vertices.size() * sizeof(rme::Vertex)),
+                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, gAvatarVB, gAvatarVM, m.vertices.data());
+    createHostBuffer(VkDeviceSize(idx.size() * sizeof(uint32_t)),
+                     VK_BUFFER_USAGE_INDEX_BUFFER_BIT, gAvatarIB, gAvatarIM, idx.data());
+    std::printf("[info] avatar (mannequin): %zu verts, %u indices\n", m.vertices.size(), gAvatarIndexCount);
 }
 
 void createImage2D(uint32_t w, uint32_t h, VkFormat fmt, VkSampleCountFlagBits samples,
@@ -1023,7 +1038,7 @@ void updateHud(int f) {
             std::snprintf(line, sizeof(line), "GPU MESH-SHADER: task-shader cone culling %u meshlets (VK_EXT_mesh_shader)", gMeshletCount);
             rme::drawText(img, 10, 74, line, Color{0.55f,0.85f,0.55f,1.0f}, 1);
         }
-        rme::drawText(img, 10, 96, "WASD/QE arrows 1-6 F=fly/walk H=shadow B=bloom M=MVDG P=pages G=mesh ESC", mute, 1);
+        rme::drawText(img, 10, 96, "WASD/QE arrows 1-6 F=fly/walk V=view H=shadow B=bloom M=MVDG P=pages ESC", mute, 1);
         img.fillRect(0, kHudH - 3, kHudW, 3, accent);              // bottom accent bar
         img.toRGBA8(rgba);
     }
@@ -1220,6 +1235,16 @@ void recordCube(VkCommandBuffer cmd, uint32_t imageIndex, const PushConstants& p
         vkCmdBindVertexBuffers(cmd, 0, 1, &gVertexBuffer, &so);
         vkCmdBindIndexBuffer(cmd, gIndexBuffer, 0, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(cmd, gIndexCount, 1, 0, 0, 0);
+        if (gThirdPerson && gAvatarIndexCount > 0) {   // avatar casts a shadow too
+            Matrix lvp; std::memcpy(&lvp._11, pc.lightVP, sizeof(lvp));
+            Matrix alvp = gAvatarModel * lvp;
+            ShadowPush asp{}; std::memcpy(asp.lightVP, &alvp._11, sizeof(asp.lightVP));
+            vkCmdPushConstants(cmd, gShadowPipeLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowPush), &asp);
+            VkDeviceSize ao = 0;
+            vkCmdBindVertexBuffers(cmd, 0, 1, &gAvatarVB, &ao);
+            vkCmdBindIndexBuffer(cmd, gAvatarIB, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(cmd, gAvatarIndexCount, 1, 0, 0, 0);
+        }
         vkCmdEndRenderPass(cmd);
     }
 
@@ -1281,6 +1306,20 @@ void recordCube(VkCommandBuffer cmd, uint32_t imageIndex, const PushConstants& p
                     vkCmdDrawIndexed(cmd, 6, 1, uint32_t(c) * 6, 0, 0);
         } else {
             vkCmdDrawIndexed(cmd, gIndexCount, 1, 0, 0, 0);
+        }
+        // Player avatar (third person): drawn at the player transform.
+        if (gThirdPerson && gLevelMode && gAvatarIndexCount > 0) {
+            Matrix vp; std::memcpy(&vp._11, pc.mvp, sizeof(vp));   // level pc.mvp == viewProj
+            Matrix am = gAvatarModel * vp;
+            PushConstants apc = pc;
+            std::memcpy(apc.mvp,   &am._11,           sizeof(apc.mvp));
+            std::memcpy(apc.model, &gAvatarModel._11, sizeof(apc.model));
+            vkCmdPushConstants(cmd, gPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                               0, sizeof(PushConstants), &apc);
+            VkDeviceSize ao = 0;
+            vkCmdBindVertexBuffers(cmd, 0, 1, &gAvatarVB, &ao);
+            vkCmdBindIndexBuffer(cmd, gAvatarIB, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(cmd, gAvatarIndexCount, 1, 0, 0, 0);
         }
     }
 
@@ -1398,6 +1437,10 @@ void cleanup() {
     if (gMeshMVertMem)  vkFreeMemory(gDevice, gMeshMVertMem, nullptr);
     if (gMeshMPrimSSBO) vkDestroyBuffer(gDevice, gMeshMPrimSSBO, nullptr);
     if (gMeshMPrimMem)  vkFreeMemory(gDevice, gMeshMPrimMem, nullptr);
+    if (gAvatarVB) vkDestroyBuffer(gDevice, gAvatarVB, nullptr);
+    if (gAvatarVM) vkFreeMemory(gDevice, gAvatarVM, nullptr);
+    if (gAvatarIB) vkDestroyBuffer(gDevice, gAvatarIB, nullptr);
+    if (gAvatarIM) vkFreeMemory(gDevice, gAvatarIM, nullptr);
     if (gVertexBuffer) vkDestroyBuffer(gDevice, gVertexBuffer, nullptr);
     if (gVertexMemory) vkFreeMemory(gDevice, gVertexMemory, nullptr);
     if (gIndexBuffer)  vkDestroyBuffer(gDevice, gIndexBuffer, nullptr);
@@ -1465,6 +1508,7 @@ int main() {
     createInstance(); createSurface(hInst); pickPhysicalDevice(); pickSampleCount(); createDevice();
     createSwapchain(); createMsaaAndDepth(); createRenderPass(); createFramebuffers();
     buildLevel(); createLevelBuffers(); createCommandsAndSync();
+    createAvatarBuffers();
     createShadowResources();    // before albedo — albedo set binding 1 samples the shadow map
     createAlbedoTexture();      // before createPipeline — vertex pipeline layout needs gAlbedoSetLayout
     createPipeline();
@@ -1566,8 +1610,23 @@ int main() {
         rme::Vec3 fwd = gPlayer.forward();
         rme::Vec3 up{0,1,0};
 
+        // Avatar stands at the player's feet, turned to the player's heading.
+        gAvatarModel = Matrix::CreateRotationY(gPlayer.yaw)
+                     * Matrix::CreateTranslation(gPlayer.position.x,
+                                                 gPlayer.position.y - gEyeHeight,
+                                                 gPlayer.position.z);
+
         const float aspect = float(gSwapExtent.width) / float(gSwapExtent.height);
         rme::Vec3 camEye = gEye, tgt = gPlayer.target();
+        if (gThirdPerson) {   // pull the camera back so you watch the little person walk
+            rme::Vec3 fFlat = rme::normalize(rme::Vec3{fwd.x, 0.0f, fwd.z});
+            camEye = gPlayer.position - fFlat * 3.2f + rme::Vec3{0.0f, 0.9f, 0.0f};
+            // keep the chase camera inside the room so it doesn't clip through walls
+            camEye.x = std::clamp(camEye.x, -6.4f, 6.4f);
+            camEye.z = std::clamp(camEye.z, -6.4f, 6.4f);
+            camEye.y = std::clamp(camEye.y,  0.5f, 3.0f);
+            tgt = gPlayer.position + rme::Vec3{0.0f, 0.4f, 0.0f};
+        }
         if (gShotPath && gShotOver) {            // elevated 3/4 overview for the screenshot
             camEye = {0.0f, 11.0f, -8.0f};
             tgt    = {0.5f, 0.0f,  1.5f};

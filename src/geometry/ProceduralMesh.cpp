@@ -44,6 +44,45 @@ Mesh makeCubeMesh() {
     return m;
 }
 
+// A simple blocky humanoid (SketchUp-style scale figure / player avatar):
+// origin at the feet, ~1.8 units tall, facing +Z. Built from inward-normal
+// boxes so it lights correctly under the same shader as the rest of the engine.
+Mesh makeMannequin() {
+    Mesh m;
+    auto box = [&](Vec3 c, Vec3 h, Color col) {
+        struct F { Vec3 n, u, v; };
+        const Vec3 X{1,0,0}, Y{0,1,0}, Z{0,0,1};
+        const F faces[6] = {
+            { X, Y, Z}, {{-1,0,0}, Y, Z},
+            { Y, Z, X}, {{0,-1,0}, Z, X},
+            { Z, X, Y}, {{0,0,-1}, X, Y},
+        };
+        for (const auto& f : faces) {
+            Vec3 center{ c.x + f.n.x*h.x, c.y + f.n.y*h.y, c.z + f.n.z*h.z };
+            Vec3 hu{ f.u.x*h.x, f.u.y*h.y, f.u.z*h.z };
+            Vec3 hv{ f.v.x*h.x, f.v.y*h.y, f.v.z*h.z };
+            Vec3 nIn = f.n * -1.0f;   // store INWARD normal (shader flips it)
+            Vec3 cor[4] = { center - hu - hv, center + hu - hv, center + hu + hv, center - hu + hv };
+            uint32_t base = uint32_t(m.vertices.size());
+            for (int i = 0; i < 4; ++i)
+                m.vertices.push_back({cor[i], nIn, col, {0,0}});
+            m.triangles.push_back({base+0, base+1, base+2, 0});
+            m.triangles.push_back({base+0, base+2, base+3, 0});
+        }
+    };
+    const Color skin {0.86f, 0.66f, 0.50f, 1.0f};   // head / hands
+    const Color shirt{0.25f, 0.55f, 0.80f, 1.0f};   // torso / arms
+    const Color pants{0.30f, 0.32f, 0.40f, 1.0f};   // legs
+
+    box({ 0.00f, 1.62f, 0.0f}, {0.14f, 0.15f, 0.14f}, skin);   // head
+    box({ 0.00f, 1.15f, 0.0f}, {0.22f, 0.30f, 0.12f}, shirt);  // torso
+    box({-0.30f, 1.18f, 0.0f}, {0.07f, 0.27f, 0.08f}, shirt);  // left arm
+    box({ 0.30f, 1.18f, 0.0f}, {0.07f, 0.27f, 0.08f}, shirt);  // right arm
+    box({-0.11f, 0.42f, 0.0f}, {0.09f, 0.42f, 0.10f}, pants);  // left leg
+    box({ 0.11f, 0.42f, 0.0f}, {0.09f, 0.42f, 0.10f}, pants);  // right leg
+    return m;
+}
+
 Mesh makeFacetedCoreMesh(int latSteps, int lonSteps) {
     Mesh m;
 

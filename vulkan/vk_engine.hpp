@@ -210,6 +210,15 @@ inline VkBuffer       gIndexBuffer  = VK_NULL_HANDLE;
 inline VkDeviceMemory gIndexMemory  = VK_NULL_HANDLE;
 inline uint32_t       gIndexCount   = 0;
 
+// Player avatar (blocky humanoid) — drawn at the player transform in 3rd person.
+inline VkBuffer       gAvatarVB = VK_NULL_HANDLE;
+inline VkDeviceMemory gAvatarVM = VK_NULL_HANDLE;
+inline VkBuffer       gAvatarIB = VK_NULL_HANDLE;
+inline VkDeviceMemory gAvatarIM = VK_NULL_HANDLE;
+inline uint32_t       gAvatarIndexCount = 0;
+inline Matrix         gAvatarModel = Matrix::Identity;   // world transform this frame
+inline bool           gThirdPerson = true;               // V toggles 1st/3rd person
+
 inline std::array<VkCommandBuffer, kFramesInFlight> gCmd{};
 inline std::array<VkSemaphore,     kFramesInFlight> gImageAvail{};
 inline std::array<VkFence,         kFramesInFlight> gInFlight{};
