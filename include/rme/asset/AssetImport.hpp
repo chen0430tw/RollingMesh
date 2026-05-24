@@ -20,6 +20,19 @@ Mesh loadModelAsset(const std::string& path);
 // real .dff from a GTA install. Returns empty mesh on failure.
 Mesh loadDff(const std::string& path);
 
+// A decoded texture from a RenderWare .txd (RGBA8, top-down rows).
+struct TxdTexture {
+    std::string           name;
+    int                   width  = 0;
+    int                   height = 0;
+    std::vector<uint8_t>  rgba;   // width*height*4
+};
+
+// RenderWare TXD (GTA texture dictionary). Scans for Texture Native chunks and
+// decodes each level-0 raster to RGBA8 (DXT1/3/5, raw 8888/888, PAL8/PAL4).
+// Returns one entry per texture; empty on failure.
+std::vector<TxdTexture> loadTxd(const std::string& path);
+
 // RenderWare COL (collision): planned. Parses COLL/COL2/COL3 spheres+boxes+mesh
 // into AABB colliders. Returns empty until a sample .col is available to verify.
 std::vector<AABB> loadCol(const std::string& path);

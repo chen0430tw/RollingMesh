@@ -18,6 +18,7 @@
 # Generated captures / images (source PNGs in out/ are kept by force-add)
 out/*.bmp
 out/*.ppm
+out/txd/
 *.tmp
 
 # Downloaded CC0 test models — fetch with vulkan/assets/fetch_models.ps1

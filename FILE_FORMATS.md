@@ -80,10 +80,15 @@ Atomic(0x14)* }`. `rme::loadDff`:
 a complete car) and the GTA3 `ALI*` set (RW 3.6). Not yet handled: native/platform-compressed
 geometry (skipped), skin/animation, per-material textures (needs `.txd`).
 
-### `.txd` — texture dictionary ⬜
-`TextureDictionary(0x16) → TextureNative(0x15)*`. Rasters are usually DXT1/3/5 or raw
-RGBA. → decode → upload as RME GPU textures. Needs RME's texture system to accept
-arbitrary images (today only the procedural albedo exists). Planned after glTF textures.
+### `.txd` — texture dictionary ✅ (decode verified)
+`TextureDictionary(0x16) → TextureNative(0x15)*`. `rme::loadTxd` scans for Texture
+Native chunks, parses the D3D8 (compression byte) / D3D9 (d3dFormat FourCC) header, and
+decodes each level-0 raster to RGBA8: **DXT1/DXT3/DXT5**, raw **8888/888**, and **PAL8**.
+Returns `{name, w, h, rgba}` per texture. **Verified**: `gimpy_diffuse` 512² (raw 888 —
+the alien's full skin) and `cholsabr.txd`'s 7 DXT1/DXT3 Sabre textures decode cleanly
+(`tools/txd_probe.cpp` dumps them to BMP). **Remaining:** wire onto the 3D models —
+needs the `.dff` to keep its UVs (currently skipped) + per-material texture binding +
+multi-texture draws (today the renderer uses one shared albedo). That's the next step.
 
 ### `.col` — collision ⬜
 Container of one or more models: spheres + boxes + triangle mesh, versions

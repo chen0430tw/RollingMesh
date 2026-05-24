@@ -53,7 +53,9 @@ namespace {
         bool ok() const { return bool(f); }
         uint32_t u32() { uint32_t v = 0; f.read(reinterpret_cast<char*>(&v), 4); return v; }
         uint16_t u16() { uint16_t v = 0; f.read(reinterpret_cast<char*>(&v), 2); return v; }
+        uint8_t  u8()  { uint8_t  v = 0; f.read(reinterpret_cast<char*>(&v), 1); return v; }
         float    f32() { float v = 0;    f.read(reinterpret_cast<char*>(&v), 4); return v; }
+        void bytes(void* d, size_t n) { f.read(reinterpret_cast<char*>(d), std::streamsize(n)); }
         void skip(std::streamoff n) { f.seekg(n, std::ios::cur); }
         bool eof() { return f.peek() == EOF; }
     };
@@ -185,6 +187,136 @@ Mesh loadDff(const std::string& path) {
     std::printf("[dff] %s: %zu geometries, %d atomics, %zu verts, %zu tris (RW ver 0x%05x)\n",
                 path.c_str(), geos.size(), placed, mesh.vertices.size(), mesh.triangles.size(), rwVer);
     return mesh;
+}
+
+// ---- RenderWare TXD --------------------------------------------------------
+namespace {
+    enum RwTxdId : uint32_t { RW_TEXNATIVE = 0x15, RW_TEXDICTIONARY = 0x16 };
+
+    void rgb565(uint16_t c, uint8_t& r, uint8_t& g, uint8_t& b) {
+        r = uint8_t(((c >> 11) & 0x1F) * 255 / 31);
+        g = uint8_t(((c >> 5)  & 0x3F) * 255 / 63);
+        b = uint8_t(( c        & 0x1F) * 255 / 31);
+    }
+    // Decode a DXT1/3/5 block stream to RGBA8 (top-down).
+    void decodeDXT(const std::vector<uint8_t>& src, int w, int h, int dxt, std::vector<uint8_t>& out) {
+        out.assign(size_t(w) * h * 4, 0);
+        const int bx = (w + 3) / 4, by = (h + 3) / 4;
+        const int blockBytes = (dxt == 1) ? 8 : 16;
+        size_t off = 0;
+        for (int byi = 0; byi < by; ++byi)
+        for (int bxi = 0; bxi < bx; ++bxi, off += size_t(blockBytes)) {
+            if (off + blockBytes > src.size()) return;
+            const uint8_t* blk = &src[off];
+            uint8_t alpha[16]; for (int i = 0; i < 16; ++i) alpha[i] = 255;
+            const uint8_t* col = blk;
+            if (dxt == 3) {
+                for (int i = 0; i < 16; ++i) { uint8_t a = (blk[i/2] >> ((i&1)*4)) & 0xF; alpha[i] = uint8_t(a * 17); }
+                col = blk + 8;
+            } else if (dxt == 5) {
+                uint8_t a0 = blk[0], a1 = blk[1]; uint8_t at[8]; at[0]=a0; at[1]=a1;
+                if (a0 > a1) { for (int i=1;i<7;++i) at[i+1]=uint8_t(((7-i)*a0 + i*a1)/7); }
+                else { for (int i=1;i<5;++i) at[i+1]=uint8_t(((5-i)*a0 + i*a1)/5); at[6]=0; at[7]=255; }
+                uint64_t bits = 0; for (int i=0;i<6;++i) bits |= uint64_t(blk[2+i]) << (8*i);
+                for (int i=0;i<16;++i) alpha[i] = at[(bits >> (3*i)) & 7];
+                col = blk + 8;
+            }
+            uint16_t c0 = uint16_t(col[0] | (col[1]<<8)), c1 = uint16_t(col[2] | (col[3]<<8));
+            uint8_t r[4], g[4], b[4];
+            rgb565(c0, r[0],g[0],b[0]); rgb565(c1, r[1],g[1],b[1]);
+            bool fourCol = (dxt != 1) || (c0 > c1);
+            if (fourCol) {
+                r[2]=uint8_t((2*r[0]+r[1])/3); g[2]=uint8_t((2*g[0]+g[1])/3); b[2]=uint8_t((2*b[0]+b[1])/3);
+                r[3]=uint8_t((r[0]+2*r[1])/3); g[3]=uint8_t((g[0]+2*g[1])/3); b[3]=uint8_t((b[0]+2*b[1])/3);
+            } else {
+                r[2]=uint8_t((r[0]+r[1])/2); g[2]=uint8_t((g[0]+g[1])/2); b[2]=uint8_t((b[0]+b[1])/2);
+                r[3]=g[3]=b[3]=0;
+            }
+            uint32_t idx = uint32_t(col[4] | (col[5]<<8) | (col[6]<<16) | (col[7]<<24));
+            for (int ty=0;ty<4;++ty) for (int tx=0;tx<4;++tx) {
+                int px = bxi*4+tx, py = byi*4+ty; if (px>=w||py>=h) continue;
+                int t = ty*4+tx; uint32_t ci = (idx >> (2*t)) & 3;
+                uint8_t a = alpha[t];
+                if (dxt == 1 && !fourCol && ci == 3) a = 0;   // DXT1 1-bit transparent
+                uint8_t* o = &out[(size_t(py)*w + px)*4];
+                o[0]=r[ci]; o[1]=g[ci]; o[2]=b[ci]; o[3]=a;
+            }
+        }
+    }
+}
+
+std::vector<TxdTexture> loadTxd(const std::string& path) {
+    std::vector<TxdTexture> out;
+    Reader r(path);
+    if (!r.ok()) { std::printf("[txd] cannot open %s\n", path.c_str()); return out; }
+    Chunk dict = readHeader(r);
+    if (dict.type != RW_TEXDICTIONARY) { std::printf("[txd] not a TexDictionary (%s)\n", path.c_str()); return out; }
+    std::streampos dictEnd = r.f.tellg() + std::streamoff(dict.size);
+
+    Chunk tex;
+    while (findChild(r, RW_TEXNATIVE, dictEnd, tex)) {
+        std::streampos texEnd = r.f.tellg() + std::streamoff(tex.size);
+        Chunk st;
+        if (!findChild(r, RW_STRUCT, texEnd, st)) { r.f.seekg(texEnd); continue; }
+
+        uint32_t platform = r.u32();
+        r.u32();                                    // filter / addressing
+        char name[33] = {0}, mask[33] = {0};
+        r.bytes(name, 32); r.bytes(mask, 32);
+        uint32_t rasterFmt = r.u32();
+        uint32_t d3dOrAlpha = r.u32();              // D3D9: d3dFormat/FourCC; D3D8: hasAlpha
+        uint16_t w = r.u16(), h = r.u16();
+        uint8_t depth = r.u8(), levels = r.u8(), rasterType = r.u8(), flags = r.u8();
+        (void)rasterType;
+
+        // Determine compression / pixel layout.
+        int dxt = 0;
+        if (platform == 9) {
+            uint32_t fmt = d3dOrAlpha;
+            if ((fmt & 0xFFFFFF) == 0x545844 /* "DXT" */) dxt = int((fmt >> 24) - '0');
+            else if (flags & 0x8) dxt = 1;          // compressed flag, assume DXT1
+        } else {                                    // D3D8 (platform 8): compression byte = low byte of flags field
+            dxt = flags;                            // 1=DXT1,3=DXT3,5=DXT5 (0=raw)
+        }
+        const uint32_t fmtBits = (rasterFmt >> 8) & 0xF;   // 1=1555,2=565,3=4444,4=LUM8,5=8888,6=888,7=555
+        const bool pal8 = (rasterFmt & 0x4000) != 0;
+
+        // Palette (PAL8) precedes the raster data.
+        std::vector<uint8_t> palette;
+        if (pal8) { palette.resize(256 * 4); r.bytes(palette.data(), palette.size()); }
+
+        uint32_t lvl0 = r.u32();                    // level-0 data size
+        std::vector<uint8_t> data(lvl0);
+        r.bytes(data.data(), lvl0);
+
+        TxdTexture t; t.name = name; t.width = w; t.height = h;
+        t.rgba.assign(size_t(w) * h * 4, 255);
+        const char* fmtStr = "?";
+        if (dxt == 1 || dxt == 3 || dxt == 5) {
+            decodeDXT(data, w, h, dxt, t.rgba);
+            fmtStr = dxt == 1 ? "DXT1" : dxt == 3 ? "DXT3" : "DXT5";
+        } else if (pal8) {
+            for (int i = 0; i < w*h; ++i) {
+                uint8_t idx = (size_t(i) < data.size()) ? data[i] : 0;
+                const uint8_t* p = &palette[size_t(idx)*4];   // stored RGBA
+                t.rgba[i*4+0]=p[0]; t.rgba[i*4+1]=p[1]; t.rgba[i*4+2]=p[2]; t.rgba[i*4+3]=p[3];
+            }
+            fmtStr = "PAL8";
+        } else if (depth == 32) {                   // raw 8888 / 888 stored BGRA
+            for (int i = 0; i < w*h; ++i) {
+                if (size_t(i)*4+3 >= data.size()) break;
+                t.rgba[i*4+0]=data[i*4+2]; t.rgba[i*4+1]=data[i*4+1]; t.rgba[i*4+2]=data[i*4+0];
+                t.rgba[i*4+3]=(fmtBits==6)?255:data[i*4+3];
+            }
+            fmtStr = (fmtBits==6) ? "888" : "8888";
+        } else {
+            fmtStr = "unhandled";   // 16-bit raw etc — leave white
+        }
+        std::printf("[txd] '%s' %dx%d depth%u lvls%u fmt=%s (plat %u)\n", name, w, h, depth, levels, fmtStr, platform);
+        out.push_back(std::move(t));
+        r.f.seekg(texEnd);
+    }
+    return out;
 }
 
 // ---- RenderWare COL (planned) ---------------------------------------------
