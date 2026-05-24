@@ -60,8 +60,22 @@ periphery is opened.
 - [x] Cone-cull + MVDG bbox-projection: the two loop-embedded compute blocks are now
   `computeConeCull()` / `computeMvdgBBox()` in `moat_viewer.inc`; the loop just calls
   them. All MVDG/cone-cull visualizer code (overlay + compute) now lives in that one file.
-- [ ] Then: lift shared state into a header and split the open renderer into real TUs
-  (so the public viewer is its own target that omits page_streaming.inc / moat_viewer.inc).
+- [x] **Real TU split done.** Shared state lifted out of the old anonymous namespace
+  into `vulkan/vk_engine.hpp` (`namespace rmevk`, C++17 `inline` globals + types +
+  constants + cross-TU decls). The build now has two translation units:
+  - `vk_viewport.cpp` — OPEN: context, targets, pipelines, scene/shadow/bloom render,
+    level/game, HUD, app loop. (Apache-2.0-able)
+  - `viewer_moat.cpp` — CORE: `#include`s page_streaming.inc + moat_viewer.inc inside
+    `namespace rmevk`. The moat functions are declared in vk_engine.hpp and called from
+    the open TU. **A public viewer build omits `viewer_moat.cpp` and links a stub** that
+    no-ops `updatePageStreaming`/`updateMvdg`/`computeConeCull`/`computeMvdgBBox`/page funcs.
+  Build (build_viewport.bat + CMake) + validation verified after the split.
+
+## Building an open (public) viewer later
+
+Compile `vk_viewport.cpp` + the open `src/` libs WITHOUT `viewer_moat.cpp`, and add a
+tiny `viewer_moat_stub.cpp` that defines the eight `rmevk::` moat entry points as no-ops
+(and forces gPageMode/gShowMvdg/gMeshMode off). Nothing else changes.
 
 ## Planned modularization (maintainability)
 

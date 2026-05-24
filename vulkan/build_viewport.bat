@@ -37,6 +37,7 @@ cl /nologo /std:c++20 /EHsc ^
    /I "D:\RollingMesh\third_party\directxmath\Inc" ^
    /I "D:\RollingMesh\third_party\directxmath\Src" ^
    vk_viewport.cpp ^
+   viewer_moat.cpp ^
    "D:\RollingMesh\src\math\Camera.cpp" ^
    "D:\RollingMesh\src\geometry\ProceduralMesh.cpp" ^
    "D:\RollingMesh\src\geometry\Meshlet.cpp" ^

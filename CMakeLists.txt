@@ -100,7 +100,7 @@ if(WIN32 AND Vulkan_FOUND AND Vulkan_GLSLC_EXECUTABLE)
     endforeach()
     add_custom_target(rme_shaders DEPENDS ${RME_SPV_OUTPUTS})
 
-    add_executable(vk_viewport vulkan/vk_viewport.cpp)
+    add_executable(vk_viewport vulkan/vk_viewport.cpp vulkan/viewer_moat.cpp)
     add_dependencies(vk_viewport rme_shaders)
     target_link_libraries(vk_viewport PRIVATE rme_core rme_simplemath Vulkan::Vulkan)
     if(MSVC)
