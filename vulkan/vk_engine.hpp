@@ -241,6 +241,9 @@ inline VkDescriptorPool     gPropPool = VK_NULL_HANDLE;
 inline VkImage              gWhiteImg = VK_NULL_HANDLE;
 inline VkDeviceMemory       gWhiteMem = VK_NULL_HANDLE;
 inline VkImageView          gWhiteView = VK_NULL_HANDLE;
+inline VkImage              gTireImg = VK_NULL_HANDLE;    // dark tire fallback (wheels)
+inline VkDeviceMemory       gTireMem = VK_NULL_HANDLE;
+inline VkImageView          gTireView = VK_NULL_HANDLE;
 
 inline std::array<VkCommandBuffer, kFramesInFlight> gCmd{};
 inline std::array<VkSemaphore,     kFramesInFlight> gImageAvail{};

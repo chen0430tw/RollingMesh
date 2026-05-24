@@ -23,7 +23,10 @@ Mesh loadDff(const std::string& path);
 // A material group within an imported model: an index range into the mesh's
 // triangle list (in indices, i.e. triangles*3) + the texture name it uses.
 struct ModelSurface { uint32_t firstIndex = 0, indexCount = 0; std::string texture; };
-struct ImportedModel { Mesh mesh; std::vector<ModelSurface> surfaces; };
+// A named frame node (e.g. GTA "wheel_lf_dummy") with its world position (Y-up,
+// model-local), so the caller can attach wheels/parts at dummies.
+struct FrameNode { std::string name; Vec3 pos{}; };
+struct ImportedModel { Mesh mesh; std::vector<ModelSurface> surfaces; std::vector<FrameNode> frames; };
 
 // Full RenderWare DFF import: keeps UVs, parses material lists -> per-material
 // texture names, and groups triangles into surfaces (for per-material texturing,

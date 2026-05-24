@@ -753,14 +753,42 @@ void createProps() {
     pi.maxSets = 128; pi.poolSizeCount = 1; pi.pPoolSizes = &ps;
     VK_CHECK(vkCreateDescriptorPool(gDevice, &pi, nullptr, &gPropPool));
 
-    // White fallback texture for untextured / missing-texture materials.
+    // White fallback for untextured materials; dark fallback for tires.
     { std::vector<uint8_t> w(2*2*4, 255); createSampledImage(w, 2, 2, gWhiteImg, gWhiteMem, gWhiteView); }
+    { std::vector<uint8_t> t(2*2*4); for (size_t i=0;i<t.size();i+=4){t[i]=t[i+1]=t[i+2]=18;t[i+3]=255;}
+      createSampledImage(t, 2, 2, gTireImg, gTireMem, gTireView); }
 
     auto lower = [](std::string s){ for (char& c : s) c = char(std::tolower((unsigned char)c)); return s; };
 
     for (const auto& pp : gLevel.props) {
         rme::ImportedModel m = rme::loadDffModel(pp.dff);
         if (m.mesh.vertices.empty()) { std::printf("[prop] %s empty, skipping\n", pp.dff.c_str()); continue; }
+
+        // Attach wheels at the car's "wheel" dummy frames, instancing the sibling
+        // wheel model (GTA cars carry only wheel dummies; the wheel mesh is separate).
+        {
+            std::string dir = pp.dff.substr(0, pp.dff.find_last_of("/\\") + 1);
+            rme::ImportedModel wheel = rme::loadDffModel(dir + "nowheel.DFF");
+            if (wheel.mesh.vertices.empty()) wheel = rme::loadDffModel(dir + "nowheel.dff");
+            int nw = 0;
+            if (!wheel.mesh.vertices.empty()) {
+                rme::AABB wb = rme::meshAABB(wheel.mesh);
+                rme::Vec3 wc = (wb.mn + wb.mx) * 0.5f;
+                float wr = std::max(wb.mx.y - wb.mn.y, wb.mx.z - wb.mn.z) * 0.5f;
+                float ws = (wr > 1e-4f) ? 0.34f / wr : 1.0f;   // target ~0.34u wheel radius
+                for (const auto& fr : m.frames) {
+                    std::string ln = fr.name; for (char& c : ln) c = char(std::tolower((unsigned char)c));
+                    if (ln.find("wheel") == std::string::npos) continue;
+                    uint32_t base = uint32_t(m.mesh.vertices.size());
+                    uint32_t first = uint32_t(m.mesh.triangles.size()) * 3;
+                    for (auto v : wheel.mesh.vertices) { v.position = (v.position - wc) * ws + fr.pos; m.mesh.vertices.push_back(v); }
+                    for (const auto& t : wheel.mesh.triangles) m.mesh.triangles.push_back({ t.a + base, t.b + base, t.c + base, 0 });
+                    m.surfaces.push_back({ first, uint32_t(wheel.mesh.triangles.size()) * 3, "__TIRE__" });
+                    ++nw;
+                }
+            }
+            std::printf("[prop] %s: %d wheels attached at dummies\n", pp.dff.c_str(), nw);
+        }
 
         // Fit to size + drop on floor (same transform as appendModelOnFloor), in place.
         rme::AABB b = rme::meshAABB(m.mesh);
@@ -798,7 +826,7 @@ void createProps() {
             std::string key = lower(surf.texture);
             for (auto& kv : setByTex) if (kv.first == key) { set = kv.second; break; }
             if (set == VK_NULL_HANDLE) {
-                VkImageView texView = gWhiteView;   // fallback: plain white (untextured material)
+                VkImageView texView = (key == "__tire__") ? gTireView : gWhiteView;   // tire/white fallback
                 for (const auto& tx : texs)
                     if (!tx.rgba.empty() && lower(tx.name) == key) {
                         VkImage ti; VkDeviceMemory tm; VkImageView tv;
@@ -1608,6 +1636,9 @@ void cleanup() {
     if (gWhiteView) vkDestroyImageView(gDevice, gWhiteView, nullptr);
     if (gWhiteImg)  vkDestroyImage(gDevice, gWhiteImg, nullptr);
     if (gWhiteMem)  vkFreeMemory(gDevice, gWhiteMem, nullptr);
+    if (gTireView)  vkDestroyImageView(gDevice, gTireView, nullptr);
+    if (gTireImg)   vkDestroyImage(gDevice, gTireImg, nullptr);
+    if (gTireMem)   vkFreeMemory(gDevice, gTireMem, nullptr);
     if (gPropPool) vkDestroyDescriptorPool(gDevice, gPropPool, nullptr);
     if (gVertexBuffer) vkDestroyBuffer(gDevice, gVertexBuffer, nullptr);
     if (gVertexMemory) vkFreeMemory(gDevice, gVertexMemory, nullptr);

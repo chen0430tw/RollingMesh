@@ -3,6 +3,7 @@
 #include <fstream>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <algorithm>
 #include <cctype>
 
@@ -29,9 +30,10 @@ Mesh loadModelAsset(const std::string& path) {
 // CLUMP(0x10) -> GEOMETRYLIST(0x1A) -> GEOMETRY(0x0F) -> STRUCT(0x01).
 namespace {
     enum RwId : uint32_t {
-        RW_STRUCT = 0x01, RW_STRING = 0x02, RW_TEXTURE = 0x06, RW_MATERIAL = 0x07,
-        RW_MATLIST = 0x08, RW_FRAMELIST = 0x0E, RW_GEOMETRY = 0x0F,
+        RW_STRUCT = 0x01, RW_STRING = 0x02, RW_EXTENSION = 0x03, RW_TEXTURE = 0x06,
+        RW_MATERIAL = 0x07, RW_MATLIST = 0x08, RW_FRAMELIST = 0x0E, RW_GEOMETRY = 0x0F,
         RW_CLUMP = 0x10, RW_ATOMIC = 0x14, RW_GEOMETRYLIST = 0x1A,
+        RW_NODENAME = 0x253F2FE,   // frame node-name plugin
     };
     // A frame transform (RW Z-up): rotation columns rx/ry/rz + translation pos.
     struct Frame {
@@ -126,6 +128,7 @@ ImportedModel loadDffModel(const std::string& path) {
             std::streampos flEnd = r.f.tellg() + std::streamoff(fl.size);
             Chunk fs;
             if (findChild(r, RW_STRUCT, flEnd, fs)) {
+                std::streampos fsEnd = r.f.tellg() + std::streamoff(fs.size);
                 uint32_t n = r.u32();
                 std::vector<Frame> local(n); std::vector<int> parent(n);
                 for (uint32_t i = 0; i < n; ++i) {
@@ -142,6 +145,23 @@ ImportedModel loadDffModel(const std::string& path) {
                 for (uint32_t i = 0; i < n; ++i)
                     world[i] = (parent[i] >= 0 && parent[i] < int(i)) ? compose(world[parent[i]], local[i])
                                                                       : local[i];
+                // Node names live in one Extension per frame (after the Struct).
+                r.f.seekg(fsEnd);
+                model.frames.resize(n);
+                for (uint32_t i = 0; i < n; ++i) {
+                    model.frames[i].pos = { world[i].pos.x, world[i].pos.z, -world[i].pos.y };  // Y-up
+                    Chunk ext;
+                    if (findChild(r, RW_EXTENSION, flEnd, ext)) {
+                        std::streampos extEnd = r.f.tellg() + std::streamoff(ext.size);
+                        Chunk nm;
+                        if (findChild(r, RW_NODENAME, extEnd, nm)) {
+                            std::vector<char> buf(nm.size + 1, 0);
+                            r.bytes(buf.data(), nm.size);
+                            model.frames[i].name = buf.data();
+                        }
+                        r.f.seekg(extEnd);
+                    }
+                }
             }
             r.f.seekg(flEnd);
         }
