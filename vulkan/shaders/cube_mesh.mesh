@@ -1,0 +1,52 @@
+#version 450
+#extension GL_EXT_mesh_shader : require
+
+// Mesh shader: expands one surviving general meshlet (descriptor-driven) by
+// fetching its global vertices through the meshlet vertex table and emitting
+// its local-indexed triangles. Colored per meshlet so the partition shows.
+
+layout(local_size_x = 1) in;
+layout(triangles, max_vertices = 64, max_primitives = 124) out;
+
+struct GVert { vec4 pos; vec4 nrm; vec4 col; };
+struct Desc  { uvec4 off; vec4 coneAxisCos; vec4 centerRadius; };  // off=(vOff,vCnt,pOff,pCnt)
+layout(std430, set = 0, binding = 0) readonly buffer Verts  { GVert verts[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Descs  { Desc  descs[]; };
+layout(std430, set = 0, binding = 2) readonly buffer MVerts { uint  mverts[]; };
+layout(std430, set = 0, binding = 3) readonly buffer MPrims { uint  mprims[]; };
+
+layout(push_constant) uniform PC { mat4 mvp; vec4 eyeLocal; uvec4 meta; } pc;
+
+struct Payload { uint ids[64]; };
+taskPayloadSharedEXT Payload pl;
+
+layout(location = 0) out vec3 oN[];
+layout(location = 1) out vec3 oC[];
+
+vec3 meshletHue(uint i) {
+    vec3 p[6] = vec3[6](vec3(0.92,0.32,0.32), vec3(0.34,0.86,0.42), vec3(0.34,0.55,0.96),
+                        vec3(0.96,0.80,0.28), vec3(0.86,0.42,0.92), vec3(0.32,0.86,0.86));
+    return p[i % 6u];
+}
+
+void main() {
+    uint m  = pl.ids[gl_WorkGroupID.x];
+    Desc d  = descs[m];
+    uint vc = d.off.y;
+    uint pcount = d.off.w;
+    SetMeshOutputsEXT(vc, pcount);
+    vec3 mc = meshletHue(m);
+
+    for (uint i = 0u; i < vc; ++i) {
+        GVert v = verts[ mverts[d.off.x + i] ];
+        vec4 clip = pc.mvp * vec4(v.pos.xyz, 1.0);
+        clip.y = -clip.y;
+        gl_MeshVerticesEXT[i].gl_Position = clip;
+        oN[i] = v.nrm.xyz;
+        oC[i] = mc;
+    }
+    for (uint p = 0u; p < pcount; ++p) {
+        uint b = d.off.z + p * 3u;
+        gl_PrimitiveTriangleIndicesEXT[p] = uvec3(mprims[b], mprims[b + 1u], mprims[b + 2u]);
+    }
+}

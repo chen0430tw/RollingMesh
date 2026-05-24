@@ -1,0 +1,1 @@
+b3b36eb Update CMake BUILD_SHARED_LIBS=ON linker settings (#639)

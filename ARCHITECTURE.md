@@ -1,0 +1,63 @@
+# RollingMesh Engine — Architecture & Open/Core Boundary
+
+This document is the single source of truth for **what is open-source and what is
+the proprietary moat**. The split is enforced by directory: anything in a "CORE"
+module never ships to the public repository.
+
+## Open-core strategy
+
+- **Public repo** (`RollingMesh`, Apache-2.0): the general-purpose engine library
+  + offline demos + the real-time renderer scaffold. Purpose: adoption, credibility,
+  contributions. Permissive so people can actually build on it.
+- **Private repo** (this one, proprietary): everything, including the core
+  innovations. The moat is *never* published under an open license — only described
+  in the whitepaper / demo videos.
+
+Why this shape: you can never claw back code released under a permissive license
+(see HashiCorp → OpenTofu). So the moat starts closed and stays closed; only the
+periphery is opened.
+
+## Module map
+
+### OPEN — published under Apache-2.0 in the public repo
+| Module | Files | What it is |
+|--------|-------|------------|
+| math | `src/math/`, `include/rme/math/` | Vec/Mat4/Camera (LookAt + perspective) |
+| geometry | `src/geometry/`, `include/rme/geometry/` | Mesh types, ProceduralMesh, Meshlet build, OBJ loader |
+| scene | `src/scene/`, `include/rme/scene/` | Entity / Transform / Scene graph |
+| game | `src/game/`, `include/rme/game/` | InputState, PlayerController, Level (mini-playable) |
+| physics | `src/physics/`, `include/rme/physics/` | AABB / sphere / ray collision |
+| debug | `src/debug/`, `include/rme/debug/` | CPU Image, rasterizer, bitmap font, image diff |
+| input | `include/rme/input/` | platform-independent input enum/state |
+| tests | `tests/` | unit tests for the above |
+| examples (open) | `examples/{cube_shading_report,golden_diff,obj_asset_demo,scene_demo}.cpp` | offline demos |
+
+### CORE — proprietary, private repo ONLY (never published open)
+| Module | Files | What it is |
+|--------|-------|------------|
+| reflection | `src/reflection/TPSR.cpp`, `include/rme/reflection/{TPSR,KReflectPacket,KReflectGpu}.hpp`, `shaders/tpsr_reflection.glsl` | K-reflection / TPSR |
+| runtime | `src/runtime/DPA.cpp`, `include/rme/runtime/DPA.hpp` | DPA dilution allocation + MVDG + Page/Slice/Cluster residency |
+| streaming types | the `RMECluster/RMESlice/RMEStreamingPage/RMEDilutionCell/RMEWorldCell` structs in `include/rme/geometry/GeometryTypes.hpp` | streaming/dilution data model |
+| core example | `examples/dpa_mvdg_near_far.cpp` | DPA/MVDG visualization |
+| viewport (mixed) | `vulkan/vk_viewport.cpp` + `vulkan/shaders/` | real-time engine; embeds MVDG + page-streaming + DPA visualizers |
+| docs | `docs/RME_Technical_Whitepaper*`, `RME_Implementation_Spec_Block.md`, `RME_Codex_Claude_Implementation_Guide.md` | internal specs |
+| prototypes | `prototypes/python/` | reference generators |
+
+> The real-time viewport is currently **mixed**: its renderer / lit / shadow / bloom
+> path is open-able, but it inlines moat visualizers (MVDG widget, page streaming,
+> cone-cull). To open a viewer, the moat pieces must first be extracted behind an
+> interface (see "Planned modularization"). Until then the whole viewport stays CORE.
+
+## Planned modularization (maintainability)
+
+`vulkan/vk_viewport.cpp` (~1900 lines) should be split into translation units:
+- `vk_context.*` — instance/device/swapchain/sync
+- `vk_targets.*` — MSAA/HDR/depth/shadow images + render passes + framebuffers
+- `vk_pipelines.*` — scene / shadow / post pipelines + descriptors
+- `renderer_scene.*` — scene draw (open)
+- `renderer_post.*` — shadow + bloom + composite (open)
+- `viewer_moat.*` — MVDG / page-streaming / DPA visualizers (CORE, private only)
+- `vk_viewport.cpp` — thin app/loop wiring the above
+
+This split simultaneously (a) makes the file maintainable and (b) draws the open/core
+line at file granularity so the public viewer can drop `viewer_moat.*`.

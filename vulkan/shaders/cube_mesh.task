@@ -1,0 +1,35 @@
+#version 450
+#extension GL_EXT_mesh_shader : require
+
+// Task shader: GPU cone-culls N general meshlets (buildMeshlets output).
+// One invocation per meshlet (up to 64); survivors packed into the payload.
+
+layout(local_size_x = 64) in;
+
+struct Desc { uvec4 off; vec4 coneAxisCos; vec4 centerRadius; };  // off=(vOff,vCnt,pOff,pCnt)
+layout(std430, set = 0, binding = 1) readonly buffer Descs { Desc descs[]; };
+
+layout(push_constant) uniform PC { mat4 mvp; vec4 eyeLocal; uvec4 meta; } pc;  // meta.x = meshletCount
+
+struct Payload { uint ids[64]; };
+taskPayloadSharedEXT Payload pl;
+shared uint sCount;
+
+void main() {
+    if (gl_LocalInvocationIndex == 0u) sCount = 0u;
+    barrier();
+
+    uint m = gl_LocalInvocationIndex;
+    if (m < pc.meta.x) {
+        Desc d = descs[m];
+        vec3  axis = d.coneAxisCos.xyz;
+        float cosT = d.coneAxisCos.w;
+        vec3  dir  = normalize(d.centerRadius.xyz - pc.eyeLocal.xyz);
+        float ad   = clamp(dot(axis, dir), -1.0, 1.0);
+        float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
+        float minDot = ad * cosT - sqrt(max(0.0, 1.0 - ad * ad)) * sinT;
+        if (minDot <= 0.0) { uint i = atomicAdd(sCount, 1u); pl.ids[i] = m; }   // not culled
+    }
+    barrier();
+    if (gl_LocalInvocationIndex == 0u) EmitMeshTasksEXT(sCount, 1u, 1u);
+}

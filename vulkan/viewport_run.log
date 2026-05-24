@@ -1,0 +1,24 @@
+[info] validation layer enabled
+[info] using discrete GPU: NVIDIA GeForce RTX 3070 Laptop GPU
+[info] MSAA samples: 4
+[info] VK_EXT_mesh_shader available (press G for GPU mesh-shader culling)
+[info] cube buffers: 24 verts, 36 indices
+[info] albedo texture ready: 256x256 (mode 5 = textured)
+[info] overlays ready: HUD 520x116 + MVDG 270x204 (9x6 grid)
+Validation Error: [ VUID-RuntimeSpirv-LocalSizeId-06434 ] | MessageID = 0xf95e08b7
+vkCreateShaderModule(): shader [VK_SHADER_STAGE_TASK_BIT_EXT] OpExecutionMode LocalSizeId is used but maintenance4 feature was not enabled.
+The Vulkan spec states: If Execution Mode LocalSizeId is used, maintenance4 must be enabled (https://docs.vulkan.org/spec/latest/appendices/spirvenv.html#VUID-RuntimeSpirv-LocalSizeId-06434)
+
+Validation Error: [ VUID-RuntimeSpirv-LocalSizeId-06434 ] | MessageID = 0xf95e08b7
+vkCreateShaderModule(): shader [VK_SHADER_STAGE_MESH_BIT_EXT] OpExecutionMode LocalSizeId is used but maintenance4 feature was not enabled.
+The Vulkan spec states: If Execution Mode LocalSizeId is used, maintenance4 must be enabled (https://docs.vulkan.org/spec/latest/appendices/spirvenv.html#VUID-RuntimeSpirv-LocalSizeId-06434)
+
+[info] mesh-shader pipeline ready: 6 meshlets (GPU task cone-cull)
+[info] cone-cull clusters: 6 (press C to toggle)
+[info] wrote 25 page files to out/pages/
+[info] residency pool: 12 slots (VRAM budget)
+[info] page streaming: 25 pages, budget 12 (press P to toggle)
+[info] cube viewport up: 1280x720, MSAA 4x
+[info] WASD move, QE up/down, arrows look, 1-4 modes, ESC quit. default mode=4 (gradient)
+[fps] 131  mode=4
+[fps] 54  mode=4
