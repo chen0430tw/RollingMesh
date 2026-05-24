@@ -17,6 +17,8 @@ struct Level {
     Vec3              spawn{0, 1.6f, 0}; // player start (eye position)
     Vec3              goalCenter{};     // pad center, for aiming the spawn look-at
     float             floorY = 0.0f;    // ground plane for walk-mode clamp
+    bool              hasLight = false; // scene specified a static light position
+    Vec3              lightPos{};       // static point-light position (if hasLight)
 };
 
 // Append an axis-aligned box (flat-shaded, INWARD normals matching the RME

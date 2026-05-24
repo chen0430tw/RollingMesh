@@ -1,0 +1,28 @@
+# RME mini-playable scene (.rmscene v1)
+# Reproduces the built-in buildMiniLevel() as data. See SCENE_FORMAT.md.
+# Run the viewer from vulkan/ so "assets/..." and "scenes/..." resolve.
+
+floor 0.0
+spawn -5.0 -5.0          # player start (x z); y = floor + eye height (1.6)
+
+# --- room: floor slab + 4 walls (room half R=7, wall height 3.2, thickness 0.3) ---
+# box: cx cy cz   hx hy hz    r g b   [solid]
+box  0   -0.15  0     7    0.15  7     0.20 0.22 0.26              # floor (walkable, not solid)
+box  0    1.6   7     7    1.6   0.3   0.30 0.34 0.44   solid      # far  (+Z) wall
+box  0    1.6  -7     7    1.6   0.3   0.30 0.34 0.44   solid      # near (-Z) wall
+box  7    1.6   0     0.3  1.6   7     0.30 0.34 0.44   solid      # right (+X) wall
+box -7    1.6   0     0.3  1.6   7     0.30 0.34 0.44   solid      # left  (-X) wall
+
+# --- obstacle crates ---
+box -2.5  0.6  -1.5   0.6  0.6   0.6   0.85 0.45 0.25   solid      # orange crate
+box  2.0  0.9   1.0   0.5  0.9   0.5   0.25 0.55 0.75   solid      # tall blue
+box  0.5  0.4   3.0   1.2  0.4   0.4   0.55 0.35 0.65   solid      # long purple
+
+# --- imported CC0 props (fetch: pwsh vulkan/assets/fetch_models.ps1) ---
+# model: objpath  x z   fit   r g b   [solid]
+model assets/spot.obj     1.5  -3.0   2.4   0.95 0.85 0.78   solid
+model assets/suzanne.obj -3.5   2.5   2.0   0.80 0.72 0.30   solid
+model assets/teapot.obj   3.5  -2.0   2.2   0.55 0.78 0.88   solid
+
+# --- goal: glowing pad + win trigger (cx cz) ---
+goal 5.2 5.2

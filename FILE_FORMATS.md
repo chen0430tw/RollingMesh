@@ -1,0 +1,123 @@
+# RollingMesh — File Formats & Game Project Structure
+
+This defines RME's **native** formats, its **import** strategy for mainstream game
+formats, and the **game project** directory layout. Status legend: ✅ implemented ·
+🟡 partial/untested · ⬜ planned.
+
+---
+
+## 1. Native formats
+
+### `.rmscene` — scene / level (text) ✅
+Line-based, `#` comments. One directive per line. Resolved relative to the working
+directory. Loader: `rme::loadScene()` (`src/scene/SceneFile.cpp`).
+
+```
+floor <y>
+spawn <x> <z>                                       # player start; y = floor + 1.6
+light <x> <y> <z>                                   # optional static point light
+box   <cx> <cy> <cz> <hx> <hy> <hz> <r> <g> <b> [solid]
+model <path> <x> <z> <fit> <r> <g> <b> [solid]      # path -> loadModelAsset (.obj/.dff)
+goal  <cx> <cz>                                      # glowing pad + win trigger
+```
+`solid` adds an AABB collider. `box` without it (e.g. the floor) renders only.
+`scenes/mini.rmscene` reproduces the built-in mini level exactly (7592 verts, 10 colliders).
+
+### `.rmproj` — project manifest (text) ⬜
+Top-level game manifest the launcher reads:
+```
+name     My Game
+start    scenes/level01.rmscene
+assets   assets/
+window   1280 720
+```
+
+### `.rmp` — streaming page (binary, internal) ✅
+Per-page geometry chunks for the DPA residency demo: `[u32 vc][u32 ic][Vertex*][u32*]`.
+Internal to the streaming system (CORE), not an authoring format.
+
+---
+
+## 2. Importing mainstream formats
+
+Industry landscape (2025): **glTF 2.0/GLB** is the open runtime standard — compact,
+PBR, reads straight into GPU memory, no license strings; **FBX** dominates authoring
+pipelines but its SDK license is hostile to open source; **OBJ** is the simple
+geometry baseline; **USD** is the heavyweight scene-interchange format; **COLLADA**
+is effectively dead. (Sources below.)
+
+| Format | Ext | Use | RME status |
+|--------|-----|-----|-----------|
+| Wavefront OBJ | `.obj` | simple meshes | ✅ `loadObj` |
+| glTF 2.0 / GLB | `.gltf`/`.glb` | **recommended** runtime model+material+anim | ⬜ next priority |
+| FBX | `.fbx` | authoring interchange | ⬜ via offline convert→glTF (avoid the SDK) |
+| USD / USDZ | `.usd*` | large scene interchange | ⬜ later |
+| COLLADA | `.dae` | legacy | ✗ won't support (dead) |
+
+**Policy:** native runtime = glTF 2.0; everything else is converted offline (Assimp/
+Blender) to glTF or OBJ. Import dispatch is `rme::loadModelAsset(path)` by extension
+(`src/asset/AssetImport.cpp`).
+
+---
+
+## 3. RenderWare (GTA III / Vice City / San Andreas)
+
+RenderWare 3.x binary-stream formats. Every chunk is a 12-byte header
+`{u32 type, u32 size, u32 libraryId}` followed by `size` bytes of child chunks or data.
+
+### `.dff` — model 🟡
+Hierarchy: `Clump(0x10) → GeometryList(0x1A) → Geometry(0x0F) → Struct(0x01)`.
+The Geometry struct holds `flags, numTriangles, numVertices, numMorphTargets`
+(+ pre-3.4 surface props), then optional vertex colors / UVs, the triangle list
+`(v1,v0,matId,v2)`, then per-morph-target a bounding sphere + position & normal arrays.
+→ mapped to an `rme::Mesh` (normals negated to RME's inward convention).
+**Status:** `rme::loadDff` walks the chunk tree and extracts the first geometry —
+**written but untested**; verify against a real `.dff` from a GTA install (native/
+platform-specific geometry and skin/animation chunks are not handled yet).
+
+### `.txd` — texture dictionary ⬜
+`TextureDictionary(0x16) → TextureNative(0x15)*`. Rasters are usually DXT1/3/5 or raw
+RGBA. → decode → upload as RME GPU textures. Needs RME's texture system to accept
+arbitrary images (today only the procedural albedo exists). Planned after glTF textures.
+
+### `.col` — collision ⬜
+Container of one or more models: spheres + boxes + triangle mesh, versions
+`COLL`(v1) / `COL2` / `COL3` (FourCC-tagged). → map boxes/spheres/mesh-bounds to
+`rme::AABB`/`Sphere` colliders. `rme::loadCol` is stubbed pending a sample `.col`.
+
+> To finish `.dff/.txd/.col`: drop a sample file (from your own GTA install) into
+> `assets/` and they can be implemented and verified against it — a proprietary binary
+> format can't be parsed reliably without a reference file.
+
+---
+
+## 4. Game project directory structure
+
+A game built **on** RME (engine stays a separate dependency):
+
+```
+mygame/
+├── game.rmproj              # manifest: name, start scene, window
+├── scenes/
+│   ├── level01.rmscene      # levels (text, data-driven)
+│   └── level02.rmscene
+├── assets/
+│   ├── models/  *.obj *.glb *.dff
+│   ├── textures/ *.png *.txd
+│   └── collision/ *.col
+├── scripts/                 # (future) gameplay logic
+└── build/
+```
+
+RME engine repo layout and the open/core split are in **ARCHITECTURE.md**.
+Asset paths inside `.rmscene` are relative to the working directory (the project root
+when shipped; `vulkan/` for the in-repo demo).
+
+---
+
+## Sources
+- [Godot: support glTF 2.0 as THE game-engine exchange format](https://godotengine.org/article/we-should-all-use-gltf-20-export-3d-assets-game-engines/)
+- [glTF (Wikipedia)](https://en.wikipedia.org/wiki/GlTF) · [glTF vs FBX](https://www.threekit.com/blog/gltf-vs-fbx-which-format-should-i-use)
+- [3D model formats guide 2025](https://www.vividworks.com/blog/3d-model-formats-guide)
+- [RenderWare binary stream file (GTAMods)](https://gtamods.com/wiki/RenderWare_binary_stream_file)
+- [Collision File / COL (GTAMods)](https://gtamods.com/wiki/Collision_File)

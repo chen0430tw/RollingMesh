@@ -271,8 +271,15 @@ void createCubeBuffers() {
 // upload the combined world mesh into the shared vertex/index buffers so the
 // existing raster pipeline draws the whole playable room.
 void buildLevel() {
+    // Data-driven: load the scene file. Fall back to the built-in level + models
+    // if the file is missing (see SCENE_FORMAT.md).
+    if (rme::loadScene("scenes/mini.rmscene", gLevel)) {
+        std::printf("[level] loaded scenes/mini.rmscene: %zu verts, %zu colliders\n",
+                    gLevel.renderMesh.vertices.size(), gLevel.colliders.size());
+        return;
+    }
+    std::printf("[level] scenes/mini.rmscene not found — using built-in mini level\n");
     gLevel = rme::buildMiniLevel();
-
     struct ModelSpec { const char* path; rme::Vec3 pos; float fit; rme::Color tint; };
     const ModelSpec specs[] = {
         { "assets/spot.obj",    { 1.5f, 0.0f, -3.0f}, 2.4f, {0.95f, 0.85f, 0.78f} },
@@ -280,15 +287,9 @@ void buildLevel() {
         { "assets/teapot.obj",  { 3.5f, 0.0f, -2.0f}, 2.2f, {0.55f, 0.78f, 0.88f} },
     };
     for (const auto& sp : specs) {
-        if (FILE* f = std::fopen(sp.path, "rb")) { std::fclose(f); } else {
-            std::printf("[level] %s not found, skipping\n", sp.path); continue;
-        }
         rme::Mesh mdl = rme::loadObj(sp.path);
-        if (mdl.vertices.empty()) { std::printf("[level] %s empty, skipping\n", sp.path); continue; }
-        rme::AABB box = rme::appendModelOnFloor(gLevel.renderMesh, mdl, sp.pos, sp.fit, sp.tint);
-        gLevel.colliders.push_back(box);
-        std::printf("[level] placed %s (%zu verts -> world AABB y[%.2f..%.2f])\n",
-                    sp.path, mdl.vertices.size(), box.mn.y, box.mx.y);
+        if (mdl.vertices.empty()) { std::printf("[level] %s missing, skipping\n", sp.path); continue; }
+        gLevel.colliders.push_back(rme::appendModelOnFloor(gLevel.renderMesh, mdl, sp.pos, sp.fit, sp.tint));
     }
 }
 

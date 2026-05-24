@@ -22,6 +22,7 @@
 #include "rme/input/Input.hpp"
 #include "rme/game/PlayerController.hpp"
 #include "rme/game/Level.hpp"
+#include "rme/scene/SceneFile.hpp"
 #include "rme/geometry/ObjLoader.hpp"
 #include "rme/physics/Collision.hpp"
 

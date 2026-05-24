@@ -33,9 +33,11 @@ add_library(rme_core
     src/geometry/ProceduralMesh.cpp
     src/geometry/Meshlet.cpp
     src/geometry/ObjLoader.cpp
+    src/asset/AssetImport.cpp
     src/runtime/DPA.cpp
     src/math/Camera.cpp
     src/scene/Scene.cpp
+    src/scene/SceneFile.cpp
     src/game/PlayerController.cpp
     src/game/Level.cpp
     src/physics/Collision.cpp
