@@ -88,12 +88,15 @@ namespace {
         return std::string(buf.data());
     }
     // A Material chunk -> its texture name (first String inside its Texture child), or "".
-    std::string materialTexture(Reader& r, const Chunk& mat) {
+    // Also outputs the material's RGBA color (used to tell chrome / glass apart).
+    std::string materialTexture(Reader& r, const Chunk& mat, uint32_t& outColor) {
         std::streampos matEnd = r.f.tellg() + std::streamoff(mat.size);
         Chunk ms;
         if (!findChild(r, RW_STRUCT, matEnd, ms)) { r.f.seekg(matEnd); return {}; }
         std::streampos structEnd = r.f.tellg() + std::streamoff(ms.size);
-        r.u32(); r.u32(); r.u32();                 // flags, color RGBA, unused
+        r.u32();                                   // flags
+        outColor = r.u32();                        // color RGBA (R=low byte)
+        r.u32();                                   // unused
         uint32_t textured = r.u32();
         r.f.seekg(structEnd);                      // skip any surface props
         std::string name;
@@ -170,7 +173,8 @@ ImportedModel loadDffModel(const std::string& path, const std::string& onlyFrame
 
     // --- 2. Geometry List: collect each geometry (local Z-up) + UVs + material textures ---
     struct Tri { uint32_t v[3]; uint32_t mat; };
-    struct Geo { std::vector<Vec3> pos, nrm; std::vector<Vec2> uv; std::vector<Tri> tris; std::vector<std::string> matTex; };
+    struct Geo { std::vector<Vec3> pos, nrm; std::vector<Vec2> uv; std::vector<Tri> tris;
+                 std::vector<std::string> matTex; std::vector<Color> matCol; };
     std::vector<Geo> geos;
     uint32_t rwVer = 0;
     {
@@ -220,9 +224,16 @@ ImportedModel loadDffModel(const std::string& path, const std::string& onlyFrame
                     for (uint32_t i = 0; i < numMat; ++i) midx[i] = int(r.u32());
                     r.f.seekg(msEnd);
                     g.matTex.assign(numMat, "");
+                    g.matCol.assign(numMat, Color{1,1,1,1});
                     for (uint32_t m = 0; m < numMat; ++m) {
-                        if (midx[m] < 0) { Chunk mat; if (findChild(r, RW_MATERIAL, mlEnd, mat)) g.matTex[m] = materialTexture(r, mat); }
-                        else if (midx[m] < int(numMat)) g.matTex[m] = g.matTex[size_t(midx[m])];
+                        if (midx[m] < 0) {
+                            Chunk mat;
+                            if (findChild(r, RW_MATERIAL, mlEnd, mat)) {
+                                uint32_t c = 0xFFFFFFFFu;
+                                g.matTex[m] = materialTexture(r, mat, c);
+                                g.matCol[m] = { (c & 0xFF)/255.0f, ((c>>8)&0xFF)/255.0f, ((c>>16)&0xFF)/255.0f, ((c>>24)&0xFF)/255.0f };
+                            }
+                        } else if (midx[m] < int(numMat)) { g.matTex[m] = g.matTex[size_t(midx[m])]; g.matCol[m] = g.matCol[size_t(midx[m])]; }
                     }
                 }
             }
@@ -247,14 +258,18 @@ ImportedModel loadDffModel(const std::string& path, const std::string& onlyFrame
         }
         uint32_t numMat = g.matTex.empty() ? 1u : uint32_t(g.matTex.size());
         for (uint32_t m = 0; m < numMat; ++m) {
+            Color mc = (m < g.matCol.size()) ? g.matCol[m] : Color{1,1,1,1};
             uint32_t first = uint32_t(mesh.triangles.size()) * 3, count = 0;
             for (const auto& t : g.tris)
                 if (g.matTex.empty() || t.mat == m) {
                     mesh.triangles.push_back({ base + t.v[0], base + t.v[1], base + t.v[2], 0 });
+                    mesh.vertices[base + t.v[0]].color = mc;   // bake material color into verts
+                    mesh.vertices[base + t.v[1]].color = mc;
+                    mesh.vertices[base + t.v[2]].color = mc;
                     count += 3;
                 }
             if (count > 0)
-                model.surfaces.push_back({ first, count, (m < g.matTex.size()) ? g.matTex[m] : std::string() });
+                model.surfaces.push_back({ first, count, (m < g.matTex.size()) ? g.matTex[m] : std::string(), mc });
         }
     };
     int placed = 0;

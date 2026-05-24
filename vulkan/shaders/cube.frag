@@ -66,7 +66,7 @@ void main() {
     } else {
         // Lit (mode 5 = vertex color, mode 6 = textured). PBR when params.w>0.5,
         // else Blinn-Phong. metallic = lightPos.w, roughness = eyePos.w.
-        vec3  albedo  = (mode >= 6) ? texture(albedoTex, vUV).rgb : vColor;
+        vec3  albedo  = (mode >= 6) ? texture(albedoTex, vUV).rgb * vColor : vColor;
         vec3  toLight = pc.lightPos.xyz - vWorldPos;
         float dist    = length(toLight);
         vec3  L       = toLight / max(dist, 1e-4);

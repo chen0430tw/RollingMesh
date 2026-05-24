@@ -838,11 +838,21 @@ void createProps() {
             VkDescriptorSet set = VK_NULL_HANDLE;
             std::string key = lower(surf.texture);
             for (auto& kv : setByTex) if (kv.first == key) { set = kv.second; break; }
-            // Wheel materials get metal-rim / rubber-tire properties; others use the prop default.
+            // Per-surface material: wheels (rim/tire), then chrome/glass by material color.
             bool isWheel = key.find("wheel") != std::string::npos;
             bool isTread = key.find("tread") != std::string::npos || key.find("tyre") != std::string::npos || key.find("tire") != std::string::npos;
-            float met  = isWheel ? (isTread ? 0.0f  : 0.75f) : -1.0f;
-            float rgh  = isWheel ? (isTread ? 0.92f : 0.28f) : -1.0f;
+            float met  = -1.0f, rgh = -1.0f;
+            if (isWheel) {
+                met = isTread ? 0.0f : 0.75f;
+                rgh = isTread ? 0.92f : 0.28f;
+            } else {
+                const rme::Color& mc = surf.color;
+                float mx = std::max(mc.r, std::max(mc.g, mc.b));
+                float mn = std::min(mc.r, std::min(mc.g, mc.b));
+                float sat = (mx > 1e-3f) ? (mx - mn) / mx : 0.0f;
+                if (mc.b > mc.r + 0.10f) { met = 0.0f;  rgh = 0.06f; }                 // glass: bluish/cyan, very glossy
+                else if (sat < 0.15f && mx > 0.30f && mx < 0.88f) { met = 0.9f; rgh = 0.15f; }  // chrome: gray (not white)
+            }
             if (set == VK_NULL_HANDLE) {
                 VkImageView texView = isWheel ? gTireView : gWhiteView;   // fallback if texture missing
                 for (const auto& tx : texs)
