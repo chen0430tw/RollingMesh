@@ -234,6 +234,11 @@ struct GpuProp {
 };
 inline std::vector<GpuProp> gProps;
 inline VkDescriptorPool     gPropPool = VK_NULL_HANDLE;
+// 2x2 white fallback for materials with no / missing texture (so they shade plain,
+// not with the debug checker albedo).
+inline VkImage              gWhiteImg = VK_NULL_HANDLE;
+inline VkDeviceMemory       gWhiteMem = VK_NULL_HANDLE;
+inline VkImageView          gWhiteView = VK_NULL_HANDLE;
 
 inline std::array<VkCommandBuffer, kFramesInFlight> gCmd{};
 inline std::array<VkSemaphore,     kFramesInFlight> gImageAvail{};

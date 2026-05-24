@@ -752,6 +752,9 @@ void createProps() {
     pi.maxSets = 128; pi.poolSizeCount = 1; pi.pPoolSizes = &ps;
     VK_CHECK(vkCreateDescriptorPool(gDevice, &pi, nullptr, &gPropPool));
 
+    // White fallback texture for untextured / missing-texture materials.
+    { std::vector<uint8_t> w(2*2*4, 255); createSampledImage(w, 2, 2, gWhiteImg, gWhiteMem, gWhiteView); }
+
     auto lower = [](std::string s){ for (char& c : s) c = char(std::tolower((unsigned char)c)); return s; };
 
     for (const auto& pp : gLevel.props) {
@@ -786,7 +789,7 @@ void createProps() {
             std::string key = lower(surf.texture);
             for (auto& kv : setByTex) if (kv.first == key) { set = kv.second; break; }
             if (set == VK_NULL_HANDLE) {
-                VkImageView texView = gAlbedoView;   // fallback: procedural albedo
+                VkImageView texView = gWhiteView;   // fallback: plain white (untextured material)
                 for (const auto& tx : texs)
                     if (!tx.rgba.empty() && lower(tx.name) == key) {
                         VkImage ti; VkDeviceMemory tm; VkImageView tv;
@@ -1591,6 +1594,9 @@ void cleanup() {
         for (auto i : prop.texImgs)  vkDestroyImage(gDevice, i, nullptr);
         for (auto m : prop.texMems)  vkFreeMemory(gDevice, m, nullptr);
     }
+    if (gWhiteView) vkDestroyImageView(gDevice, gWhiteView, nullptr);
+    if (gWhiteImg)  vkDestroyImage(gDevice, gWhiteImg, nullptr);
+    if (gWhiteMem)  vkFreeMemory(gDevice, gWhiteMem, nullptr);
     if (gPropPool) vkDestroyDescriptorPool(gDevice, gPropPool, nullptr);
     if (gVertexBuffer) vkDestroyBuffer(gDevice, gVertexBuffer, nullptr);
     if (gVertexMemory) vkFreeMemory(gDevice, gVertexMemory, nullptr);
