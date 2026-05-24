@@ -768,8 +768,8 @@ void createProps() {
         // wheel model (GTA cars carry only wheel dummies; the wheel mesh is separate).
         {
             std::string dir = pp.dff.substr(0, pp.dff.find_last_of("/\\") + 1);
-            rme::ImportedModel wheel = rme::loadDffModel(dir + "nowheel.DFF");
-            if (wheel.mesh.vertices.empty()) wheel = rme::loadDffModel(dir + "nowheel.dff");
+            rme::ImportedModel wheel = rme::loadDffModel(dir + "wheels.dff", "wheel_classic_l0");  // one stock wheel (high-LOD)
+            if (wheel.mesh.vertices.empty()) wheel = rme::loadDffModel(dir + "nowheel.DFF");
             int nw = 0;
             if (!wheel.mesh.vertices.empty()) {
                 rme::AABB wb = rme::meshAABB(wheel.mesh);
@@ -1751,6 +1751,7 @@ int main() {
     // first-person spawn view.
     const char* gShotPath = std::getenv("RME_SHOT");
     const bool  gShotOver  = []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "over") == 0; }();
+    const bool  gShotCar   = []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "car")  == 0; }();
     const uint64_t kShotFrame = 45;
     gCapturePath = gShotPath;
     if (const char* p = std::getenv("RME_PBR")) gPBR = (p[0] != '0');   // comparison override
@@ -1838,6 +1839,10 @@ int main() {
         if (gShotPath && gShotOver) {            // elevated 3/4 overview for the screenshot
             camEye = {0.0f, 11.0f, -8.0f};
             tgt    = {0.5f, 0.0f,  1.5f};
+        }
+        if (gShotPath && gShotCar) {             // close 3/4 view of the car at origin
+            camEye = {2.8f, 1.1f, 3.0f};
+            tgt    = {0.0f, 0.35f, 0.0f};
         }
         rme::Camera cam(camEye, tgt, up, 60.0f * 3.14159265f / 180.0f, aspect, 0.05f, 200.0f);
         float vpArr[16]; cam.viewProj(vpArr);

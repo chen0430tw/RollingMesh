@@ -4,8 +4,17 @@
 
 int main(int argc, char** argv) {
     if (argc < 2) { std::printf("usage: dff_probe <file.dff>\n"); return 1; }
-    rme::Mesh m = rme::loadDff(argv[1]);
-    std::printf("RESULT: %zu verts, %zu tris\n", m.vertices.size(), m.triangles.size());
+    rme::ImportedModel im = rme::loadDffModel(argv[1]);
+    rme::Mesh m = im.mesh;
+    std::printf("RESULT: %zu verts, %zu tris, %zu surfaces, %zu frames\n",
+                m.vertices.size(), m.triangles.size(), im.surfaces.size(), im.frames.size());
+    for (size_t i = 0; i < im.frames.size(); ++i)
+        if (!im.frames[i].name.empty())
+            std::printf("  frame[%zu] '%s' pos=(%.2f,%.2f,%.2f)\n", i, im.frames[i].name.c_str(),
+                        im.frames[i].pos.x, im.frames[i].pos.y, im.frames[i].pos.z);
+    for (size_t i = 0; i < im.surfaces.size() && i < 12; ++i)
+        std::printf("  surf[%zu] tex='%s' idx=%u..%u\n", i, im.surfaces[i].texture.c_str(),
+                    im.surfaces[i].firstIndex, im.surfaces[i].firstIndex + im.surfaces[i].indexCount);
     float mnx=1e9f,mny=1e9f,mnz=1e9f,mxx=-1e9f,mxy=-1e9f,mxz=-1e9f;
     for (const auto& v : m.vertices) {
         mnx=std::min(mnx,v.position.x); mxx=std::max(mxx,v.position.x);

@@ -110,8 +110,9 @@ namespace {
     }
 }
 
-ImportedModel loadDffModel(const std::string& path) {
+ImportedModel loadDffModel(const std::string& path, const std::string& onlyFrame) {
     ImportedModel model;
+    std::string want; for (char c : onlyFrame) want += char(std::tolower((unsigned char)c));
     Mesh& mesh = model.mesh;
     Reader r(path);
     if (!r.ok()) { std::printf("[dff] cannot open %s\n", path.c_str()); return model; }
@@ -264,13 +265,18 @@ ImportedModel loadDffModel(const std::string& path) {
             Chunk as;
             if (findChild(r, RW_STRUCT, atEnd, as)) {
                 uint32_t frameIdx = r.u32(), geomIdx = r.u32(); r.u32(); r.u32();
-                if (geomIdx < geos.size())
+                bool keep = want.empty();
+                if (!keep && frameIdx < model.frames.size()) {
+                    std::string fn; for (char c : model.frames[frameIdx].name) fn += char(std::tolower((unsigned char)c));
+                    keep = (fn == want);   // exact (so "wheel_classic" won't grab the _l0/_l1 LODs)
+                }
+                if (keep && geomIdx < geos.size())
                     emit(geos[geomIdx], frameIdx < world.size() ? world[frameIdx] : Frame{}), ++placed;
             }
             r.f.seekg(atEnd);
         }
     }
-    if (placed == 0) { Frame id; for (const auto& g : geos) emit(g, id); }
+    if (placed == 0 && want.empty()) { Frame id; for (const auto& g : geos) emit(g, id); }  // no atomics: dump at origin
 
     std::printf("[dff] %s: %zu geoms, %d atomics, %zu verts, %zu tris, %zu surfaces (RW 0x%05x)\n",
                 path.c_str(), geos.size(), placed, mesh.vertices.size(), mesh.triangles.size(), model.surfaces.size(), rwVer);

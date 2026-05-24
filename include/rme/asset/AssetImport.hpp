@@ -31,7 +31,9 @@ struct ImportedModel { Mesh mesh; std::vector<ModelSurface> surfaces; std::vecto
 // Full RenderWare DFF import: keeps UVs, parses material lists -> per-material
 // texture names, and groups triangles into surfaces (for per-material texturing,
 // Godot-style). loadDff() above is a thin wrapper returning just the merged mesh.
-ImportedModel loadDffModel(const std::string& path);
+// If onlyFrame is non-empty, only geometry attached to a frame whose name exactly
+// matches onlyFrame (case-insensitive) is emitted — e.g. extract one wheel from a pack.
+ImportedModel loadDffModel(const std::string& path, const std::string& onlyFrame = "");
 
 // A decoded texture from a RenderWare .txd (RGBA8, top-down rows).
 struct TxdTexture {
