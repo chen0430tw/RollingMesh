@@ -57,9 +57,11 @@ periphery is opened.
 - [x] **`vulkan/viewport/moat_viewer.inc`** — MVDG dilution-grid overlay (`updateMvdg`)
   extracted out of `vk_viewport.cpp` (same TU, behavior-identical, build + validation
   verified). Second file on the open/core line.
-- [ ] Next: wrap the loop-embedded cone-cull + MVDG bbox-projection blocks into
-  functions and move them into `moat_viewer.inc` too (currently still inline in main).
-- [ ] Then: lift shared state into a header and split the open renderer into real TUs.
+- [x] Cone-cull + MVDG bbox-projection: the two loop-embedded compute blocks are now
+  `computeConeCull()` / `computeMvdgBBox()` in `moat_viewer.inc`; the loop just calls
+  them. All MVDG/cone-cull visualizer code (overlay + compute) now lives in that one file.
+- [ ] Then: lift shared state into a header and split the open renderer into real TUs
+  (so the public viewer is its own target that omits page_streaming.inc / moat_viewer.inc).
 
 ## Planned modularization (maintainability)
 

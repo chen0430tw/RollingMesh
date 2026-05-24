@@ -1897,39 +1897,9 @@ int main() {
             }
         }
 
-        // Project the rotated cube's 8 corners to screen UV [0,1] for the MVDG
-        // dilution heatmap: cells the cube covers read low dilution (full),
-        // empty regions read high dilution (sparse).
-        {
-            float minU = 1e9f, minV = 1e9f, maxU = -1e9f, maxV = -1e9f;
-            for (int c = 0; c < 8; ++c) {
-                DirectX::SimpleMath::Vector3 lc(
-                    (c & 1) ? 1.0f : -1.0f, (c & 2) ? 1.0f : -1.0f, (c & 4) ? 1.0f : -1.0f);
-                DirectX::SimpleMath::Vector3 wc = DirectX::SimpleMath::Vector3::Transform(lc, model);
-                rme::Vec3 sp = cam.project({wc.x, wc.y, wc.z}, 1, 1);
-                minU = std::min(minU, sp.x); maxU = std::max(maxU, sp.x);
-                minV = std::min(minV, sp.y); maxV = std::max(maxV, sp.y);
-            }
-            gCubeBBox[0] = minU; gCubeBBox[1] = minV; gCubeBBox[2] = maxU; gCubeBBox[3] = maxV;
-        }
-
-        // Cone-based cluster culling (Task 3): test each face-cluster against the
-        // camera in the cube's local space (model is a pure rotation, so invert
-        // = transpose; transform the eye into local space and run the cone test).
-        {
-            Matrix invModel = model.Invert();
-            DirectX::SimpleMath::Vector3 eyeLocal =
-                DirectX::SimpleMath::Vector3::Transform({gEye.x, gEye.y, gEye.z}, invModel);
-            rme::Vec3 el{eyeLocal.x, eyeLocal.y, eyeLocal.z};
-            gMeshEyeLocal[0] = el.x; gMeshEyeLocal[1] = el.y; gMeshEyeLocal[2] = el.z;  // for mesh-shader task cull
-            int vis = 0;
-            for (int c = 0; c < gTotalClusters && c < int(gClusterVisible.size()); ++c) {
-                bool culled = rme::coneBackfaceCulled(gClusters[size_t(c)], el);
-                gClusterVisible[size_t(c)] = !culled;
-                if (!culled) ++vis;
-            }
-            gVisibleClusters = vis;
-        }
+        // MVDG heatmap coverage + cone-cull visibility (CORE/moat; see moat_viewer.inc).
+        computeMvdgBBox(model, cam);
+        computeConeCull(model, gEye);
 
         // Point light orbits above the room so specular highlights sweep across
         // the props as the player moves (lit mode = mode 5).

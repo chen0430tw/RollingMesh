@@ -75,3 +75,36 @@ void updateMvdg(int f) {
     for (int y = 0; y < kMvdgH; ++y)
         std::memcpy(dst + size_t(y) * gMvdg[f].rowPitch, rgba.data() + size_t(y) * srcPitch, srcPitch);
 }
+
+// Project the (rotated) unit cube's 8 corners to screen UV [0,1] -> gCubeBBox,
+// which the MVDG heatmap uses as the "covered" region. (hero-cube demo)
+void computeMvdgBBox(const Matrix& model, const rme::Camera& cam) {
+    float minU = 1e9f, minV = 1e9f, maxU = -1e9f, maxV = -1e9f;
+    for (int c = 0; c < 8; ++c) {
+        DirectX::SimpleMath::Vector3 lc(
+            (c & 1) ? 1.0f : -1.0f, (c & 2) ? 1.0f : -1.0f, (c & 4) ? 1.0f : -1.0f);
+        DirectX::SimpleMath::Vector3 wc = DirectX::SimpleMath::Vector3::Transform(lc, model);
+        rme::Vec3 sp = cam.project({wc.x, wc.y, wc.z}, 1, 1);
+        minU = std::min(minU, sp.x); maxU = std::max(maxU, sp.x);
+        minV = std::min(minV, sp.y); maxV = std::max(maxV, sp.y);
+    }
+    gCubeBBox[0] = minU; gCubeBBox[1] = minV; gCubeBBox[2] = maxU; gCubeBBox[3] = maxV;
+}
+
+// Cone-based cluster cull in the cube's local space (model is a pure rotation):
+// transform the eye into local space, run the cone test per face-cluster ->
+// gClusterVisible / gVisibleClusters, and stash the local eye for the task shader.
+void computeConeCull(const Matrix& model, rme::Vec3 eye) {
+    Matrix invModel = model.Invert();
+    DirectX::SimpleMath::Vector3 eyeLocal =
+        DirectX::SimpleMath::Vector3::Transform({eye.x, eye.y, eye.z}, invModel);
+    rme::Vec3 el{eyeLocal.x, eyeLocal.y, eyeLocal.z};
+    gMeshEyeLocal[0] = el.x; gMeshEyeLocal[1] = el.y; gMeshEyeLocal[2] = el.z;
+    int vis = 0;
+    for (int c = 0; c < gTotalClusters && c < int(gClusterVisible.size()); ++c) {
+        bool culled = rme::coneBackfaceCulled(gClusters[size_t(c)], el);
+        gClusterVisible[size_t(c)] = !culled;
+        if (!culled) ++vis;
+    }
+    gVisibleClusters = vis;
+}
