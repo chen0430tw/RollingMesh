@@ -153,7 +153,8 @@ ImportedModel loadDffModel(const std::string& path, const std::string& onlyFrame
                 r.f.seekg(fsEnd);
                 model.frames.resize(n);
                 for (uint32_t i = 0; i < n; ++i) {
-                    model.frames[i].pos = { world[i].pos.x, world[i].pos.z, -world[i].pos.y };  // Y-up
+                    model.frames[i].rx = world[i].rx; model.frames[i].ry = world[i].ry;   // RW Z-up world transform
+                    model.frames[i].rz = world[i].rz; model.frames[i].pos = world[i].pos;
                     Chunk ext;
                     if (findChild(r, RW_EXTENSION, flEnd, ext)) {
                         std::streampos extEnd = r.f.tellg() + std::streamoff(ext.size);
@@ -285,8 +286,12 @@ ImportedModel loadDffModel(const std::string& path, const std::string& onlyFrame
                     std::string fn; for (char c : model.frames[frameIdx].name) fn += char(std::tolower((unsigned char)c));
                     keep = (fn == want);   // exact (so "wheel_classic" won't grab the _l0/_l1 LODs)
                 }
-                if (keep && geomIdx < geos.size())
-                    emit(geos[geomIdx], frameIdx < world.size() ? world[frameIdx] : Frame{}), ++placed;
+                if (keep && geomIdx < geos.size()) {
+                    // For a filtered single-part extract, emit in raw local space (identity)
+                    // so the caller can orient it; otherwise place it at its frame.
+                    Frame xf = (!want.empty()) ? Frame{} : (frameIdx < world.size() ? world[frameIdx] : Frame{});
+                    emit(geos[geomIdx], xf), ++placed;
+                }
             }
             r.f.seekg(atEnd);
         }

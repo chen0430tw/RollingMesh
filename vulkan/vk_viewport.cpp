@@ -780,7 +780,17 @@ void createProps() {
                     std::string ln = fr.name; for (char& c : ln) c = char(std::tolower((unsigned char)c));
                     if (ln.find("wheel") == std::string::npos) continue;
                     uint32_t base = uint32_t(m.mesh.vertices.size());
-                    for (auto v : wheel.mesh.vertices) { v.position = (v.position - wc) * ws + fr.pos; m.mesh.vertices.push_back(v); }
+                    for (auto v : wheel.mesh.vertices) {
+                        rme::Vec3 p = (v.position - wc) * ws;            // centered + scaled (Y-up)
+                        rme::Vec3 pz{ p.x, -p.z, p.y };                  // Y-up -> Z-up
+                        rme::Vec3 wz = fr.rx*pz.x + fr.ry*pz.y + fr.rz*pz.z + fr.pos;  // dummy world (Z-up)
+                        v.position = { wz.x, wz.z, -wz.y };              // Z-up -> Y-up
+                        // rotate the normal too (no translation)
+                        rme::Vec3 n = v.normal, nz{ n.x, -n.z, n.y };
+                        rme::Vec3 nw = fr.rx*nz.x + fr.ry*nz.y + fr.rz*nz.z;
+                        v.normal = { nw.x, nw.z, -nw.y };
+                        m.mesh.vertices.push_back(v);
+                    }
                     // keep the wheel's own surfaces (rim / tread) + texture names (T_Wheel_*).
                     for (const auto& wsf : wheel.surfaces) {
                         uint32_t first = uint32_t(m.mesh.triangles.size()) * 3;

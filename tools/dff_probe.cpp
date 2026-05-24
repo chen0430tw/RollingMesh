@@ -4,7 +4,7 @@
 
 int main(int argc, char** argv) {
     if (argc < 2) { std::printf("usage: dff_probe <file.dff>\n"); return 1; }
-    rme::ImportedModel im = rme::loadDffModel(argv[1]);
+    rme::ImportedModel im = rme::loadDffModel(argv[1], argc > 2 ? argv[2] : "");
     rme::Mesh m = im.mesh;
     std::printf("RESULT: %zu verts, %zu tris, %zu surfaces, %zu frames\n",
                 m.vertices.size(), m.triangles.size(), im.surfaces.size(), im.frames.size());
