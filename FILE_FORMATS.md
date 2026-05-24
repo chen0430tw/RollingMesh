@@ -99,6 +99,22 @@ Container of one or more models: spheres + boxes + triangle mesh, versions
 > `assets/` and they can be implemented and verified against it — a proprietary binary
 > format can't be parsed reliably without a reference file.
 
+### Texturing imported models — the Godot way ⬜ (plan)
+How Godot does it: a mesh is split into **surfaces, one per material**; each surface is
+drawn separately, binding its material's **uniform set** (descriptor set) which carries
+that material's albedo texture (`ArrayMesh.add_surface_from_arrays` + `surface_set_material`;
+the renderer issues one draw per surface and binds the descriptor via `draw_list_bind_uniform_set`).
+RME mirrors this:
+1. **`loadDff`**: stop skipping UVs; parse each Geometry's Material List → per-material
+   texture name; emit the mesh as **surfaces** `{indexRange, textureName}` (triangles grouped
+   by material).
+2. **`loadTxd`** (done): decode → a `name → RGBA` map.
+3. Upload each referenced texture as a GPU image + a combined-image-sampler descriptor set
+   (one per texture, like `gAlbedoSet` today but per-texture).
+4. Render imported textured props as their **own objects**: per surface, bind its texture
+   descriptor + draw its index range (shading mode = textured). The baked static level stays
+   a single draw; textured props are separate per-surface draws — exactly Godot's model.
+
 ---
 
 ## 4. Game project directory structure
