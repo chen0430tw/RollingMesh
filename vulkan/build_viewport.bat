@@ -16,6 +16,8 @@ if errorlevel 1 goto :err
 if errorlevel 1 goto :err
 "%SDK%\Bin\glslc.exe" shaders/fullscreen.vert -o shaders/fullscreen.vert.spv
 if errorlevel 1 goto :err
+"%SDK%\Bin\glslc.exe" shaders/sky.frag -o shaders/sky.frag.spv
+if errorlevel 1 goto :err
 "%SDK%\Bin\glslc.exe" shaders/bloom_bright.frag -o shaders/bloom_bright.frag.spv
 if errorlevel 1 goto :err
 "%SDK%\Bin\glslc.exe" shaders/bloom_blur.frag -o shaders/bloom_blur.frag.spv

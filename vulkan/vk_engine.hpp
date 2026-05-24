@@ -91,6 +91,8 @@ struct PushConstants {
 
 struct ShadowPush { float lightVP[16]; };
 
+struct SkyPush { float invVP[16]; };   // inverse(viewProj), D3D-style (pre Y-flip), for background ray reconstruction
+
 struct HudFrame {
     VkImage        image  = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -180,6 +182,12 @@ inline VkFramebuffer    gShadowFB        = VK_NULL_HANDLE;
 inline VkPipelineLayout gShadowPipeLayout = VK_NULL_HANDLE;
 inline VkPipeline       gShadowPipeline  = VK_NULL_HANDLE;
 inline bool             gShadows         = true;
+
+// Procedural sky drawn as a background in the HDR scene pass; its skyColor() is
+// shared with cube.frag's IBL so metal reflections match the visible sky.
+inline VkPipelineLayout gSkyLayout   = VK_NULL_HANDLE;
+inline VkPipeline       gSkyPipeline = VK_NULL_HANDLE;
+inline float            gSkyInvVP[16]{};   // inverse(viewProj) for the current frame
 
 inline VkImage          gSceneImg      = VK_NULL_HANDLE;
 inline VkDeviceMemory   gSceneMem      = VK_NULL_HANDLE;

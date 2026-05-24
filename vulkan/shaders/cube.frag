@@ -25,6 +25,26 @@ layout(push_constant) uniform PushConstants {
 
 layout(location = 0) out vec4 outColor;
 
+// --- Procedural sky model (MUST match shaders/sky.frag) ---------------------
+// Sampled here as the IBL environment so metal reflections match the visible sky.
+const vec3 SUN_DIR = normalize(vec3(0.35, 0.55, 0.45));
+vec3 skyBase(vec3 dir) {
+    float up = clamp(dir.y, -1.0, 1.0);
+    vec3 zenith  = vec3(0.16, 0.33, 0.66);
+    vec3 horizon = vec3(0.66, 0.74, 0.85);
+    float t = pow(clamp(1.0 - max(up, 0.0), 0.0, 1.0), 1.4);
+    vec3 col = mix(zenith, horizon, t);
+    if (up < 0.0) col = mix(col, vec3(0.20, 0.19, 0.18), clamp(-up * 2.0, 0.0, 1.0));
+    return col;
+}
+vec3 skySun(vec3 dir) {
+    float sd = max(dot(dir, SUN_DIR), 0.0);
+    return vec3(1.0, 0.93, 0.78) * pow(sd, 400.0) * 9.0
+         + vec3(1.0, 0.82, 0.62) * pow(sd, 12.0)  * 0.30;
+}
+vec3 skyColor(vec3 dir) { return skyBase(dir) + skySun(dir); }
+// ---------------------------------------------------------------------------
+
 // PCF shadow factor: 1 = fully lit, 0 = fully shadowed.
 float shadowFactor(vec3 worldPos, float ndl) {
     vec4 lc = pc.lightVP * vec4(worldPos, 1.0);
@@ -92,10 +112,12 @@ void main() {
             vec3  spec = (NDF * G * F) / (4.0 * ndv * ndl + 1e-4);
             vec3  kd = (1.0 - F) * (1.0 - metallic);
             vec3  Lo = (kd * albedo / 3.14159265 + spec) * lightCol * ndl * atten * sh;
-            // Procedural environment: sky gradient sampled by N (irradiance) and R (reflection).
+            // Procedural environment: the SAME sky the background pass draws, so
+            // metal reflects what you actually see. R = specular (gradient + sun),
+            // N = diffuse irradiance (gradient only, dimmed; sun's diffuse is the point light).
             vec3 R   = reflect(-V, N);
-            vec3 sky = mix(vec3(0.16,0.18,0.22), vec3(0.45,0.55,0.75), clamp(R.y*0.5+0.5, 0.0, 1.0));
-            vec3 irr = mix(vec3(0.09,0.10,0.12), vec3(0.22,0.26,0.34), clamp(N.y*0.5+0.5, 0.0, 1.0));
+            vec3 sky = skyColor(R);
+            vec3 irr = skyBase(N) * 0.55;
             vec3 Fa  = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - ndv, 5.0);
             vec3 amb = (1.0 - Fa)*(1.0 - metallic) * albedo * irr + Fa * sky;
             c = amb + Lo;

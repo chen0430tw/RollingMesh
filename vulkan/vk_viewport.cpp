@@ -986,6 +986,52 @@ VkPipeline makeFullscreenPipeline(const char* fragSpv, VkPipelineLayout layout, 
     return pipe;
 }
 
+// Background sky: fullscreen triangle, MSAA-matched to the scene pass, depth
+// test/write OFF so geometry (drawn after) always wins. Its own layout carries
+// only the SkyPush (inverse viewProj) — no descriptor sets.
+void createSkyPipeline() {
+    VkPushConstantRange pcr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SkyPush)};
+    VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pl.pushConstantRangeCount = 1; pl.pPushConstantRanges = &pcr;
+    VK_CHECK(vkCreatePipelineLayout(gDevice, &pl, nullptr, &gSkyLayout));
+
+    VkShaderModule vert = loadShader("shaders/fullscreen.vert.spv");
+    VkShaderModule frag = loadShader("shaders/sky.frag.spv");
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;   stages[0].module = vert; stages[0].pName = "main";
+    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; stages[1].module = frag; stages[1].pName = "main";
+    VkPipelineVertexInputStateCreateInfo vin{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vp.viewportCount = 1; vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL; rs.cullMode = VK_CULL_MODE_NONE;
+    rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE; rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = gSamples;             // match the MSAA scene pass
+    VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    ds.depthTestEnable = VK_FALSE; ds.depthWriteEnable = VK_FALSE;
+    VkPipelineColorBlendAttachmentState cba{};
+    cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    cb.attachmentCount = 1; cb.pAttachments = &cba;
+    VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynState{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dynState.dynamicStateCount = 2; dynState.pDynamicStates = dyn;
+    VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    gp.stageCount = 2; gp.pStages = stages;
+    gp.pVertexInputState = &vin; gp.pInputAssemblyState = &ia; gp.pViewportState = &vp;
+    gp.pRasterizationState = &rs; gp.pMultisampleState = &ms; gp.pDepthStencilState = &ds;
+    gp.pColorBlendState = &cb; gp.pDynamicState = &dynState;
+    gp.layout = gSkyLayout; gp.renderPass = gRenderPass; gp.subpass = 0;
+    VK_CHECK(vkCreateGraphicsPipelines(gDevice, VK_NULL_HANDLE, 1, &gp, nullptr, &gSkyPipeline));
+    vkDestroyShaderModule(gDevice, vert, nullptr); vkDestroyShaderModule(gDevice, frag, nullptr);
+    std::printf("[info] procedural sky pipeline ready (MSAA %dx, shared with PBR IBL)\n", int(gSamples));
+}
+
 void createPostResources() {
     VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
@@ -1464,6 +1510,13 @@ void recordCube(VkCommandBuffer cmd, uint32_t imageIndex, const PushConstants& p
     VkViewport vpt{0, 0, float(gSwapExtent.width), float(gSwapExtent.height), 0, 1};
     VkRect2D scissor{{0, 0}, gSwapExtent};
     vkCmdSetViewport(cmd, 0, 1, &vpt); vkCmdSetScissor(cmd, 0, 1, &scissor);
+    // Background sky first (depth off): fills every pixel; geometry draws over it.
+    if (gSkyPipeline) {
+        SkyPush sp{}; std::memcpy(sp.invVP, gSkyInvVP, sizeof(sp.invVP));
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gSkyPipeline);
+        vkCmdPushConstants(cmd, gSkyLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SkyPush), &sp);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+    }
     // GPU mesh-shader culling path (task shader cone-culls the 6 face meshlets).
     if (gMeshMode && gMeshSupported && pfnDrawMeshTasks) {
         MeshPush mp{};
@@ -1714,6 +1767,8 @@ void cleanup() {
     if (gAlbedoSetLayout)vkDestroyDescriptorSetLayout(gDevice, gAlbedoSetLayout, nullptr);
     if (gPipeline)       vkDestroyPipeline(gDevice, gPipeline, nullptr);
     if (gPipelineLayout) vkDestroyPipelineLayout(gDevice, gPipelineLayout, nullptr);
+    if (gSkyPipeline)    vkDestroyPipeline(gDevice, gSkyPipeline, nullptr);
+    if (gSkyLayout)      vkDestroyPipelineLayout(gDevice, gSkyLayout, nullptr);
     if (gBrightPipe)    vkDestroyPipeline(gDevice, gBrightPipe, nullptr);
     if (gBlurPipe)      vkDestroyPipeline(gDevice, gBlurPipe, nullptr);
     if (gCompositePipe) vkDestroyPipeline(gDevice, gCompositePipe, nullptr);
@@ -1750,6 +1805,7 @@ int main() {
     createShadowResources();    // before albedo — albedo set binding 1 samples the shadow map
     createAlbedoTexture();      // before createPipeline — vertex pipeline layout needs gAlbedoSetLayout
     createPipeline();
+    createSkyPipeline();        // background sky into the scene pass (needs gRenderPass/gSamples)
     createPostResources();      // bloom + composite pipelines (need gBloomPass/gCompositePass)
     writePostDescriptors();     // point post sets at the scene/bloom image views
     createHud(); createHudPipeline();
@@ -1887,9 +1943,19 @@ int main() {
             camEye = {-2.4f, 0.45f, 2.4f};       // low, close to the front-left wheel/trim
             tgt    = {-0.2f, 0.15f, 1.2f};
         }
+        if (gShotPath && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "skytest") == 0; }()) {
+            camEye = {0.0f, 1.6f, -3.0f};        // look up & forward to verify sky orientation + sun
+            tgt    = {0.35f, 4.6f, 1.5f};
+        }
+        if (gShotPath && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "hero") == 0; }()) {
+            camEye = {4.5f, 3.0f, -4.5f};        // high front-3/4 (car front faces -Z), clear of clutter: hood/roof reflect sky
+            tgt    = {0.0f, 0.40f, 0.3f};
+        }
         rme::Camera cam(camEye, tgt, up, 60.0f * 3.14159265f / 180.0f, aspect, 0.05f, 200.0f);
         float vpArr[16]; cam.viewProj(vpArr);
         Matrix viewProj; std::memcpy(&viewProj._11, vpArr, sizeof(vpArr));
+        Matrix viewProjInv = viewProj.Invert();   // for the background sky's per-pixel view ray
+        std::memcpy(gSkyInvVP, &viewProjInv._11, sizeof(gSkyInvVP));
 
         // Level geometry is already world-space (no spin); the legacy hero cube spins.
         Matrix model = gLevelMode ? Matrix::Identity
