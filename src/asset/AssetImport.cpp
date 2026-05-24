@@ -389,10 +389,26 @@ std::vector<TxdTexture> loadTxd(const std::string& path) {
     return out;
 }
 
-// ---- RenderWare COL (planned) ---------------------------------------------
+// ---- RenderWare COL --------------------------------------------------------
+// Returns collider AABBs in RME (Y-up) local model space. COL1 ("COLL") header:
+// fourcc[4], size u32, name[22], modelId u16, then TBounds { radius, center[3],
+// min[3], max[3] } (RW Z-up). We take the bounds box (Z-up -> Y-up).
 std::vector<AABB> loadCol(const std::string& path) {
-    std::printf("[col] %s: COL parsing not implemented yet (provide a sample .col to enable)\n", path.c_str());
-    return {};
+    std::vector<AABB> out;
+    Reader r(path);
+    if (!r.ok()) return out;
+    char cc[4] = {0}; r.bytes(cc, 4); r.u32();        // fourcc + size
+    if (std::memcmp(cc, "COLL", 4) == 0) {
+        char name[22]; r.bytes(name, 22); r.u16();    // name + modelId
+        r.f32(); r.f32(); r.f32(); r.f32();           // TBounds: radius + center
+        Vec3 mn{ r.f32(), r.f32(), r.f32() };         // min (Z-up)
+        Vec3 mx{ r.f32(), r.f32(), r.f32() };         // max (Z-up)
+        out.push_back({ {mn.x, mn.z, -mx.y}, {mx.x, mx.z, -mn.y} });  // -> Y-up box
+        std::printf("[col] %s: COL1 bounds box\n", path.c_str());
+    } else {
+        std::printf("[col] %s: COL version '%.4s' not supported yet\n", path.c_str(), cc);
+    }
+    return out;
 }
 
 } // namespace rme

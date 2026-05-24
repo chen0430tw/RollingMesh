@@ -770,7 +770,14 @@ void createProps() {
         float bottom = (b.mn.y - ctr.y) * s;
         rme::Vec3 trans{ pp.pos.x, gLevel.floorY - bottom, pp.pos.z };
         for (auto& v : m.mesh.vertices) v.position = (v.position - ctr) * s + trans;
-        if (pp.solid) gLevel.colliders.push_back({ (b.mn - ctr)*s + trans, (b.mx - ctr)*s + trans });
+        if (pp.solid) {
+            // Prefer the sibling .col collision boxes; fall back to the mesh bounds.
+            std::string colPath = pp.dff.substr(0, pp.dff.find_last_of('.')) + ".col";
+            std::vector<rme::AABB> cols = rme::loadCol(colPath);
+            if (cols.empty()) cols.push_back(b);
+            for (const auto& cb : cols)
+                gLevel.colliders.push_back({ (cb.mn - ctr)*s + trans, (cb.mx - ctr)*s + trans });
+        }
 
         std::vector<rme::TxdTexture> texs = rme::loadTxd(pp.txd);
 
