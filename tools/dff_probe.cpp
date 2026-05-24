@@ -12,9 +12,11 @@ int main(int argc, char** argv) {
         if (!im.frames[i].name.empty())
             std::printf("  frame[%zu] '%s' pos=(%.2f,%.2f,%.2f)\n", i, im.frames[i].name.c_str(),
                         im.frames[i].pos.x, im.frames[i].pos.y, im.frames[i].pos.z);
-    for (size_t i = 0; i < im.surfaces.size() && i < 12; ++i)
-        std::printf("  surf[%zu] tex='%s' idx=%u..%u\n", i, im.surfaces[i].texture.c_str(),
-                    im.surfaces[i].firstIndex, im.surfaces[i].firstIndex + im.surfaces[i].indexCount);
+    for (size_t i = 0; i < im.surfaces.size() && i < 40; ++i) {
+        const auto& s = im.surfaces[i];
+        std::printf("  surf[%zu] tex='%s' col=(%.2f,%.2f,%.2f) tris=%u\n", i, s.texture.c_str(),
+                    s.color.r, s.color.g, s.color.b, s.indexCount / 3);
+    }
     float mnx=1e9f,mny=1e9f,mnz=1e9f,mxx=-1e9f,mxy=-1e9f,mxz=-1e9f;
     for (const auto& v : m.vertices) {
         mnx=std::min(mnx,v.position.x); mxx=std::max(mxx,v.position.x);

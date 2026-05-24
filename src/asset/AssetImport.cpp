@@ -260,6 +260,10 @@ ImportedModel loadDffModel(const std::string& path, const std::string& onlyFrame
         uint32_t numMat = g.matTex.empty() ? 1u : uint32_t(g.matTex.size());
         for (uint32_t m = 0; m < numMat; ++m) {
             Color mc = (m < g.matCol.size()) ? g.matCol[m] : Color{1,1,1,1};
+            // Untextured trim/metal parts: lift near-black so they read as dark metal, not a void.
+            if (m < g.matTex.size() && g.matTex[m].empty()) {
+                mc.r = std::max(mc.r, 0.20f); mc.g = std::max(mc.g, 0.20f); mc.b = std::max(mc.b, 0.20f);
+            }
             uint32_t first = uint32_t(mesh.triangles.size()) * 3, count = 0;
             for (const auto& t : g.tris)
                 if (g.matTex.empty() || t.mat == m) {
@@ -273,7 +277,19 @@ ImportedModel loadDffModel(const std::string& path, const std::string& onlyFrame
                 model.surfaces.push_back({ first, count, (m < g.matTex.size()) ? g.matTex[m] : std::string(), mc });
         }
     };
-    int placed = 0;
+    // A GTA car DFF stacks every LOD + damage variant in one clump (chassis_hi AND
+    // chassis_vlo, plus *_hi_ok AND *_hi_dam for each breakable part). The game shows
+    // only one at a time; emitting all of them makes the crude low-poly shell and the
+    // crumpled "damaged" parts poke out and z-fight the clean body. For a whole-model
+    // load, keep the high-detail undamaged variant and drop the rest.
+    auto isDisplayVariant = [](std::string fn) {
+        for (char& c : fn) c = char(std::tolower((unsigned char)c));
+        if (fn.find("_dam") != std::string::npos) return false;   // damaged state
+        if (fn.find("_vlo") != std::string::npos) return false;   // very-low LOD shell
+        if (fn.size() >= 3 && fn.compare(fn.size()-3, 3, "_lo") == 0) return false;  // low LOD
+        return true;
+    };
+    int placed = 0, skipped = 0;
     {
         Chunk at;
         while (findChild(r, RW_ATOMIC, clumpEnd, at)) {
@@ -286,6 +302,8 @@ ImportedModel loadDffModel(const std::string& path, const std::string& onlyFrame
                     std::string fn; for (char c : model.frames[frameIdx].name) fn += char(std::tolower((unsigned char)c));
                     keep = (fn == want);   // exact (so "wheel_classic" won't grab the _l0/_l1 LODs)
                 }
+                if (keep && want.empty() && frameIdx < model.frames.size()
+                    && !isDisplayVariant(model.frames[frameIdx].name)) { keep = false; ++skipped; }
                 if (keep && geomIdx < geos.size()) {
                     // For a filtered single-part extract, emit in raw local space (identity)
                     // so the caller can orient it; otherwise place it at its frame.
@@ -298,8 +316,8 @@ ImportedModel loadDffModel(const std::string& path, const std::string& onlyFrame
     }
     if (placed == 0 && want.empty()) { Frame id; for (const auto& g : geos) emit(g, id); }  // no atomics: dump at origin
 
-    std::printf("[dff] %s: %zu geoms, %d atomics, %zu verts, %zu tris, %zu surfaces (RW 0x%05x)\n",
-                path.c_str(), geos.size(), placed, mesh.vertices.size(), mesh.triangles.size(), model.surfaces.size(), rwVer);
+    std::printf("[dff] %s: %zu geoms, %d atomics (%d LOD/dam skipped), %zu verts, %zu tris, %zu surfaces (RW 0x%05x)\n",
+                path.c_str(), geos.size(), placed, skipped, mesh.vertices.size(), mesh.triangles.size(), model.surfaces.size(), rwVer);
     return model;
 }
 

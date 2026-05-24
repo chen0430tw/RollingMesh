@@ -862,6 +862,7 @@ void createProps() {
                 float sat = (mx > 1e-3f) ? (mx - mn) / mx : 0.0f;
                 if (mc.b > mc.r + 0.10f) { met = 0.0f;  rgh = 0.06f; }                 // glass: bluish/cyan, very glossy
                 else if (sat < 0.15f && mx > 0.30f && mx < 0.88f) { met = 0.9f; rgh = 0.15f; }  // chrome: gray (not white)
+                else if (key.empty() && sat < 0.20f) { met = 0.8f; rgh = 0.25f; }  // untextured trim/brake/hub: dark metal, not a flat-black void
             }
             if (set == VK_NULL_HANDLE) {
                 VkImageView texView = isWheel ? gTireView : gWhiteView;   // fallback if texture missing
@@ -1881,6 +1882,10 @@ int main() {
         if (gShotPath && gShotCar) {             // close 3/4 view of the car at origin
             camEye = {2.8f, 1.1f, 3.0f};
             tgt    = {0.0f, 0.35f, 0.0f};
+        }
+        if (gShotPath && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "wheel") == 0; }()) {
+            camEye = {-2.4f, 0.45f, 2.4f};       // low, close to the front-left wheel/trim
+            tgt    = {-0.2f, 0.15f, 1.2f};
         }
         rme::Camera cam(camEye, tgt, up, 60.0f * 3.14159265f / 180.0f, aspect, 0.05f, 200.0f);
         float vpArr[16]; cam.viewProj(vpArr);
