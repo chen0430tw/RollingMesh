@@ -29,8 +29,24 @@ Mesh loadModelAsset(const std::string& path) {
 // CLUMP(0x10) -> GEOMETRYLIST(0x1A) -> GEOMETRY(0x0F) -> STRUCT(0x01).
 namespace {
     enum RwId : uint32_t {
-        RW_STRUCT = 0x01, RW_GEOMETRY = 0x0F, RW_CLUMP = 0x10, RW_GEOMETRYLIST = 0x1A,
+        RW_STRUCT = 0x01, RW_FRAMELIST = 0x0E, RW_GEOMETRY = 0x0F,
+        RW_CLUMP = 0x10, RW_ATOMIC = 0x14, RW_GEOMETRYLIST = 0x1A,
     };
+    // A frame transform (RW Z-up): rotation columns rx/ry/rz + translation pos.
+    struct Frame {
+        Vec3 rx{1,0,0}, ry{0,1,0}, rz{0,0,1}, pos{0,0,0};
+        Vec3 apply(Vec3 p)  const { return rx*p.x + ry*p.y + rz*p.z + pos; }
+        Vec3 applyN(Vec3 n) const { return rx*n.x + ry*n.y + rz*n.z; }
+    };
+    // world = parent ∘ local (column-basis convention matching Frame::apply).
+    Frame compose(const Frame& a, const Frame& b) {
+        Frame w;
+        w.rx  = a.rx*b.rx.x + a.ry*b.rx.y + a.rz*b.rx.z;
+        w.ry  = a.rx*b.ry.x + a.ry*b.ry.y + a.rz*b.ry.z;
+        w.rz  = a.rx*b.rz.x + a.ry*b.rz.y + a.rz*b.rz.z;
+        w.pos = a.rx*b.pos.x + a.ry*b.pos.y + a.rz*b.pos.z + a.pos;
+        return w;
+    }
     struct Reader {
         std::ifstream f;
         explicit Reader(const std::string& p) : f(p, std::ios::binary) {}
@@ -69,60 +85,105 @@ Mesh loadDff(const std::string& path) {
     if (clump.type != RW_CLUMP) { std::printf("[dff] not a Clump (%s)\n", path.c_str()); return mesh; }
     std::streampos clumpEnd = r.f.tellg() + std::streamoff(clump.size);
 
-    Chunk glist;
-    if (!findChild(r, RW_GEOMETRYLIST, clumpEnd, glist)) { std::printf("[dff] no GeometryList\n"); return mesh; }
-    std::streampos glistEnd = r.f.tellg() + std::streamoff(glist.size);
-
-    Chunk gstruct;                                  // GeometryList: Struct { u32 numGeometries }
-    if (!findChild(r, RW_STRUCT, glistEnd, gstruct)) return mesh;
-    r.u32();                                        // numGeometries (we take the first)
-
-    Chunk geom;
-    if (!findChild(r, RW_GEOMETRY, glistEnd, geom)) { std::printf("[dff] no Geometry\n"); return mesh; }
-    std::streampos geomEnd = r.f.tellg() + std::streamoff(geom.size);
-
-    Chunk gs;
-    if (!findChild(r, RW_STRUCT, geomEnd, gs)) return mesh;
-    uint32_t ver = rwVersion(geom.lib);
-
-    uint32_t flags = r.u32();
-    uint32_t numTris = r.u32();
-    uint32_t numVerts = r.u32();
-    r.u32();                                        // numMorphTargets
-    if (ver < 0x34000) { r.f32(); r.f32(); r.f32(); } // pre-3.4 surface props (amb/spec/diff)
-
-    const bool prelit   = (flags & 0x08) != 0;
-    const bool textured = (flags & 0x04) != 0 || (flags & 0x80) != 0;
-    const bool isNative = (flags & 0x01000000u) != 0;
-    if (isNative) { std::printf("[dff] native (platform) geometry not supported yet: %s\n", path.c_str()); return mesh; }
-
-    if (prelit)   r.skip(std::streamoff(numVerts) * 4);              // vertex colors (RGBA8)
-    if (textured) r.skip(std::streamoff(numVerts) * 2 * 4);          // 1 UV set (2 floats)
-
-    std::vector<uint32_t> tri; tri.reserve(numTris * 3);
-    for (uint32_t i = 0; i < numTris; ++i) {
-        uint16_t v1 = r.u16(); uint16_t v0 = r.u16(); r.u16(); uint16_t v2 = r.u16(); // (v1,v0,matId,v2)
-        tri.push_back(v0); tri.push_back(v1); tri.push_back(v2);
+    // --- 1. Frame List: per-frame world transforms (RW Z-up) ---
+    std::vector<Frame> world;
+    {
+        Chunk fl;
+        if (findChild(r, RW_FRAMELIST, clumpEnd, fl)) {
+            std::streampos flEnd = r.f.tellg() + std::streamoff(fl.size);
+            Chunk fs;
+            if (findChild(r, RW_STRUCT, flEnd, fs)) {
+                uint32_t n = r.u32();
+                std::vector<Frame> local(n); std::vector<int> parent(n);
+                for (uint32_t i = 0; i < n; ++i) {
+                    Frame lf;
+                    lf.rx = {r.f32(), r.f32(), r.f32()};
+                    lf.ry = {r.f32(), r.f32(), r.f32()};
+                    lf.rz = {r.f32(), r.f32(), r.f32()};
+                    lf.pos = {r.f32(), r.f32(), r.f32()};
+                    parent[i] = int(r.u32());
+                    r.u32();                                  // matrix flags
+                    local[i] = lf;
+                }
+                world.resize(n);
+                for (uint32_t i = 0; i < n; ++i)
+                    world[i] = (parent[i] >= 0 && parent[i] < int(i)) ? compose(world[parent[i]], local[i])
+                                                                      : local[i];
+            }
+            r.f.seekg(flEnd);
+        }
     }
 
-    r.f32(); r.f32(); r.f32(); r.f32();             // morph target: bounding sphere
-    uint32_t hasVerts = r.u32();
-    uint32_t hasNorms = r.u32();
-
-    mesh.vertices.resize(numVerts);
-    if (hasVerts)
-        for (uint32_t i = 0; i < numVerts; ++i) { mesh.vertices[i].position = { r.f32(), r.f32(), r.f32() }; }
-    if (hasNorms)
-        for (uint32_t i = 0; i < numVerts; ++i) {
-            Vec3 n{ r.f32(), r.f32(), r.f32() };
-            mesh.vertices[i].normal = n * -1.0f;    // RW outward -> RME inward
+    // --- 2. Geometry List: collect each geometry in its local (Z-up) space ---
+    struct Geo { std::vector<Vec3> pos, nrm; std::vector<uint32_t> idx; };
+    std::vector<Geo> geos;
+    uint32_t rwVer = 0;
+    {
+        Chunk gl;
+        if (!findChild(r, RW_GEOMETRYLIST, clumpEnd, gl)) { std::printf("[dff] no GeometryList\n"); return mesh; }
+        std::streampos glEnd = r.f.tellg() + std::streamoff(gl.size);
+        Chunk gls; if (findChild(r, RW_STRUCT, glEnd, gls)) r.u32();   // numGeometries
+        Chunk geom;
+        while (findChild(r, RW_GEOMETRY, glEnd, geom)) {
+            std::streampos geomEnd = r.f.tellg() + std::streamoff(geom.size);
+            uint32_t ver = rwVersion(geom.lib); rwVer = ver;
+            Chunk gs;
+            if (!findChild(r, RW_STRUCT, geomEnd, gs)) { r.f.seekg(geomEnd); geos.push_back({}); continue; }
+            uint32_t flags = r.u32(), numTris = r.u32(), numVerts = r.u32(); r.u32();
+            if (ver < 0x34000) { r.f32(); r.f32(); r.f32(); }
+            const bool prelit = (flags & 0x08), textured = (flags & 0x04) || (flags & 0x80);
+            if (flags & 0x01000000u) { r.f.seekg(geomEnd); geos.push_back({}); continue; }   // native
+            if (prelit)   r.skip(std::streamoff(numVerts) * 4);
+            if (textured) r.skip(std::streamoff(numVerts) * 2 * 4);
+            Geo g; g.idx.reserve(numTris * 3);
+            for (uint32_t i = 0; i < numTris; ++i) {
+                uint16_t v1 = r.u16(); uint16_t v0 = r.u16(); r.u16(); uint16_t v2 = r.u16();
+                g.idx.push_back(v0); g.idx.push_back(v1); g.idx.push_back(v2);
+            }
+            r.f32(); r.f32(); r.f32(); r.f32();
+            uint32_t hasV = r.u32(), hasN = r.u32();
+            g.pos.assign(numVerts, {0,0,0}); g.nrm.assign(numVerts, {0,0,0});
+            if (hasV) for (uint32_t i = 0; i < numVerts; ++i) g.pos[i] = {r.f32(), r.f32(), r.f32()};
+            if (hasN) for (uint32_t i = 0; i < numVerts; ++i) g.nrm[i] = {r.f32(), r.f32(), r.f32()};
+            geos.push_back(std::move(g));
+            r.f.seekg(geomEnd);
         }
-    for (auto& v : mesh.vertices) v.color = {0.8f, 0.8f, 0.85f, 1.0f};
-    for (size_t i = 0; i + 3 <= tri.size(); i += 3)
-        mesh.triangles.push_back({ tri[i], tri[i+1], tri[i+2], 0 });
+        r.f.seekg(glEnd);
+    }
 
-    std::printf("[dff] %s: %u verts, %u tris (RW ver 0x%05x)%s\n",
-                path.c_str(), numVerts, numTris, ver, hasNorms ? "" : " [no normals]");
+    // --- 3. Atomics: place geometry[geomIdx] at frame[frameIdx]; emit to the mesh ---
+    auto emit = [&](const Geo& g, const Frame& w) {
+        uint32_t base = uint32_t(mesh.vertices.size());
+        for (size_t i = 0; i < g.pos.size(); ++i) {
+            Vec3 p = w.apply(g.pos[i]);          // Z-up world
+            Vec3 n = w.applyN(g.nrm[i]);
+            Vertex v;
+            v.position = { p.x, p.z, -p.y };     // -> RME Y-up
+            v.normal   = { -n.x, -n.z, n.y };    // Y-up, outward -> inward
+            v.color    = {0.8f, 0.8f, 0.85f, 1.0f};
+            mesh.vertices.push_back(v);
+        }
+        for (size_t i = 0; i + 3 <= g.idx.size(); i += 3)
+            mesh.triangles.push_back({ base + g.idx[i], base + g.idx[i+1], base + g.idx[i+2], 0 });
+    };
+    int placed = 0;
+    {
+        Chunk at;
+        while (findChild(r, RW_ATOMIC, clumpEnd, at)) {
+            std::streampos atEnd = r.f.tellg() + std::streamoff(at.size);
+            Chunk as;
+            if (findChild(r, RW_STRUCT, atEnd, as)) {
+                uint32_t frameIdx = r.u32(), geomIdx = r.u32(); r.u32(); r.u32();
+                if (geomIdx < geos.size())
+                    emit(geos[geomIdx], frameIdx < world.size() ? world[frameIdx] : Frame{}), ++placed;
+            }
+            r.f.seekg(atEnd);
+        }
+    }
+    if (placed == 0) { Frame id; for (const auto& g : geos) emit(g, id); }  // no atomics -> dump at origin
+
+    std::printf("[dff] %s: %zu geometries, %d atomics, %zu verts, %zu tris (RW ver 0x%05x)\n",
+                path.c_str(), geos.size(), placed, mesh.vertices.size(), mesh.triangles.size(), rwVer);
     return mesh;
 }
 

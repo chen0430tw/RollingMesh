@@ -65,15 +65,20 @@ Blender) to glTF or OBJ. Import dispatch is `rme::loadModelAsset(path)` by exten
 RenderWare 3.x binary-stream formats. Every chunk is a 12-byte header
 `{u32 type, u32 size, u32 libraryId}` followed by `size` bytes of child chunks or data.
 
-### `.dff` — model 🟡
-Hierarchy: `Clump(0x10) → GeometryList(0x1A) → Geometry(0x0F) → Struct(0x01)`.
-The Geometry struct holds `flags, numTriangles, numVertices, numMorphTargets`
-(+ pre-3.4 surface props), then optional vertex colors / UVs, the triangle list
-`(v1,v0,matId,v2)`, then per-morph-target a bounding sphere + position & normal arrays.
-→ mapped to an `rme::Mesh` (normals negated to RME's inward convention).
-**Status:** `rme::loadDff` walks the chunk tree and extracts the first geometry —
-**written but untested**; verify against a real `.dff` from a GTA install (native/
-platform-specific geometry and skin/animation chunks are not handled yet).
+### `.dff` — model ✅ (verified)
+Hierarchy: `Clump(0x10) → { FrameList(0x0E), GeometryList(0x1A) → Geometry(0x0F),
+Atomic(0x14)* }`. `rme::loadDff`:
+1. **Frame List** → per-frame local matrix (3 basis vec3 + position + parent); composes
+   parent→child into world transforms.
+2. **Geometry List** → each Geometry's struct (flags, numTris, numVerts, +pre-3.4 surface
+   props), optional vertex colors / UVs, triangle list `(v1,v0,matId,v2)`, bounding sphere,
+   then position + normal arrays — collected in local (Z-up) space.
+3. **Atomics** → place geometry[i] at frame[j]'s world transform, convert RW **Z-up →
+   RME Y-up** (`(x,y,z)→(x,z,-y)`), negate normals to RME's inward convention, merge.
+
+**Verified** against real GTA files: `cholsabr.dff` (RW 3.3, 20 geometries / 20 atomics →
+a complete car) and the GTA3 `ALI*` set (RW 3.6). Not yet handled: native/platform-compressed
+geometry (skipped), skin/animation, per-material textures (needs `.txd`).
 
 ### `.txd` — texture dictionary ⬜
 `TextureDictionary(0x16) → TextureNative(0x15)*`. Rasters are usually DXT1/3/5 or raw

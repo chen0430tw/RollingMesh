@@ -23,6 +23,10 @@ out/*.ppm
 # Downloaded CC0 test models — fetch with vulkan/assets/fetch_models.ps1
 vulkan/assets/*.obj
 
+# Third-party / copyrighted game assets (e.g. imported RenderWare/GTA content) —
+# never commit. Asset subfolders hold imported models; keep only README + scripts.
+vulkan/assets/*/
+
 # Editor / OS
 .vs/
 .vscode/

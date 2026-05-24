@@ -25,7 +25,7 @@ periphery is opened.
 | math | `src/math/`, `include/rme/math/` | Vec/Mat4/Camera (LookAt + perspective) |
 | geometry | `src/geometry/`, `include/rme/geometry/` | Mesh types, ProceduralMesh, Meshlet build, OBJ loader |
 | scene | `src/scene/`, `include/rme/scene/` | Entity / Transform / Scene graph; `.rmscene` loader (SceneFile) |
-| asset | `src/asset/`, `include/rme/asset/` | model import dispatch (OBJ ✓, RenderWare .dff 🟡); see FILE_FORMATS.md |
+| asset | `src/asset/`, `include/rme/asset/` | model import dispatch (OBJ ✓, RenderWare .dff ✓ frame-hierarchy); see FILE_FORMATS.md |
 | game | `src/game/`, `include/rme/game/` | InputState, PlayerController, Level (mini-playable) |
 | physics | `src/physics/`, `include/rme/physics/` | AABB / sphere / ray collision |
 | debug | `src/debug/`, `include/rme/debug/` | CPU Image, rasterizer, bitmap font, image diff |
