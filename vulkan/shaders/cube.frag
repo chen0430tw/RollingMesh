@@ -13,6 +13,7 @@ layout(location = 4) in vec3 vWorldPos;
 
 layout(set = 0, binding = 0) uniform sampler2D albedoTex;
 layout(set = 0, binding = 1) uniform sampler2D shadowTex;
+layout(set = 0, binding = 2) uniform sampler2D lightTex;   // GIMI/Genshin LightMap (cel mode 7)
 
 layout(push_constant) uniform PushConstants {
     mat4 mvp;
@@ -84,24 +85,36 @@ void main() {
     } else if (mode == 4) {
         c = texture(albedoTex, vUV).rgb * (0.30 + 0.70 * lam);
     } else if (mode == 7) {
-        // --- Anime cel / 赛璐璐: flat diffuse, hard-banded by a stable key light, + rim ---
+        // --- Anime cel / 赛璐璐 with Genshin LightMap (HoYo NPR) ---
+        //   LightMap: r = specular intensity, g = diffuse-shadow/AO control,
+        //   b = specular smoothness. Diffuse alpha is a mask (ignored).
         vec3 albedo = texture(albedoTex, vUV).rgb;
-        // Anime "pop": Genshin diffuse is low-saturation (color comes from the
-        // shader ramp we don't have) — boost saturation so it reads with color.
+        vec4 lm     = texture(lightTex, vUV);
+        // Anime "pop": diffuse is low-saturation (ramp color lives in-shader), so boost it.
         float luma = dot(albedo, vec3(0.299, 0.587, 0.114));
         albedo = clamp(mix(vec3(luma), albedo, 1.45), 0.0, 1.0);
-        vec3 V   = normalize(pc.eyePos.xyz - vWorldPos);
-        float ndl = dot(N, SUN_DIR);                          // stable key (the sky sun)
-        float hl  = ndl * 0.5 + 0.5;                          // half-lambert (soft wrap)
+
+        vec3  V   = normalize(pc.eyePos.xyz - vWorldPos);
+        vec3  L   = SUN_DIR;                                  // stable key (the sky sun)
+        vec3  H   = normalize(L + V);
+        float ndl = dot(N, L);
+        float hl  = ndl * 0.5 + 0.5;                          // half-lambert wrap
         float sh  = (pc.params.z > 0.5) ? shadowFactor(vWorldPos, max(ndl, 0.0)) : 1.0;
-        // two crisp bands: lit vs core shadow (the defining cel terminator)
-        float band = smoothstep(0.46, 0.52, hl) * mix(0.6, 1.0, sh);
-        float tone = mix(0.52, 0.97, band);                   // shadow tone -> lit tone (no over-bright)
-        // rim / edge light along the silhouette (tight, so it doesn't wash the body)
-        float rim  = pow(1.0 - max(dot(N, V), 0.0), 5.0) * 0.30;
-        c = albedo * tone
-          + albedo * skyBase(N) * 0.12                        // faint sky ambient so shadows aren't dead
-          + vec3(0.70, 0.78, 0.95) * rim;                     // cool rim glow
+        // LightMap.g shifts the terminator: low g (creases/undersides) stay shadowed,
+        // high g catches light easily — this is what gives the flat model its form.
+        float hlB  = hl + (lm.g - 0.5) * 0.75;
+        float band = smoothstep(0.46, 0.54, hlB) * mix(0.55, 1.0, sh);
+        // colored cel ramp: cool, slightly desaturated core shadow -> full-lit diffuse
+        vec3  shadowCol = albedo * vec3(0.50, 0.48, 0.62);
+        vec3  c0 = mix(shadowCol, albedo, band);
+        // anime specular: sharp highlight, gated by lm.r, sharpness from lm.b
+        float spec = pow(max(dot(N, H), 0.0), mix(16.0, 110.0, lm.b)) * lm.r * band;
+        // tight rim + faint sky ambient (so shadows aren't dead)
+        float rim  = pow(1.0 - max(dot(N, V), 0.0), 5.0) * 0.22;
+        c = c0
+          + vec3(1.0, 0.97, 0.90) * spec * 0.8
+          + albedo * skyBase(N) * 0.10
+          + vec3(0.70, 0.78, 0.95) * rim;
     } else {
         // Lit (mode 5 = vertex color, mode 6 = textured). PBR when params.w>0.5,
         // else Blinn-Phong. metallic = lightPos.w, roughness = eyePos.w.

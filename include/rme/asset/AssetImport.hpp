@@ -22,7 +22,8 @@ Mesh loadDff(const std::string& path);
 
 // A material group within an imported model: an index range into the mesh's
 // triangle list (in indices, i.e. triangles*3) + the texture name it uses.
-struct ModelSurface { uint32_t firstIndex = 0, indexCount = 0; std::string texture; Color color{1,1,1,1}; };
+struct ModelSurface { uint32_t firstIndex = 0, indexCount = 0; std::string texture; Color color{1,1,1,1};
+                      std::string lightmap; };   // GIMI/Genshin: ps-t2 LightMap (AO/spec ramp), empty otherwise
 // A named frame node (e.g. GTA "wheel_lf_dummy") with its full world transform in
 // RW Z-up (rotation basis rx/ry/rz + position), so the caller can attach wheels/parts
 // with correct orientation (incl. left/right mirroring).

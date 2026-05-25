@@ -655,15 +655,16 @@ void createAlbedoTexture() {
     sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
     VK_CHECK(vkCreateSampler(gDevice, &sci, nullptr, &gAlbedoSampler));
 
-    // set 0: binding 0 = albedo, binding 1 = shadow depth map.
-    VkDescriptorSetLayoutBinding b[2]{
+    // set 0: binding 0 = albedo, binding 1 = shadow depth map, binding 2 = lightmap (cel/Genshin).
+    VkDescriptorSetLayoutBinding b[3]{
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
     };
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 2; li.pBindings = b;
+    li.bindingCount = 3; li.pBindings = b;
     VK_CHECK(vkCreateDescriptorSetLayout(gDevice, &li, nullptr, &gAlbedoSetLayout));
-    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2};
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets = 1; pi.poolSizeCount = 1; pi.pPoolSizes = &ps;
     VK_CHECK(vkCreateDescriptorPool(gDevice, &pi, nullptr, &gAlbedoPool));
@@ -672,12 +673,14 @@ void createAlbedoTexture() {
     VK_CHECK(vkAllocateDescriptorSets(gDevice, &da, &gAlbedoSet));
     VkDescriptorImageInfo dii{gAlbedoSampler, gAlbedoView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo dsi{gShadowSampler, gShadowView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet w[2]{};
+    VkWriteDescriptorSet w[3]{};
     w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; w[0].dstSet = gAlbedoSet; w[0].dstBinding = 0;
     w[0].descriptorCount = 1; w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[0].pImageInfo = &dii;
     w[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; w[1].dstSet = gAlbedoSet; w[1].dstBinding = 1;
     w[1].descriptorCount = 1; w[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[1].pImageInfo = &dsi;
-    vkUpdateDescriptorSets(gDevice, 2, w, 0, nullptr);
+    w[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; w[2].dstSet = gAlbedoSet; w[2].dstBinding = 2;
+    w[2].descriptorCount = 1; w[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[2].pImageInfo = &dii; // dummy (level mesh ignores it)
+    vkUpdateDescriptorSets(gDevice, 3, w, 0, nullptr);
 
     // PREINITIALIZED -> GENERAL one-shot.
     VkCommandBufferAllocateInfo cba{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
@@ -748,7 +751,7 @@ void createSampledImage(const std::vector<uint8_t>& rgba, int w, int h,
 // material surface gets its own texture descriptor set, drawn separately).
 void createProps() {
     if (gLevel.props.empty()) return;
-    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 256};
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 512};   // 3 samplers/set (albedo+shadow+lightmap)
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets = 128; pi.poolSizeCount = 1; pi.pPoolSizes = &ps;
     VK_CHECK(vkCreateDescriptorPool(gDevice, &pi, nullptr, &gPropPool));
@@ -838,14 +841,15 @@ void createProps() {
 
         std::vector<rme::TxdTexture> texs;
         if (pp.gimi) {
-            // GIMI: each surface names a diffuse .dds (relative to the .ini folder); BC7-decode them.
+            // GIMI: each surface names a diffuse + a LightMap .dds (relative to the .ini); BC7-decode both.
             std::string d2 = pp.dff.substr(0, pp.dff.find_last_of("/\\") + 1);
-            for (const auto& surf : m.surfaces) {
-                if (surf.texture.empty()) continue;
-                bool have = false; for (auto& t : texs) if (t.name == surf.texture) { have = true; break; }
+            for (const auto& surf : m.surfaces)
+            for (const std::string* nm : { &surf.texture, &surf.lightmap }) {
+                if (nm->empty()) continue;
+                bool have = false; for (auto& t : texs) if (t.name == *nm) { have = true; break; }
                 if (have) continue;
-                rme::TxdTexture t = rme::loadDds(d2 + surf.texture);
-                if (!t.rgba.empty()) { t.name = surf.texture; texs.push_back(std::move(t)); }
+                rme::TxdTexture t = rme::loadDds(d2 + *nm);
+                if (!t.rgba.empty()) { t.name = *nm; texs.push_back(std::move(t)); }
             }
         } else {
             texs = rme::loadTxd(pp.txd);
@@ -890,25 +894,35 @@ void createProps() {
                 else if (key.empty() && sat < 0.20f) { met = 0.8f; rgh = 0.25f; }  // untextured trim/brake/hub: dark metal, not a flat-black void
             }
             if (set == VK_NULL_HANDLE) {
-                VkImageView texView = isWheel ? gTireView : gWhiteView;   // fallback if texture missing
-                for (const auto& tx : texs)
-                    if (!tx.rgba.empty() && lower(tx.name) == key) {
-                        VkImage ti; VkDeviceMemory tm; VkImageView tv;
-                        createSampledImage(tx.rgba, tx.width, tx.height, ti, tm, tv);
-                        prop.texImgs.push_back(ti); prop.texMems.push_back(tm); prop.texViews.push_back(tv);
-                        texView = tv; break;
-                    }
+                // Upload (or reuse fallback for) a named texture from texs.
+                auto viewFor = [&](const std::string& name, VkImageView fallback) -> VkImageView {
+                    if (name.empty()) return fallback;
+                    std::string k = lower(name);
+                    for (const auto& tx : texs)
+                        if (!tx.rgba.empty() && lower(tx.name) == k) {
+                            VkImage ti; VkDeviceMemory tm; VkImageView tv;
+                            createSampledImage(tx.rgba, tx.width, tx.height, ti, tm, tv);
+                            prop.texImgs.push_back(ti); prop.texMems.push_back(tm); prop.texViews.push_back(tv);
+                            return tv;
+                        }
+                    return fallback;
+                };
+                VkImageView texView = viewFor(surf.texture, isWheel ? gTireView : gWhiteView);
+                VkImageView lmView  = viewFor(surf.lightmap, gWhiteView);   // GIMI LightMap; white = AO 1.0 (no-op)
                 VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
                 da.descriptorPool = gPropPool; da.descriptorSetCount = 1; da.pSetLayouts = &gAlbedoSetLayout;
                 VK_CHECK(vkAllocateDescriptorSets(gDevice, &da, &set));
-                VkDescriptorImageInfo a{gAlbedoSampler, texView, VK_IMAGE_LAYOUT_GENERAL};
+                VkDescriptorImageInfo a {gAlbedoSampler, texView, VK_IMAGE_LAYOUT_GENERAL};
                 VkDescriptorImageInfo sh{gShadowSampler, gShadowView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-                VkWriteDescriptorSet w[2]{};
+                VkDescriptorImageInfo lm{gAlbedoSampler, lmView, VK_IMAGE_LAYOUT_GENERAL};
+                VkWriteDescriptorSet w[3]{};
                 w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; w[0].dstSet=set; w[0].dstBinding=0; w[0].descriptorCount=1;
                 w[0].descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[0].pImageInfo=&a;
                 w[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; w[1].dstSet=set; w[1].dstBinding=1; w[1].descriptorCount=1;
                 w[1].descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[1].pImageInfo=&sh;
-                vkUpdateDescriptorSets(gDevice, 2, w, 0, nullptr);
+                w[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; w[2].dstSet=set; w[2].dstBinding=2; w[2].descriptorCount=1;
+                w[2].descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[2].pImageInfo=&lm;
+                vkUpdateDescriptorSets(gDevice, 3, w, 0, nullptr);
                 setByTex.push_back({key, set});
             }
             prop.surfaces.push_back({ surf.firstIndex, surf.indexCount, set, met, rgh });
@@ -2034,8 +2048,8 @@ int main() {
             tgt    = {0.35f, 4.6f, 1.5f};
         }
         if (gShotPath && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "char") == 0; }()) {
-            camEye = {-3.2f, 1.78f, 2.5f};       // 3/4 portrait of the GIMI character at (-4.5, 0)
-            tgt    = {-4.5f, 1.45f, 0.0f};
+            camEye = {-3.7f, 1.92f, 1.95f};      // tight 3/4 portrait of the GIMI character at (-4.5, 0)
+            tgt    = {-4.5f, 1.62f, 0.0f};
         }
         if (gShotPath && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "hero") == 0; }()) {
             camEye = {4.5f, 3.0f, -4.5f};        // high front-3/4 (car front faces -Z), clear of clutter: hood/roof reflect sky

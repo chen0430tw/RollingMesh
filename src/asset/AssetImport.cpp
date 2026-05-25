@@ -552,7 +552,7 @@ ImportedModel loadGimi(const std::string& iniPath) {
     std::string baseDir = iniPath.substr(0, iniPath.find_last_of("/\\") + 1);
 
     struct Res  { std::string filename; int stride = 0; };
-    struct Part { std::string ib, diffuse; };
+    struct Part { std::string ib, diffuse, lightmap; };
     std::map<std::string, Res> res;
     std::vector<Part> parts;
 
@@ -575,6 +575,7 @@ ImportedModel loadGimi(const std::string& iniPath) {
             if      (key == "ib")    { cur.ib = val; curHasIb = (val != "null"); }
             else if (key == "ps-t1") cur.diffuse = val;                 // GIMI: t0=normal, t1=diffuse, t2=lightmap
             else if (key == "ps-t0" && cur.diffuse.empty()) cur.diffuse = val;
+            else if (key == "ps-t2") cur.lightmap = val;
         }
     }
     flush();
@@ -611,6 +612,7 @@ ImportedModel loadGimi(const std::string& iniPath) {
     // One surface per drawn part; its IB indexes the shared vertices.
     for (const auto& part : parts) {
         auto itIb = res.find(part.ib); auto itTex = res.find(part.diffuse);
+        auto itLm = res.find(part.lightmap);
         if (itIb == res.end()) continue;
         std::vector<uint8_t> ib = readAll(itIb->second.filename);
         size_t tris = ib.size() / 12;                       // R32_UINT, 3 per tri
@@ -622,8 +624,9 @@ ImportedModel loadGimi(const std::string& iniPath) {
             if (a < n && b < n && c < n) model.mesh.triangles.push_back({ a, b, c, 0 });
         }
         std::string tex = (itTex != res.end()) ? itTex->second.filename : std::string();
+        std::string lm  = (itLm  != res.end()) ? itLm->second.filename  : std::string();
         uint32_t count = uint32_t(model.mesh.triangles.size()) * 3 - first;
-        model.surfaces.push_back({ first, count, tex, Color{1,1,1,1} });
+        model.surfaces.push_back({ first, count, tex, Color{1,1,1,1}, lm });
     }
     std::printf("[gimi] %s: %zu verts, %zu tris, %zu surfaces\n",
                 iniPath.c_str(), model.mesh.vertices.size(), model.mesh.triangles.size(), model.surfaces.size());
