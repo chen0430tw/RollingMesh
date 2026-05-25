@@ -1141,6 +1141,143 @@ void createOutlinePipeline() {
     std::printf("[info] cel outline pipeline ready (inverted hull, MSAA %dx)\n", int(gSamples));
 }
 
+// ---- GPU skinning demo: a procedurally-rigged cylinder + waving bone chain ----
+// Builds the skinning *system* (skinned vertex buffer, per-frame joint-matrix
+// UBOs, skin vertex shader); a real rigged model (glTF/VRM) can reuse it later.
+static std::vector<Matrix> gBoneInvBind;       // inverse bind matrix per bone (row-vector / SimpleMath)
+static int   gBoneCount = 0;
+static float gSegLen    = 0.34f;
+static rme::Vec3 gSkinSpot{4.3f, 0.0f, -1.2f}; // world placement of the rig's root
+
+void createSkinDemo() {
+    const int B = 8; gBoneCount = B; gSegLen = 0.34f;
+    const float barH = (B - 1) * gSegLen;
+    gBoneInvBind.resize(B);
+    for (int i = 0; i < B; ++i) gBoneInvBind[i] = Matrix::CreateTranslation(0.0f, -i * gSegLen, 0.0f);
+
+    // Skinned cylinder: rings blended between the two nearest bones by height.
+    const int R = 48, C = 14; const float rad = 0.14f;
+    std::vector<SkinVertex> verts; std::vector<uint32_t> idx;
+    for (int ring = 0; ring <= R; ++ring) {
+        float y = barH * float(ring) / R;
+        float tt = y / gSegLen;
+        int lo = std::clamp(int(std::floor(tt)), 0, B - 1);
+        int hi = std::min(lo + 1, B - 1);
+        float frac = tt - std::floor(tt);
+        for (int c = 0; c < C; ++c) {
+            float a = 6.2831853f * c / C, nx = std::cos(a), nz = std::sin(a);
+            SkinVertex v{};
+            v.pos[0] = nx * rad; v.pos[1] = y; v.pos[2] = nz * rad;
+            v.nrm[0] = nx; v.nrm[1] = 0.0f; v.nrm[2] = nz;
+            v.w[0] = 1.0f - frac; v.w[1] = frac; v.w[2] = 0.0f; v.w[3] = 0.0f;
+            v.j[0] = uint32_t(lo); v.j[1] = uint32_t(hi); v.j[2] = 0; v.j[3] = 0;
+            verts.push_back(v);
+        }
+    }
+    for (int ring = 0; ring < R; ++ring) for (int c = 0; c < C; ++c) {
+        uint32_t a = ring*C + c, b = ring*C + (c+1)%C, d = (ring+1)*C + c, e = (ring+1)*C + (c+1)%C;
+        idx.insert(idx.end(), { a, d, e, a, e, b });
+    }
+    gSkinIndexCount = uint32_t(idx.size());
+    createHostBuffer(verts.size()*sizeof(SkinVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, gSkinVB, gSkinVM, verts.data());
+    createHostBuffer(idx.size()*sizeof(uint32_t),     VK_BUFFER_USAGE_INDEX_BUFFER_BIT,  gSkinIB, gSkinIM, idx.data());
+
+    // Per-frame joint UBOs (persistently mapped) + descriptor sets.
+    VkDescriptorSetLayoutBinding jb{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.bindingCount = 1; li.pBindings = &jb;
+    VK_CHECK(vkCreateDescriptorSetLayout(gDevice, &li, nullptr, &gSkinSetLayout));
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight};
+    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pi.maxSets = kFramesInFlight; pi.poolSizeCount = 1; pi.pPoolSizes = &ps;
+    VK_CHECK(vkCreateDescriptorPool(gDevice, &pi, nullptr, &gSkinPool));
+    for (uint32_t f = 0; f < kFramesInFlight; ++f) {
+        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bi.size = sizeof(JointUBO); bi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT; bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        VK_CHECK(vkCreateBuffer(gDevice, &bi, nullptr, &gJointBuf[f]));
+        VkMemoryRequirements req{}; vkGetBufferMemoryRequirements(gDevice, gJointBuf[f], &req);
+        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        ai.allocationSize = req.size;
+        ai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        VK_CHECK(vkAllocateMemory(gDevice, &ai, nullptr, &gJointMem[f]));
+        VK_CHECK(vkBindBufferMemory(gDevice, gJointBuf[f], gJointMem[f], 0));
+        VK_CHECK(vkMapMemory(gDevice, gJointMem[f], 0, sizeof(JointUBO), 0, &gJointMapped[f]));
+        VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        da.descriptorPool = gSkinPool; da.descriptorSetCount = 1; da.pSetLayouts = &gSkinSetLayout;
+        VK_CHECK(vkAllocateDescriptorSets(gDevice, &da, &gJointSet[f]));
+        VkDescriptorBufferInfo bd{gJointBuf[f], 0, sizeof(JointUBO)};
+        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        w.dstSet = gJointSet[f]; w.dstBinding = 0; w.descriptorCount = 1;
+        w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; w.pBufferInfo = &bd;
+        vkUpdateDescriptorSets(gDevice, 1, &w, 0, nullptr);
+    }
+
+    // Pipeline: skin.vert (joints UBO @ set0) + skin.frag; push = mvp.
+    VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT, 0, 64};
+    VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pl.setLayoutCount = 1; pl.pSetLayouts = &gSkinSetLayout;
+    pl.pushConstantRangeCount = 1; pl.pPushConstantRanges = &pcr;
+    VK_CHECK(vkCreatePipelineLayout(gDevice, &pl, nullptr, &gSkinLayout));
+
+    VkShaderModule vert = loadShader("shaders/skin.vert.spv"), frag = loadShader("shaders/skin.frag.spv");
+    VkPipelineShaderStageCreateInfo st[2]{};
+    st[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;   st[0].module = vert; st[0].pName = "main";
+    st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = frag; st[1].pName = "main";
+    VkVertexInputBindingDescription bind{0, sizeof(SkinVertex), VK_VERTEX_INPUT_RATE_VERTEX};
+    VkVertexInputAttributeDescription at[4]{
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT,    offsetof(SkinVertex, pos)},
+        {1, 0, VK_FORMAT_R32G32B32_SFLOAT,    offsetof(SkinVertex, nrm)},
+        {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SkinVertex, w)},
+        {3, 0, VK_FORMAT_R32G32B32A32_UINT,   offsetof(SkinVertex, j)},
+    };
+    VkPipelineVertexInputStateCreateInfo vin{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    vin.vertexBindingDescriptionCount = 1; vin.pVertexBindingDescriptions = &bind;
+    vin.vertexAttributeDescriptionCount = 4; vin.pVertexAttributeDescriptions = at;
+    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO}; vp.viewportCount = 1; vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL; rs.cullMode = VK_CULL_MODE_NONE; rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE; rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO}; ms.rasterizationSamples = gSamples;
+    VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_TRUE; ds.depthCompareOp = VK_COMPARE_OP_LESS;
+    VkPipelineColorBlendAttachmentState cba{}; cba.colorWriteMask = 0xF;
+    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO}; cb.attachmentCount = 1; cb.pAttachments = &cba;
+    VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynState{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO}; dynState.dynamicStateCount = 2; dynState.pDynamicStates = dyn;
+    VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    gp.stageCount = 2; gp.pStages = st;
+    gp.pVertexInputState = &vin; gp.pInputAssemblyState = &ia; gp.pViewportState = &vp;
+    gp.pRasterizationState = &rs; gp.pMultisampleState = &ms; gp.pDepthStencilState = &ds;
+    gp.pColorBlendState = &cb; gp.pDynamicState = &dynState;
+    gp.layout = gSkinLayout; gp.renderPass = gRenderPass; gp.subpass = 0;
+    VK_CHECK(vkCreateGraphicsPipelines(gDevice, VK_NULL_HANDLE, 1, &gp, nullptr, &gSkinPipeline));
+    vkDestroyShaderModule(gDevice, vert, nullptr); vkDestroyShaderModule(gDevice, frag, nullptr);
+    gSkinReady = true;
+    std::printf("[info] skinning demo ready (%d bones, %u indices, MSAA %dx)\n", gBoneCount, gSkinIndexCount, int(gSamples));
+}
+
+// Procedurally pose the bone chain (a travelling sine bend) and write skin
+// matrices (invBind * animWorld) into frame f's joint UBO. Safe after the
+// per-frame fence wait (the UBO isn't in flight).
+void updateSkinJoints(float t, uint32_t f) {
+    if (!gSkinReady) return;
+    Matrix spot = Matrix::CreateTranslation(gSkinSpot.x, gSkinSpot.y, gSkinSpot.z);
+    std::vector<Matrix> world(gBoneCount);
+    for (int i = 0; i < gBoneCount; ++i) {
+        float theta = 0.55f * std::sin(t * 2.2f + i * 0.7f);          // wave down the chain
+        Matrix local = Matrix::CreateRotationZ(theta);               // rotate at the joint
+        if (i > 0) local = local * Matrix::CreateTranslation(0.0f, gSegLen, 0.0f);  // then offset from parent
+        world[i] = (i == 0) ? (local * spot) : (local * world[i - 1]);
+    }
+    JointUBO* u = static_cast<JointUBO*>(gJointMapped[f]);
+    Matrix I = Matrix::Identity;
+    for (uint32_t i = 0; i < kMaxBones; ++i) {
+        Matrix m = (int(i) < gBoneCount) ? (gBoneInvBind[i] * world[i]) : I;
+        std::memcpy(u->joints[i], &m._11, 64);
+    }
+}
+
 void createPostResources() {
     VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
@@ -1714,6 +1851,16 @@ void recordCube(VkCommandBuffer cmd, uint32_t imageIndex, const PushConstants& p
                     vkCmdDrawIndexed(cmd, surf.indexCount, 1, surf.firstIndex, 0, 0);
                 }
             }
+            // Skinning demo: procedurally-rigged mesh driven by per-frame joint matrices.
+            if (gSkinReady && gSkinIndexCount > 0) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gSkinPipeline);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gSkinLayout, 0, 1, &gJointSet[f], 0, nullptr);
+                vkCmdPushConstants(cmd, gSkinLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, 64, pc.mvp);  // level mvp == viewProj
+                VkDeviceSize so = 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &gSkinVB, &so);
+                vkCmdBindIndexBuffer(cmd, gSkinIB, 0, VK_INDEX_TYPE_UINT32);
+                vkCmdDrawIndexed(cmd, gSkinIndexCount, 1, 0, 0, 0);
+            }
         }
     }
 
@@ -1792,6 +1939,7 @@ void drawFrame(const PushConstants& pc) {
     gLastImageIndex = imageIndex;
     vkResetFences(gDevice, 1, &gInFlight[f]);
     updateHud(f);                          // safe: fence wait above guarantees frame f's prior use is done
+    updateSkinJoints(gAnimTime, f);        // pose the rig into frame f's joint UBO (also fence-guarded)
     if (gShowMvdg || gPageMode) updateMvdg(f);
     vkResetCommandBuffer(gCmd[f], 0);
     recordCube(gCmd[f], imageIndex, pc, f);
@@ -1889,6 +2037,18 @@ void cleanup() {
     if (gSkyPipeline)    vkDestroyPipeline(gDevice, gSkyPipeline, nullptr);
     if (gSkyLayout)      vkDestroyPipelineLayout(gDevice, gSkyLayout, nullptr);
     if (gOutlinePipeline) vkDestroyPipeline(gDevice, gOutlinePipeline, nullptr);
+    if (gSkinPipeline)   vkDestroyPipeline(gDevice, gSkinPipeline, nullptr);
+    if (gSkinLayout)     vkDestroyPipelineLayout(gDevice, gSkinLayout, nullptr);
+    if (gSkinSetLayout)  vkDestroyDescriptorSetLayout(gDevice, gSkinSetLayout, nullptr);
+    if (gSkinPool)       vkDestroyDescriptorPool(gDevice, gSkinPool, nullptr);
+    for (uint32_t f = 0; f < kFramesInFlight; ++f) {
+        if (gJointBuf[f]) vkDestroyBuffer(gDevice, gJointBuf[f], nullptr);
+        if (gJointMem[f]) vkFreeMemory(gDevice, gJointMem[f], nullptr);
+    }
+    if (gSkinVB) vkDestroyBuffer(gDevice, gSkinVB, nullptr);
+    if (gSkinVM) vkFreeMemory(gDevice, gSkinVM, nullptr);
+    if (gSkinIB) vkDestroyBuffer(gDevice, gSkinIB, nullptr);
+    if (gSkinIM) vkFreeMemory(gDevice, gSkinIM, nullptr);
     if (gBrightPipe)    vkDestroyPipeline(gDevice, gBrightPipe, nullptr);
     if (gBlurPipe)      vkDestroyPipeline(gDevice, gBlurPipe, nullptr);
     if (gCompositePipe) vkDestroyPipeline(gDevice, gCompositePipe, nullptr);
@@ -1927,6 +2087,7 @@ int main() {
     createPipeline();
     createSkyPipeline();        // background sky into the scene pass (needs gRenderPass/gSamples)
     createOutlinePipeline();    // cel outline (reuses gPipelineLayout)
+    createSkinDemo();           // GPU skinning system + procedurally-rigged test mesh
     createPostResources();      // bloom + composite pipelines (need gBloomPass/gCompositePass)
     writePostDescriptors();     // point post sets at the scene/bloom image views
     createHud(); createHudPipeline();
@@ -1981,6 +2142,7 @@ int main() {
         auto now = std::chrono::high_resolution_clock::now();
         float dt = std::chrono::duration<float>(now - last).count(); last = now;
         float t  = std::chrono::duration<float>(now - t0).count();
+        gAnimTime = t;                       // drives procedural skinning
 
         // --- v0.8 input -> player controller (replaces inline fly logic) ---
         rme::InputState in;
@@ -2067,6 +2229,10 @@ int main() {
         if (gShotPath && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "skytest") == 0; }()) {
             camEye = {0.0f, 1.6f, -3.0f};        // look up & forward to verify sky orientation + sun
             tgt    = {0.35f, 4.6f, 1.5f};
+        }
+        if (gShotPath && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "rig") == 0; }()) {
+            camEye = {4.3f, 1.25f, 3.2f};        // look along -Z so the rig's X-Y bend faces us
+            tgt    = {4.3f, 1.05f, -1.2f};
         }
         if (gShotPath && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "char") == 0; }()) {
             camEye = {-3.7f, 1.92f, 1.95f};      // tight 3/4 portrait of the GIMI character at (-4.5, 0)

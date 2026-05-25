@@ -108,6 +108,11 @@ struct GVertSSBO { float pos[4]; float nrm[4]; float col[4]; };                 
 struct DescSSBO  { uint32_t off[4]; float coneAxisCos[4]; float centerRadius[4]; };
 struct MeshPush  { float mvp[16]; float eyeLocal[4]; uint32_t meta[4]; };        // meta.x = meshletCount
 
+// ---- GPU skinning (skeletal animation) -------------------------------------
+constexpr uint32_t kMaxBones = 64;
+struct SkinVertex { float pos[3]; float nrm[3]; float w[4]; uint32_t j[4]; };    // up to 4 bone influences
+struct JointUBO   { float joints[kMaxBones][16]; };                              // per-frame skinning matrices
+
 struct PageData {
     std::vector<rme::Vertex> verts;
     std::vector<uint32_t>    idx;
@@ -192,6 +197,21 @@ inline float            gSkyInvVP[16]{};   // inverse(viewProj) for the current 
 // Cel-shading outline: inverted-hull pass (expand back-faces along the normal,
 // draw dark). Reuses gPipelineLayout. Drawn for toon (GIMI) props.
 inline VkPipeline       gOutlinePipeline = VK_NULL_HANDLE;
+
+// GPU skinning demo: a procedurally-rigged mesh + per-frame joint matrices.
+inline VkBuffer              gSkinVB = VK_NULL_HANDLE, gSkinIB = VK_NULL_HANDLE;
+inline VkDeviceMemory        gSkinVM = VK_NULL_HANDLE, gSkinIM = VK_NULL_HANDLE;
+inline uint32_t              gSkinIndexCount = 0;
+inline VkPipelineLayout      gSkinLayout    = VK_NULL_HANDLE;
+inline VkPipeline            gSkinPipeline  = VK_NULL_HANDLE;
+inline VkDescriptorSetLayout gSkinSetLayout = VK_NULL_HANDLE;
+inline VkDescriptorPool      gSkinPool      = VK_NULL_HANDLE;
+inline std::array<VkBuffer,       kFramesInFlight> gJointBuf{};
+inline std::array<VkDeviceMemory, kFramesInFlight> gJointMem{};
+inline std::array<void*,          kFramesInFlight> gJointMapped{};
+inline std::array<VkDescriptorSet,kFramesInFlight> gJointSet{};
+inline bool                  gSkinReady = false;
+inline float                 gAnimTime  = 0.0f;   // seconds, for procedural joint animation
 
 inline VkImage          gSceneImg      = VK_NULL_HANDLE;
 inline VkDeviceMemory   gSceneMem      = VK_NULL_HANDLE;
