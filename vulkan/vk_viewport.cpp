@@ -702,49 +702,69 @@ void createAlbedoTexture() {
     std::printf("[info] albedo texture ready: %dx%d (mode 5 = textured)\n", TW, TH);
 }
 
-// Create a sampled GPU texture from RGBA8 pixels (linear host-visible, like the albedo).
+// Create a sampled GPU texture from RGBA8 pixels. Uploads via a staging buffer
+// into an OPTIMAL-tiled device-local image — LINEAR-tiled sampled images have
+// limited format-feature support (linear filtering is undefined on many GPUs)
+// and break for large textures (e.g. 4K Genshin atlases washing out).
 void createSampledImage(const std::vector<uint8_t>& rgba, int w, int h,
-                        VkImage& img, VkDeviceMemory& mem, VkImageView& view) {
+                        VkImage& img, VkDeviceMemory& mem, VkImageView& view, bool srgb = false) {
+    // sRGB color textures (e.g. Genshin diffuse) must be linearized on sample so
+    // the linear scene + Reinhard/gamma composite is correct; data maps (LightMap,
+    // GTA) stay UNORM. Wrong choice = washed-out / desaturated.
+    const VkFormat fmt = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+    // 1. Staging buffer (host-visible) holding the pixels.
+    VkBuffer staging; VkDeviceMemory stagingMem;
+    createHostBuffer(VkDeviceSize(rgba.size()), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, staging, stagingMem, rgba.data());
+
+    // 2. Device-local OPTIMAL image.
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    ii.imageType = VK_IMAGE_TYPE_2D; ii.format = VK_FORMAT_R8G8B8A8_UNORM;
+    ii.imageType = VK_IMAGE_TYPE_2D; ii.format = fmt;
     ii.extent = {uint32_t(w), uint32_t(h), 1}; ii.mipLevels = 1; ii.arrayLayers = 1;
-    ii.samples = VK_SAMPLE_COUNT_1_BIT; ii.tiling = VK_IMAGE_TILING_LINEAR;
-    ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT; ii.initialLayout = VK_IMAGE_LAYOUT_PREINITIALIZED;
+    ii.samples = VK_SAMPLE_COUNT_1_BIT; ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VK_CHECK(vkCreateImage(gDevice, &ii, nullptr, &img));
     VkMemoryRequirements req{}; vkGetImageMemoryRequirements(gDevice, img, &req);
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     ai.allocationSize = req.size;
-    ai.memoryTypeIndex = findMemoryType(req.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    ai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     VK_CHECK(vkAllocateMemory(gDevice, &ai, nullptr, &mem));
     VK_CHECK(vkBindImageMemory(gDevice, img, mem, 0));
-    VkImageSubresource sr{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
-    VkSubresourceLayout sl{}; vkGetImageSubresourceLayout(gDevice, img, &sr, &sl);
-    void* dst = nullptr; VK_CHECK(vkMapMemory(gDevice, mem, 0, req.size, 0, &dst));
-    for (int y = 0; y < h; ++y)
-        std::memcpy(static_cast<uint8_t*>(dst) + size_t(y)*sl.rowPitch, rgba.data() + size_t(y)*w*4, size_t(w)*4);
-    vkUnmapMemory(gDevice, mem);
-    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vi.image = img; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = VK_FORMAT_R8G8B8A8_UNORM;
-    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    VK_CHECK(vkCreateImageView(gDevice, &vi, nullptr, &view));
-    // PREINITIALIZED -> GENERAL one-shot.
+
+    // 3. Copy staging -> image: UNDEFINED -> TRANSFER_DST, copy, TRANSFER_DST -> GENERAL.
     VkCommandBufferAllocateInfo cba{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     cba.commandPool = gCmdPool; cba.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; cba.commandBufferCount = 1;
     VkCommandBuffer cb; VK_CHECK(vkAllocateCommandBuffers(gDevice, &cba, &cb));
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     VK_CHECK(vkBeginCommandBuffer(cb, &bi));
-    VkImageMemoryBarrier mb{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-    mb.oldLayout = VK_IMAGE_LAYOUT_PREINITIALIZED; mb.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-    mb.srcQueueFamilyIndex = mb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    mb.image = img; mb.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    mb.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,0,nullptr,0,nullptr,1,&mb);
+    auto barrier = [&](VkImageLayout o, VkImageLayout n, VkAccessFlags sa, VkAccessFlags da,
+                       VkPipelineStageFlags ss, VkPipelineStageFlags ds) {
+        VkImageMemoryBarrier mb{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        mb.oldLayout = o; mb.newLayout = n;
+        mb.srcQueueFamilyIndex = mb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        mb.image = img; mb.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        mb.srcAccessMask = sa; mb.dstAccessMask = da;
+        vkCmdPipelineBarrier(cb, ss, ds, 0, 0, nullptr, 0, nullptr, 1, &mb);
+    };
+    barrier(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkBufferImageCopy cp{};
+    cp.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    cp.imageExtent = {uint32_t(w), uint32_t(h), 1};
+    vkCmdCopyBufferToImage(cb, staging, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+    barrier(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     VK_CHECK(vkEndCommandBuffer(cb));
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount = 1; si.pCommandBuffers = &cb;
     VK_CHECK(vkQueueSubmit(gQueue, 1, &si, VK_NULL_HANDLE)); vkQueueWaitIdle(gQueue);
     vkFreeCommandBuffers(gDevice, gCmdPool, 1, &cb);
+    vkDestroyBuffer(gDevice, staging, nullptr); vkFreeMemory(gDevice, stagingMem, nullptr);
+
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = img; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = fmt;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VK_CHECK(vkCreateImageView(gDevice, &vi, nullptr, &view));
 }
 
 // Build GPU textured props from the scene's prop placements (Godot-style: each
@@ -895,20 +915,21 @@ void createProps() {
             }
             if (set == VK_NULL_HANDLE) {
                 // Upload (or reuse fallback for) a named texture from texs.
-                auto viewFor = [&](const std::string& name, VkImageView fallback) -> VkImageView {
+                auto viewFor = [&](const std::string& name, VkImageView fallback, bool srgb) -> VkImageView {
                     if (name.empty()) return fallback;
                     std::string k = lower(name);
                     for (const auto& tx : texs)
                         if (!tx.rgba.empty() && lower(tx.name) == k) {
                             VkImage ti; VkDeviceMemory tm; VkImageView tv;
-                            createSampledImage(tx.rgba, tx.width, tx.height, ti, tm, tv);
+                            createSampledImage(tx.rgba, tx.width, tx.height, ti, tm, tv, srgb);
                             prop.texImgs.push_back(ti); prop.texMems.push_back(tm); prop.texViews.push_back(tv);
                             return tv;
                         }
                     return fallback;
                 };
-                VkImageView texView = viewFor(surf.texture, isWheel ? gTireView : gWhiteView);
-                VkImageView lmView  = viewFor(surf.lightmap, gWhiteView);   // GIMI LightMap; white = AO 1.0 (no-op)
+                // GIMI diffuse is sRGB (linearize on sample); LightMap is data (UNORM).
+                VkImageView texView = viewFor(surf.texture, isWheel ? gTireView : gWhiteView, pp.gimi);
+                VkImageView lmView  = viewFor(surf.lightmap, gWhiteView, false);   // LightMap data; white = AO 1.0
                 VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
                 da.descriptorPool = gPropPool; da.descriptorSetCount = 1; da.pSetLayouts = &gAlbedoSetLayout;
                 VK_CHECK(vkAllocateDescriptorSets(gDevice, &da, &set));
