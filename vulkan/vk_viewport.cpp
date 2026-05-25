@@ -30,6 +30,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             else if (wp == 'H') { gShadows = !gShadows; std::printf("[shadow] %s\n", gShadows ? "on" : "off"); }
             else if (wp == 'B') { gBloom = !gBloom; std::printf("[bloom] %s\n", gBloom ? "on" : "off"); }
             else if (wp == 'J') { gPBR = !gPBR; std::printf("[pbr] %s\n", gPBR ? "on" : "off"); }
+            else if (wp == 'K') { if (gGltfAnimCount > 0) { gGltfAnim = (gGltfAnim + 1) % gGltfAnimCount; std::printf("[anim] clip %d/%d\n", gGltfAnim, gGltfAnimCount); } }
             return 0;
     }
     return DefWindowProc(hwnd, msg, wp, lp);
@@ -1163,6 +1164,8 @@ void createSkinDemo() {
             std::memcpy(v.w,   g.w,   sizeof v.w);   std::memcpy(v.j,   g.j,   sizeof v.j);
         }
         idx = gGltf.indices;
+        gGltfAnimCount = gGltf.animCount;
+        if (const char* a = std::getenv("RME_ANIM")) { int n = std::atoi(a); if (gGltfAnimCount > 0) gGltfAnim = ((n % gGltfAnimCount) + gGltfAnimCount) % gGltfAnimCount; }
     } else {
         if (gGltf.valid()) { std::printf("[skin] gltf %d joints > %u; using procedural rig\n", gGltf.numJoints, kMaxBones); rme::gltfFree(gGltf); }
         // --- procedural cylinder rig (8-bone chain, sine wave) ---
@@ -1283,7 +1286,7 @@ void updateSkinJoints(float t, uint32_t f) {
         float oy = gSkinSpot.y - gGltf.baseOffsetY * s;
         static std::vector<float> jm;
         jm.assign(size_t(gGltf.numJoints) * 16, 0.0f);
-        rme::gltfPose(gGltf, t, 0, jm.data(), s, gSkinSpot.x, oy, gSkinSpot.z);
+        rme::gltfPose(gGltf, t, gGltfAnim, jm.data(), s, gSkinSpot.x, oy, gSkinSpot.z);
         float I[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
         for (uint32_t i = 0; i < kMaxBones; ++i)
             std::memcpy(uu->joints[i], (int(i) < gGltf.numJoints) ? &jm[size_t(i)*16] : I, 64);

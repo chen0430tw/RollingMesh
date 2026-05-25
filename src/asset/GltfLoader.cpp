@@ -147,9 +147,13 @@ void gltfPose(const GltfModel& m, float t, int anim, float* outJoints,
     cgltf_data* data = impl->data;
 
     // 1. Sample the animation channels into the nodes' TRS.
-    if (anim >= 0 && anim < int(data->animations_count) && m.animDuration > 1e-4f) {
-        float tt = std::fmod(t, m.animDuration);
+    if (anim >= 0 && anim < int(data->animations_count)) {
         const cgltf_animation* a = &data->animations[anim];
+        float dur = 0.0f;                                   // this clip's own duration
+        for (cgltf_size s = 0; s < a->samplers_count; ++s)
+            if (a->samplers[s].input && a->samplers[s].input->has_max)
+                dur = std::max(dur, a->samplers[s].input->max[0]);
+        float tt = (dur > 1e-4f) ? std::fmod(t, dur) : 0.0f;
         for (cgltf_size c = 0; c < a->channels_count; ++c) {
             const cgltf_animation_channel* ch = &a->channels[c];
             const cgltf_animation_sampler* sm = ch->sampler;

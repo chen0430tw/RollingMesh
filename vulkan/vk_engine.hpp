@@ -213,6 +213,8 @@ inline std::array<void*,          kFramesInFlight> gJointMapped{};
 inline std::array<VkDescriptorSet,kFramesInFlight> gJointSet{};
 inline bool                  gSkinReady = false;
 inline float                 gAnimTime  = 0.0f;   // seconds, for procedural joint animation
+inline int                   gGltfAnim  = 0;      // active glTF animation clip (K cycles)
+inline int                   gGltfAnimCount = 0;
 
 inline VkImage          gSceneImg      = VK_NULL_HANDLE;
 inline VkDeviceMemory   gSceneMem      = VK_NULL_HANDLE;
