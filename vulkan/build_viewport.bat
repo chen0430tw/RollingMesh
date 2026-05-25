@@ -57,6 +57,7 @@ cl /nologo /std:c++20 /EHsc ^
    "D:\RollingMesh\src\game\Level.cpp" ^
    "D:\RollingMesh\src\scene\SceneFile.cpp" ^
    "D:\RollingMesh\src\asset\AssetImport.cpp" ^
+   "D:\RollingMesh\src\asset\GltfLoader.cpp" ^
    "D:\RollingMesh\src\geometry\ObjLoader.cpp" ^
    "D:\RollingMesh\src\physics\Collision.cpp" ^
    "D:\RollingMesh\third_party\directxmath\Src\SimpleMath.cpp" ^

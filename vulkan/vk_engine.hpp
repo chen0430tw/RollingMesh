@@ -24,6 +24,7 @@
 #include "rme/game/Level.hpp"
 #include "rme/scene/SceneFile.hpp"
 #include "rme/asset/AssetImport.hpp"
+#include "rme/asset/GltfModel.hpp"
 #include "rme/geometry/ObjLoader.hpp"
 #include "rme/physics/Collision.hpp"
 

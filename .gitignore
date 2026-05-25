@@ -28,6 +28,10 @@ out/cmp_*.png
 
 # Downloaded CC0 test models — fetch with vulkan/assets/fetch_models.ps1
 vulkan/assets/*.obj
+# Rigged glTF/GLB test models (e.g. Khronos Fox — mesh CC0, rig CC-BY): don't
+# bundle; drop one in to enable the glTF skinning path (loader falls back otherwise).
+vulkan/assets/*.glb
+vulkan/assets/*.gltf
 
 # Third-party / copyrighted game assets (e.g. imported RenderWare/GTA content) —
 # never commit. Asset subfolders hold imported models; keep only README + scripts.

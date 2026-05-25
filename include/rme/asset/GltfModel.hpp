@@ -1,0 +1,39 @@
+#pragma once
+#include <vector>
+#include <string>
+#include <cstdint>
+
+namespace rme {
+
+// A skinned vertex from a glTF mesh (joint indices already remapped to the
+// skin's 0..numJoints-1). Layout matches the engine's SkinVertex so it can be
+// uploaded straight to the skinning pipeline.
+struct GltfVertex { float pos[3]; float nrm[3]; float uv[2]; float w[4]; uint32_t j[4]; };
+
+// A loaded glTF skinned model. `impl` keeps the parsed cgltf data + skin alive
+// so the animation can be sampled per-frame. Matrices are column-major (glTF/
+// GLSL convention) — upload directly, no transpose.
+struct GltfModel {
+    std::vector<GltfVertex> vertices;
+    std::vector<uint32_t>   indices;
+    int    numJoints   = 0;
+    int    animCount   = 0;
+    float  animDuration = 0.0f;     // duration of animation 0 (seconds)
+    float  fitScale    = 1.0f;      // suggested uniform scale to ~1.8 units tall
+    float  baseOffsetY = 0.0f;      // model-space Y of the lowest vertex (for floor placement)
+    void*  impl        = nullptr;   // opaque: cgltf_data* + skin/joint info
+    bool   valid() const { return !vertices.empty() && impl; }
+};
+
+// Load a .gltf/.glb skinned model (first skinned primitive). Returns an empty
+// model on failure. Call gltfFree() when done.
+GltfModel loadGltf(const std::string& path);
+void      gltfFree(GltfModel& m);
+
+// Sample animation `anim` at time `t` (looped) and write `numJoints` column-major
+// 4x4 joint matrices (16 floats each) into `outJoints`. A uniform `scale` and
+// world translation (ox,oy,oz) are baked in so the posed mesh lands in the scene.
+void gltfPose(const GltfModel& m, float t, int anim, float* outJoints,
+              float scale, float ox, float oy, float oz);
+
+} // namespace rme

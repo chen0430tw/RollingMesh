@@ -1147,36 +1147,50 @@ void createOutlinePipeline() {
 static std::vector<Matrix> gBoneInvBind;       // inverse bind matrix per bone (row-vector / SimpleMath)
 static int   gBoneCount = 0;
 static float gSegLen    = 0.34f;
-static rme::Vec3 gSkinSpot{4.3f, 0.0f, -1.2f}; // world placement of the rig's root
+static rme::Vec3 gSkinSpot{4.6f, 0.0f, 4.3f};  // world placement of the rig's root (open corner)
+static rme::GltfModel gGltf;                   // loaded rigged model (empty -> procedural rig)
 
 void createSkinDemo() {
-    const int B = 8; gBoneCount = B; gSegLen = 0.34f;
-    const float barH = (B - 1) * gSegLen;
-    gBoneInvBind.resize(B);
-    for (int i = 0; i < B; ++i) gBoneInvBind[i] = Matrix::CreateTranslation(0.0f, -i * gSegLen, 0.0f);
-
-    // Skinned cylinder: rings blended between the two nearest bones by height.
-    const int R = 48, C = 14; const float rad = 0.14f;
     std::vector<SkinVertex> verts; std::vector<uint32_t> idx;
-    for (int ring = 0; ring <= R; ++ring) {
-        float y = barH * float(ring) / R;
-        float tt = y / gSegLen;
-        int lo = std::clamp(int(std::floor(tt)), 0, B - 1);
-        int hi = std::min(lo + 1, B - 1);
-        float frac = tt - std::floor(tt);
-        for (int c = 0; c < C; ++c) {
-            float a = 6.2831853f * c / C, nx = std::cos(a), nz = std::sin(a);
-            SkinVertex v{};
-            v.pos[0] = nx * rad; v.pos[1] = y; v.pos[2] = nz * rad;
-            v.nrm[0] = nx; v.nrm[1] = 0.0f; v.nrm[2] = nz;
-            v.w[0] = 1.0f - frac; v.w[1] = frac; v.w[2] = 0.0f; v.w[3] = 0.0f;
-            v.j[0] = uint32_t(lo); v.j[1] = uint32_t(hi); v.j[2] = 0; v.j[3] = 0;
-            verts.push_back(v);
+    // Prefer a real rigged glTF (skeleton + animation); fall back to a procedural rig.
+    gGltf = rme::loadGltf("assets/Fox.glb");
+    if (gGltf.valid() && gGltf.numJoints <= int(kMaxBones)) {
+        gBoneCount = gGltf.numJoints;
+        verts.resize(gGltf.vertices.size());
+        for (size_t i = 0; i < gGltf.vertices.size(); ++i) {
+            const auto& g = gGltf.vertices[i]; SkinVertex& v = verts[i];
+            std::memcpy(v.pos, g.pos, sizeof v.pos); std::memcpy(v.nrm, g.nrm, sizeof v.nrm);
+            std::memcpy(v.w,   g.w,   sizeof v.w);   std::memcpy(v.j,   g.j,   sizeof v.j);
         }
-    }
-    for (int ring = 0; ring < R; ++ring) for (int c = 0; c < C; ++c) {
-        uint32_t a = ring*C + c, b = ring*C + (c+1)%C, d = (ring+1)*C + c, e = (ring+1)*C + (c+1)%C;
-        idx.insert(idx.end(), { a, d, e, a, e, b });
+        idx = gGltf.indices;
+    } else {
+        if (gGltf.valid()) { std::printf("[skin] gltf %d joints > %u; using procedural rig\n", gGltf.numJoints, kMaxBones); rme::gltfFree(gGltf); }
+        // --- procedural cylinder rig (8-bone chain, sine wave) ---
+        const int B = 8; gBoneCount = B; gSegLen = 0.34f;
+        const float barH = (B - 1) * gSegLen;
+        gBoneInvBind.resize(B);
+        for (int i = 0; i < B; ++i) gBoneInvBind[i] = Matrix::CreateTranslation(0.0f, -i * gSegLen, 0.0f);
+        const int R = 48, C = 14; const float rad = 0.14f;
+        for (int ring = 0; ring <= R; ++ring) {
+            float y = barH * float(ring) / R;
+            float tt = y / gSegLen;
+            int lo = std::clamp(int(std::floor(tt)), 0, B - 1);
+            int hi = std::min(lo + 1, B - 1);
+            float frac = tt - std::floor(tt);
+            for (int c = 0; c < C; ++c) {
+                float a = 6.2831853f * c / C, nx = std::cos(a), nz = std::sin(a);
+                SkinVertex v{};
+                v.pos[0] = nx * rad; v.pos[1] = y; v.pos[2] = nz * rad;
+                v.nrm[0] = nx; v.nrm[1] = 0.0f; v.nrm[2] = nz;
+                v.w[0] = 1.0f - frac; v.w[1] = frac; v.w[2] = 0.0f; v.w[3] = 0.0f;
+                v.j[0] = uint32_t(lo); v.j[1] = uint32_t(hi); v.j[2] = 0; v.j[3] = 0;
+                verts.push_back(v);
+            }
+        }
+        for (int ring = 0; ring < R; ++ring) for (int c = 0; c < C; ++c) {
+            uint32_t a = ring*C + c, b = ring*C + (c+1)%C, d = (ring+1)*C + c, e = (ring+1)*C + (c+1)%C;
+            idx.insert(idx.end(), { a, d, e, a, e, b });
+        }
     }
     gSkinIndexCount = uint32_t(idx.size());
     createHostBuffer(verts.size()*sizeof(SkinVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, gSkinVB, gSkinVM, verts.data());
@@ -1262,6 +1276,19 @@ void createSkinDemo() {
 // per-frame fence wait (the UBO isn't in flight).
 void updateSkinJoints(float t, uint32_t f) {
     if (!gSkinReady) return;
+    JointUBO* uu = static_cast<JointUBO*>(gJointMapped[f]);
+    if (gGltf.valid()) {
+        // Sample the glTF animation: feet on the floor at the rig spot.
+        float s  = gGltf.fitScale;
+        float oy = gSkinSpot.y - gGltf.baseOffsetY * s;
+        static std::vector<float> jm;
+        jm.assign(size_t(gGltf.numJoints) * 16, 0.0f);
+        rme::gltfPose(gGltf, t, 0, jm.data(), s, gSkinSpot.x, oy, gSkinSpot.z);
+        float I[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+        for (uint32_t i = 0; i < kMaxBones; ++i)
+            std::memcpy(uu->joints[i], (int(i) < gGltf.numJoints) ? &jm[size_t(i)*16] : I, 64);
+        return;
+    }
     Matrix spot = Matrix::CreateTranslation(gSkinSpot.x, gSkinSpot.y, gSkinSpot.z);
     std::vector<Matrix> world(gBoneCount);
     for (int i = 0; i < gBoneCount; ++i) {
@@ -2049,6 +2076,7 @@ void cleanup() {
     if (gSkinVM) vkFreeMemory(gDevice, gSkinVM, nullptr);
     if (gSkinIB) vkDestroyBuffer(gDevice, gSkinIB, nullptr);
     if (gSkinIM) vkFreeMemory(gDevice, gSkinIM, nullptr);
+    rme::gltfFree(gGltf);
     if (gBrightPipe)    vkDestroyPipeline(gDevice, gBrightPipe, nullptr);
     if (gBlurPipe)      vkDestroyPipeline(gDevice, gBlurPipe, nullptr);
     if (gCompositePipe) vkDestroyPipeline(gDevice, gCompositePipe, nullptr);
@@ -2231,8 +2259,8 @@ int main() {
             tgt    = {0.35f, 4.6f, 1.5f};
         }
         if (gShotPath && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "rig") == 0; }()) {
-            camEye = {4.3f, 1.25f, 3.2f};        // look along -Z so the rig's X-Y bend faces us
-            tgt    = {4.3f, 1.05f, -1.2f};
+            camEye = {1.6f, 1.35f, 4.3f};        // side view of the rig at (4.6, 0, 4.3)
+            tgt    = {4.6f, 0.55f, 4.3f};
         }
         if (gShotPath && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "char") == 0; }()) {
             camEye = {-3.7f, 1.92f, 1.95f};      // tight 3/4 portrait of the GIMI character at (-4.5, 0)
