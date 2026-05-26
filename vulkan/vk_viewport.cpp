@@ -58,12 +58,20 @@ void createInstance() {
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ci.pApplicationInfo = &app;
     ci.enabledExtensionCount = uint32_t(std::size(exts)); ci.ppEnabledExtensionNames = exts;
+    // Validation layer is OFF by default (it intercepts every Vulkan call on the
+    // CPU — fine for debugging, but with many draw calls it caps the frame rate).
+    // Opt in with RME_VALIDATION=1.
     const char* layer = "VK_LAYER_KHRONOS_validation";
-    uint32_t lc = 0; vkEnumerateInstanceLayerProperties(&lc, nullptr);
-    std::vector<VkLayerProperties> layers(lc); vkEnumerateInstanceLayerProperties(&lc, layers.data());
-    for (auto& l : layers) if (std::strcmp(l.layerName, layer) == 0) {
-        ci.enabledLayerCount = 1; ci.ppEnabledLayerNames = &layer;
-        std::printf("[info] validation layer enabled\n"); break;
+    const char* venv = std::getenv("RME_VALIDATION");
+    if (venv && venv[0] == '1') {
+        uint32_t lc = 0; vkEnumerateInstanceLayerProperties(&lc, nullptr);
+        std::vector<VkLayerProperties> layers(lc); vkEnumerateInstanceLayerProperties(&lc, layers.data());
+        for (auto& l : layers) if (std::strcmp(l.layerName, layer) == 0) {
+            ci.enabledLayerCount = 1; ci.ppEnabledLayerNames = &layer;
+            std::printf("[info] validation layer enabled (RME_VALIDATION=1)\n"); break;
+        }
+    } else {
+        std::printf("[info] validation layer OFF (set RME_VALIDATION=1 to enable)\n");
     }
     VK_CHECK(vkCreateInstance(&ci, nullptr, &gInstance));
 }
@@ -354,7 +362,20 @@ void createSwapchain() {
     ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;  // TRANSFER_SRC: screenshot capture
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ci.preTransform = caps.currentTransform; ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    ci.presentMode = VK_PRESENT_MODE_FIFO_KHR; ci.clipped = VK_TRUE;
+    // Default FIFO (vsync). RME_VSYNC=0 prefers MAILBOX/IMMEDIATE to uncap the
+    // frame rate (reveals true frametime; FIFO snaps to refresh fractions
+    // 144/72/48 which makes a small frametime bump look like a big FPS drop).
+    VkPresentModeKHR present = VK_PRESENT_MODE_FIFO_KHR;
+    if (const char* v = std::getenv("RME_VSYNC"); v && v[0] == '0') {
+        uint32_t pm = 0; vkGetPhysicalDeviceSurfacePresentModesKHR(gPhys, gSurface, &pm, nullptr);
+        std::vector<VkPresentModeKHR> modes(pm); vkGetPhysicalDeviceSurfacePresentModesKHR(gPhys, gSurface, &pm, modes.data());
+        for (auto m : modes) if (m == VK_PRESENT_MODE_MAILBOX_KHR) present = m;
+        if (present == VK_PRESENT_MODE_FIFO_KHR)
+            for (auto m : modes) if (m == VK_PRESENT_MODE_IMMEDIATE_KHR) present = m;
+        std::printf("[info] present mode: %s\n", present == VK_PRESENT_MODE_MAILBOX_KHR ? "MAILBOX" :
+                    present == VK_PRESENT_MODE_IMMEDIATE_KHR ? "IMMEDIATE" : "FIFO (no uncapped mode available)");
+    }
+    ci.presentMode = present; ci.clipped = VK_TRUE;
     VK_CHECK(vkCreateSwapchainKHR(gDevice, &ci, nullptr, &gSwapchain));
     uint32_t n = 0; vkGetSwapchainImagesKHR(gDevice, gSwapchain, &n, nullptr);
     gSwapImages.resize(n); vkGetSwapchainImagesKHR(gDevice, gSwapchain, &n, gSwapImages.data());
@@ -654,6 +675,7 @@ void createAlbedoTexture() {
     VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sci.magFilter = VK_FILTER_LINEAR; sci.minFilter = VK_FILTER_LINEAR;
     sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR; sci.maxLod = VK_LOD_CLAMP_NONE;  // trilinear (use the mip chain)
     VK_CHECK(vkCreateSampler(gDevice, &sci, nullptr, &gAlbedoSampler));
 
     // set 0: binding 0 = albedo, binding 1 = shadow depth map, binding 2 = lightmap (cel/Genshin).
@@ -717,12 +739,14 @@ void createSampledImage(const std::vector<uint8_t>& rgba, int w, int h,
     VkBuffer staging; VkDeviceMemory stagingMem;
     createHostBuffer(VkDeviceSize(rgba.size()), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, staging, stagingMem, rgba.data());
 
-    // 2. Device-local OPTIMAL image.
+    // 2. Device-local OPTIMAL image with a full mip chain (no mips on a 4K texture
+    //    = severe cache thrash when minified — the real per-frame cost here).
+    const uint32_t mipLevels = uint32_t(std::floor(std::log2(double(std::max(w, h))))) + 1;
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ii.imageType = VK_IMAGE_TYPE_2D; ii.format = fmt;
-    ii.extent = {uint32_t(w), uint32_t(h), 1}; ii.mipLevels = 1; ii.arrayLayers = 1;
+    ii.extent = {uint32_t(w), uint32_t(h), 1}; ii.mipLevels = mipLevels; ii.arrayLayers = 1;
     ii.samples = VK_SAMPLE_COUNT_1_BIT; ii.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ii.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VK_CHECK(vkCreateImage(gDevice, &ii, nullptr, &img));
     VkMemoryRequirements req{}; vkGetImageMemoryRequirements(gDevice, img, &req);
@@ -732,30 +756,52 @@ void createSampledImage(const std::vector<uint8_t>& rgba, int w, int h,
     VK_CHECK(vkAllocateMemory(gDevice, &ai, nullptr, &mem));
     VK_CHECK(vkBindImageMemory(gDevice, img, mem, 0));
 
-    // 3. Copy staging -> image: UNDEFINED -> TRANSFER_DST, copy, TRANSFER_DST -> GENERAL.
+    // 3. Copy mip 0, then blit-generate the mip chain, then all -> GENERAL.
     VkCommandBufferAllocateInfo cba{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     cba.commandPool = gCmdPool; cba.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; cba.commandBufferCount = 1;
     VkCommandBuffer cb; VK_CHECK(vkAllocateCommandBuffers(gDevice, &cba, &cb));
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     VK_CHECK(vkBeginCommandBuffer(cb, &bi));
-    auto barrier = [&](VkImageLayout o, VkImageLayout n, VkAccessFlags sa, VkAccessFlags da,
-                       VkPipelineStageFlags ss, VkPipelineStageFlags ds) {
+    auto barrier = [&](uint32_t mip, uint32_t count, VkImageLayout o, VkImageLayout n,
+                       VkAccessFlags sa, VkAccessFlags da, VkPipelineStageFlags ss, VkPipelineStageFlags ds) {
         VkImageMemoryBarrier mb{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         mb.oldLayout = o; mb.newLayout = n;
         mb.srcQueueFamilyIndex = mb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        mb.image = img; mb.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        mb.image = img; mb.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, mip, count, 0, 1};
         mb.srcAccessMask = sa; mb.dstAccessMask = da;
         vkCmdPipelineBarrier(cb, ss, ds, 0, 0, nullptr, 0, nullptr, 1, &mb);
     };
-    barrier(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
-            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    // all levels UNDEFINED -> TRANSFER_DST, then copy into mip 0
+    barrier(0, mipLevels, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+            VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
     VkBufferImageCopy cp{};
     cp.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     cp.imageExtent = {uint32_t(w), uint32_t(h), 1};
     vkCmdCopyBufferToImage(cb, staging, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
-    barrier(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_WRITE_BIT,
-            VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    // blit mip i-1 -> i (halving), promoting source levels to GENERAL as we finish them
+    int32_t mw = w, mh = h;
+    for (uint32_t i = 1; i < mipLevels; ++i) {
+        barrier(i - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        int32_t nw = std::max(mw / 2, 1), nh = std::max(mh / 2, 1);
+        VkImageBlit blit{};
+        blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i - 1, 0, 1};
+        blit.srcOffsets[1] = {mw, mh, 1};
+        blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1};
+        blit.dstOffsets[1] = {nw, nh, 1};
+        vkCmdBlitImage(cb, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       1, &blit, VK_FILTER_LINEAR);
+        barrier(i - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+                VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        mw = nw; mh = nh;
+    }
+    // last level is still TRANSFER_DST -> GENERAL
+    barrier(mipLevels - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     VK_CHECK(vkEndCommandBuffer(cb));
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount = 1; si.pCommandBuffers = &cb;
     VK_CHECK(vkQueueSubmit(gQueue, 1, &si, VK_NULL_HANDLE)); vkQueueWaitIdle(gQueue);
@@ -764,7 +810,7 @@ void createSampledImage(const std::vector<uint8_t>& rgba, int w, int h,
 
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = img; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = fmt;
-    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mipLevels, 0, 1};
     VK_CHECK(vkCreateImageView(gDevice, &vi, nullptr, &view));
 }
 
@@ -1887,7 +1933,8 @@ void recordCube(VkCommandBuffer cmd, uint32_t imageIndex, const PushConstants& p
                 vkCmdBindVertexBuffers(cmd, 0, 1, &prop.vb, &po);
                 vkCmdBindIndexBuffer(cmd, prop.ib, 0, VK_INDEX_TYPE_UINT32);
                 // Cel outline first: dark expanded back-face hull behind the mesh.
-                if (prop.toon && gOutlinePipeline) {
+                static const bool noOutline = std::getenv("RME_NOOUTLINE") != nullptr;
+                if (prop.toon && gOutlinePipeline && !noOutline) {
                     PushConstants opc = pc; opc.lightPos[3] = 0.014f;   // outline width (world units)
                     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gOutlinePipeline);
                     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gPipelineLayout, 0, 1, &gAlbedoSet, 0, nullptr);
