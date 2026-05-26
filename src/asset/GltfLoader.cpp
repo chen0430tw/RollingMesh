@@ -11,6 +11,11 @@
 #define CGLTF_IMPLEMENTATION
 #include "../../third_party/cgltf/cgltf.h"
 
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
+#include "../../third_party/stb/stb_image.h"
+
 namespace rme {
 namespace {
 
@@ -53,6 +58,8 @@ GltfModel loadGltf(const std::string& path) {
     if (cgltf_load_buffers(&opt, data, path.c_str()) != cgltf_result_success) {
         std::printf("[gltf] load_buffers failed: %s\n", path.c_str()); cgltf_free(data); return model;
     }
+
+    const std::string baseDir = path.substr(0, path.find_last_of("/\\") + 1);
 
     // Find a node that has both a mesh and a skin (the skinned character).
     cgltf_node* meshNode = nullptr;
@@ -130,6 +137,29 @@ GltfModel loadGltf(const std::string& path) {
         }
         model.animDuration = dur;
     }
+    // Decode the base-color texture from the first material that has one.
+    for (cgltf_size pi = 0; pi < mesh->primitives_count; ++pi) {
+        const cgltf_primitive* prim = &mesh->primitives[pi];
+        if (!prim->material || !prim->material->has_pbr_metallic_roughness) continue;
+        const cgltf_texture* tex = prim->material->pbr_metallic_roughness.base_color_texture.texture;
+        if (!tex || !tex->image) continue;
+        const cgltf_image* im = tex->image;
+        int w = 0, h = 0, c = 0; unsigned char* px = nullptr;
+        if (im->buffer_view && im->buffer_view->buffer && im->buffer_view->buffer->data) {
+            const unsigned char* bytes = static_cast<const unsigned char*>(im->buffer_view->buffer->data) + im->buffer_view->offset;
+            px = stbi_load_from_memory(bytes, int(im->buffer_view->size), &w, &h, &c, 4);
+        } else if (im->uri && std::strncmp(im->uri, "data:", 5) != 0) {
+            px = stbi_load((baseDir + im->uri).c_str(), &w, &h, &c, 4);
+        }
+        if (px) {
+            model.texW = w; model.texH = h;
+            model.texRgba.assign(px, px + size_t(w) * h * 4);
+            stbi_image_free(px);
+            std::printf("[gltf] base-color texture: %dx%d\n", w, h);
+        }
+        break;
+    }
+
     model.impl = impl;
     std::printf("[gltf] %s: %zu verts, %zu idx, %d joints, %d anims, dur %.2fs\n",
                 path.c_str(), model.vertices.size(), model.indices.size(), nj, model.animCount, model.animDuration);

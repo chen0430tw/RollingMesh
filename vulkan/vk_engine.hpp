@@ -111,7 +111,7 @@ struct MeshPush  { float mvp[16]; float eyeLocal[4]; uint32_t meta[4]; };       
 
 // ---- GPU skinning (skeletal animation) -------------------------------------
 constexpr uint32_t kMaxBones = 64;
-struct SkinVertex { float pos[3]; float nrm[3]; float w[4]; uint32_t j[4]; };    // up to 4 bone influences
+struct SkinVertex { float pos[3]; float nrm[3]; float uv[2]; float w[4]; uint32_t j[4]; };   // up to 4 bone influences
 struct JointUBO   { float joints[kMaxBones][16]; };                              // per-frame skinning matrices
 
 struct PageData {
@@ -211,6 +211,12 @@ inline std::array<VkBuffer,       kFramesInFlight> gJointBuf{};
 inline std::array<VkDeviceMemory, kFramesInFlight> gJointMem{};
 inline std::array<void*,          kFramesInFlight> gJointMapped{};
 inline std::array<VkDescriptorSet,kFramesInFlight> gJointSet{};
+// Skinned-model base-color texture (set 1 on the skin pipeline).
+inline VkDescriptorSetLayout gSkinTexSetLayout = VK_NULL_HANDLE;
+inline VkDescriptorSet       gSkinTexSet       = VK_NULL_HANDLE;
+inline VkImage               gSkinTexImg = VK_NULL_HANDLE;
+inline VkDeviceMemory        gSkinTexMem = VK_NULL_HANDLE;
+inline VkImageView           gSkinTexView = VK_NULL_HANDLE;
 inline bool                  gSkinReady = false;
 inline float                 gAnimTime  = 0.0f;   // seconds, for procedural joint animation
 inline int                   gGltfAnim  = 0;      // active glTF animation clip (K cycles)

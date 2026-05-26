@@ -21,6 +21,8 @@ struct GltfModel {
     float  animDuration = 0.0f;     // duration of animation 0 (seconds)
     float  fitScale    = 1.0f;      // suggested uniform scale to ~1.8 units tall
     float  baseOffsetY = 0.0f;      // model-space Y of the lowest vertex (for floor placement)
+    std::vector<uint8_t> texRgba;   // decoded base-color texture (RGBA8, top-down); empty if none
+    int    texW = 0, texH = 0;
     void*  impl        = nullptr;   // opaque: cgltf_data* + skin/joint info
     bool   valid() const { return !vertices.empty() && impl; }
 };

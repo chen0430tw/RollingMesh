@@ -1161,6 +1161,7 @@ void createSkinDemo() {
         for (size_t i = 0; i < gGltf.vertices.size(); ++i) {
             const auto& g = gGltf.vertices[i]; SkinVertex& v = verts[i];
             std::memcpy(v.pos, g.pos, sizeof v.pos); std::memcpy(v.nrm, g.nrm, sizeof v.nrm);
+            std::memcpy(v.uv,  g.uv,  sizeof v.uv);
             std::memcpy(v.w,   g.w,   sizeof v.w);   std::memcpy(v.j,   g.j,   sizeof v.j);
         }
         idx = gGltf.indices;
@@ -1185,6 +1186,7 @@ void createSkinDemo() {
                 SkinVertex v{};
                 v.pos[0] = nx * rad; v.pos[1] = y; v.pos[2] = nz * rad;
                 v.nrm[0] = nx; v.nrm[1] = 0.0f; v.nrm[2] = nz;
+                v.uv[0] = float(c) / C; v.uv[1] = float(ring) / R;
                 v.w[0] = 1.0f - frac; v.w[1] = frac; v.w[2] = 0.0f; v.w[3] = 0.0f;
                 v.j[0] = uint32_t(lo); v.j[1] = uint32_t(hi); v.j[2] = 0; v.j[3] = 0;
                 verts.push_back(v);
@@ -1204,9 +1206,10 @@ void createSkinDemo() {
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.bindingCount = 1; li.pBindings = &jb;
     VK_CHECK(vkCreateDescriptorSetLayout(gDevice, &li, nullptr, &gSkinSetLayout));
-    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight};
+    VkDescriptorPoolSize ps[2]{{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
+                               {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pi.maxSets = kFramesInFlight; pi.poolSizeCount = 1; pi.pPoolSizes = &ps;
+    pi.maxSets = kFramesInFlight + 1; pi.poolSizeCount = 2; pi.pPoolSizes = ps;
     VK_CHECK(vkCreateDescriptorPool(gDevice, &pi, nullptr, &gSkinPool));
     for (uint32_t f = 0; f < kFramesInFlight; ++f) {
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -1229,10 +1232,30 @@ void createSkinDemo() {
         vkUpdateDescriptorSets(gDevice, 1, &w, 0, nullptr);
     }
 
-    // Pipeline: skin.vert (joints UBO @ set0) + skin.frag; push = mvp.
+    // Base-color texture (set 1, binding 0): glTF material texture, or 2x2 white.
+    {
+        VkDescriptorSetLayoutBinding tb{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        VkDescriptorSetLayoutCreateInfo tl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        tl.bindingCount = 1; tl.pBindings = &tb;
+        VK_CHECK(vkCreateDescriptorSetLayout(gDevice, &tl, nullptr, &gSkinTexSetLayout));
+        if (!gGltf.texRgba.empty())
+            createSampledImage(gGltf.texRgba, gGltf.texW, gGltf.texH, gSkinTexImg, gSkinTexMem, gSkinTexView, true); // sRGB diffuse
+        else { std::vector<uint8_t> wpx(2*2*4, 255); createSampledImage(wpx, 2, 2, gSkinTexImg, gSkinTexMem, gSkinTexView, false); }
+        VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        da.descriptorPool = gSkinPool; da.descriptorSetCount = 1; da.pSetLayouts = &gSkinTexSetLayout;
+        VK_CHECK(vkAllocateDescriptorSets(gDevice, &da, &gSkinTexSet));
+        VkDescriptorImageInfo ii{gAlbedoSampler, gSkinTexView, VK_IMAGE_LAYOUT_GENERAL};
+        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        w.dstSet = gSkinTexSet; w.dstBinding = 0; w.descriptorCount = 1;
+        w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pImageInfo = &ii;
+        vkUpdateDescriptorSets(gDevice, 1, &w, 0, nullptr);
+    }
+
+    // Pipeline: skin.vert (joints UBO @ set0, texture @ set1) + skin.frag; push = mvp.
+    VkDescriptorSetLayout skinSets[2] = { gSkinSetLayout, gSkinTexSetLayout };
     VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT, 0, 64};
     VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pl.setLayoutCount = 1; pl.pSetLayouts = &gSkinSetLayout;
+    pl.setLayoutCount = 2; pl.pSetLayouts = skinSets;
     pl.pushConstantRangeCount = 1; pl.pPushConstantRanges = &pcr;
     VK_CHECK(vkCreatePipelineLayout(gDevice, &pl, nullptr, &gSkinLayout));
 
@@ -1241,15 +1264,16 @@ void createSkinDemo() {
     st[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;   st[0].module = vert; st[0].pName = "main";
     st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = frag; st[1].pName = "main";
     VkVertexInputBindingDescription bind{0, sizeof(SkinVertex), VK_VERTEX_INPUT_RATE_VERTEX};
-    VkVertexInputAttributeDescription at[4]{
+    VkVertexInputAttributeDescription at[5]{
         {0, 0, VK_FORMAT_R32G32B32_SFLOAT,    offsetof(SkinVertex, pos)},
         {1, 0, VK_FORMAT_R32G32B32_SFLOAT,    offsetof(SkinVertex, nrm)},
-        {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SkinVertex, w)},
-        {3, 0, VK_FORMAT_R32G32B32A32_UINT,   offsetof(SkinVertex, j)},
+        {2, 0, VK_FORMAT_R32G32_SFLOAT,       offsetof(SkinVertex, uv)},
+        {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SkinVertex, w)},
+        {4, 0, VK_FORMAT_R32G32B32A32_UINT,   offsetof(SkinVertex, j)},
     };
     VkPipelineVertexInputStateCreateInfo vin{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     vin.vertexBindingDescriptionCount = 1; vin.pVertexBindingDescriptions = &bind;
-    vin.vertexAttributeDescriptionCount = 4; vin.pVertexAttributeDescriptions = at;
+    vin.vertexAttributeDescriptionCount = 5; vin.pVertexAttributeDescriptions = at;
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO}; vp.viewportCount = 1; vp.scissorCount = 1;
@@ -1884,7 +1908,8 @@ void recordCube(VkCommandBuffer cmd, uint32_t imageIndex, const PushConstants& p
             // Skinning demo: procedurally-rigged mesh driven by per-frame joint matrices.
             if (gSkinReady && gSkinIndexCount > 0) {
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gSkinPipeline);
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gSkinLayout, 0, 1, &gJointSet[f], 0, nullptr);
+                VkDescriptorSet skinSets[2] = { gJointSet[f], gSkinTexSet };   // set0=joints, set1=texture
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gSkinLayout, 0, 2, skinSets, 0, nullptr);
                 vkCmdPushConstants(cmd, gSkinLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, 64, pc.mvp);  // level mvp == viewProj
                 VkDeviceSize so = 0;
                 vkCmdBindVertexBuffers(cmd, 0, 1, &gSkinVB, &so);
@@ -2070,6 +2095,10 @@ void cleanup() {
     if (gSkinPipeline)   vkDestroyPipeline(gDevice, gSkinPipeline, nullptr);
     if (gSkinLayout)     vkDestroyPipelineLayout(gDevice, gSkinLayout, nullptr);
     if (gSkinSetLayout)  vkDestroyDescriptorSetLayout(gDevice, gSkinSetLayout, nullptr);
+    if (gSkinTexSetLayout) vkDestroyDescriptorSetLayout(gDevice, gSkinTexSetLayout, nullptr);
+    if (gSkinTexView)    vkDestroyImageView(gDevice, gSkinTexView, nullptr);
+    if (gSkinTexImg)     vkDestroyImage(gDevice, gSkinTexImg, nullptr);
+    if (gSkinTexMem)     vkFreeMemory(gDevice, gSkinTexMem, nullptr);
     if (gSkinPool)       vkDestroyDescriptorPool(gDevice, gSkinPool, nullptr);
     for (uint32_t f = 0; f < kFramesInFlight; ++f) {
         if (gJointBuf[f]) vkDestroyBuffer(gDevice, gJointBuf[f], nullptr);
