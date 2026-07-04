@@ -126,8 +126,14 @@ void main() {
         vec3  H       = normalize(L + V);
         float ndl     = max(dot(N, L), 0.0);
         float atten   = 1.0 / (1.0 + 0.06 * dist + 0.018 * dist * dist);
-        float sh      = (pc.params.z > 0.5) ? shadowFactor(vWorldPos, ndl) : 1.0;
-        vec3  lightCol = vec3(1.0, 0.96, 0.88) * 3.0;
+        // Sun (directional key, shadowed by the sun-aligned shadow map).
+        vec3  sunL = SUN_DIR;
+        float sunNdL = max(dot(N, sunL), 0.0);
+        vec3  sunH = normalize(sunL + V);
+        // Shadow map now represents the sun; used only for the sun term.
+        float sh      = (pc.params.z > 0.5) ? shadowFactor(vWorldPos, sunNdL) : 1.0;
+        vec3  lightCol = vec3(1.0, 0.96, 0.88) * 2.0;                   // point light -> unshadowed fill
+        vec3  sunCol   = vec3(1.00, 0.96, 0.85) * 3.5;                  // warm daylight key
 
         if (pc.params.w > 0.5) {
             // --- Physically-based (Cook-Torrance GGX) + procedural-env IBL ---
@@ -143,7 +149,16 @@ void main() {
             vec3  F = F0 + (1.0 - F0) * pow(1.0 - vdh, 5.0);
             vec3  spec = (NDF * G * F) / (4.0 * ndv * ndl + 1e-4);
             vec3  kd = (1.0 - F) * (1.0 - metallic);
-            vec3  Lo = (kd * albedo / 3.14159265 + spec) * lightCol * ndl * atten * sh;
+            vec3  Lo = (kd * albedo / 3.14159265 + spec) * lightCol * ndl * atten;
+            // Sun key: full GGX with SUN_DIR (shadowed).
+            float sunNdH = max(dot(N, sunH), 0.0), sunVdH = max(dot(V, sunH), 0.0);
+            float sunDn  = sunNdH*sunNdH*(a2 - 1.0) + 1.0;
+            float sunNDF = a2 / (3.14159265 * sunDn * sunDn);
+            float sunG   = (ndv/(ndv*(1.0-k)+k)) * (sunNdL/(sunNdL*(1.0-k)+k+1e-4));
+            vec3  sunF   = F0 + (1.0 - F0) * pow(1.0 - sunVdH, 5.0);
+            vec3  sunSpec= (sunNDF * sunG * sunF) / (4.0 * ndv * max(sunNdL, 1e-4));
+            vec3  sunKd  = (1.0 - sunF) * (1.0 - metallic);
+            Lo += (sunKd * albedo / 3.14159265 + sunSpec) * sunCol * sunNdL * sh;
             // Procedural environment: the SAME sky the background pass draws, so
             // metal reflects what you actually see. R = specular (gradient + sun),
             // N = diffuse irradiance (gradient only, dimmed; sun's diffuse is the point light).
@@ -155,9 +170,12 @@ void main() {
             c = amb + Lo;
         } else {
             // --- Blinn-Phong (legacy / "no PBR" comparison baseline) ---
-            float spec = (ndl > 0.0) ? pow(max(dot(N, H), 0.0), 56.0) : 0.0;
-            vec3 ambient = albedo * vec3(0.14, 0.15, 0.18);
-            c = ambient + (albedo * ndl + vec3(0.9) * spec) * lightCol * atten * sh;
+            float spec    = (ndl    > 0.0) ? pow(max(dot(N, H),    0.0), 56.0) : 0.0;
+            float sunSpec = (sunNdL > 0.0) ? pow(max(dot(N, sunH), 0.0), 56.0) : 0.0;
+            vec3  ambient = albedo * vec3(0.14, 0.15, 0.18);
+            vec3  fill    = (albedo * ndl    + vec3(0.9) * spec)    * lightCol * atten;
+            vec3  key     = (albedo * sunNdL + vec3(0.9) * sunSpec) * sunCol   * sh;
+            c = ambient + fill + key;
         }
     }
     outColor = vec4(c * brightness, 1.0);

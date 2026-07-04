@@ -113,6 +113,11 @@ void pickSampleCount() {
     if (c & VK_SAMPLE_COUNT_4_BIT)      gSamples = VK_SAMPLE_COUNT_4_BIT;
     else if (c & VK_SAMPLE_COUNT_2_BIT) gSamples = VK_SAMPLE_COUNT_2_BIT;
     else                                gSamples = VK_SAMPLE_COUNT_1_BIT;
+    // RME_MSAA=1|2|4 overrides (perf profiling: isolates MSAA cost).
+    if (const char* m = std::getenv("RME_MSAA")) {
+        if (m[0] == '1') gSamples = VK_SAMPLE_COUNT_1_BIT;
+        else if (m[0] == '2' && (c & VK_SAMPLE_COUNT_2_BIT)) gSamples = VK_SAMPLE_COUNT_2_BIT;
+    }
     std::printf("[info] MSAA samples: %d\n", int(gSamples));
 }
 
@@ -1834,7 +1839,12 @@ void recordCube(VkCommandBuffer cmd, uint32_t imageIndex, const PushConstants& p
             vkCmdBindIndexBuffer(cmd, gAvatarIB, 0, VK_INDEX_TYPE_UINT32);
             vkCmdDrawIndexed(cmd, gAvatarIndexCount, 1, 0, 0, 0);
         }
+        // Toon (Genshin) props skip shadow casting by default — their high-poly
+        // mesh (~133k tris) is drawn 2× in the scene pass already; a floor
+        // shadow adds ~3ms/frame for minimal visual value. RME_TOONSHADOW=1 re-enables.
+        static const bool toonShadow = std::getenv("RME_TOONSHADOW") != nullptr;
         for (const auto& prop : gProps) {           // props cast shadows too (world-space, identity model)
+            if (prop.toon && !toonShadow) continue;
             vkCmdPushConstants(cmd, gShadowPipeLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowPush), &sp);
             VkDeviceSize po = 0;
             vkCmdBindVertexBuffers(cmd, 0, 1, &prop.vb, &po);
@@ -1932,6 +1942,9 @@ void recordCube(VkCommandBuffer cmd, uint32_t imageIndex, const PushConstants& p
                 VkDeviceSize po = 0;
                 vkCmdBindVertexBuffers(cmd, 0, 1, &prop.vb, &po);
                 vkCmdBindIndexBuffer(cmd, prop.ib, 0, VK_INDEX_TYPE_UINT32);
+                // DIAG: RME_TRIDIV=N draws only 1/N of toon-prop triangles (geometry-bound test).
+                static const uint32_t triDiv = []{ const char* e = std::getenv("RME_TRIDIV"); uint32_t n = e ? uint32_t(std::atoi(e)) : 1; return n < 1 ? 1u : n; }();
+                auto lim = [&](uint32_t n){ return prop.toon ? ((n / triDiv) / 3) * 3 : n; };
                 // Cel outline first: dark expanded back-face hull behind the mesh.
                 static const bool noOutline = std::getenv("RME_NOOUTLINE") != nullptr;
                 if (prop.toon && gOutlinePipeline && !noOutline) {
@@ -1940,7 +1953,7 @@ void recordCube(VkCommandBuffer cmd, uint32_t imageIndex, const PushConstants& p
                     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gPipelineLayout, 0, 1, &gAlbedoSet, 0, nullptr);
                     vkCmdPushConstants(cmd, gPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                                        0, sizeof(PushConstants), &opc);
-                    vkCmdDrawIndexed(cmd, prop.indexCount, 1, 0, 0, 0);
+                    vkCmdDrawIndexed(cmd, lim(prop.indexCount), 1, 0, 0, 0);
                     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gPipeline);   // back to scene pipeline
                 }
                 for (const auto& surf : prop.surfaces) {
@@ -1949,7 +1962,7 @@ void recordCube(VkCommandBuffer cmd, uint32_t imageIndex, const PushConstants& p
                     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gPipelineLayout, 0, 1, &surf.set, 0, nullptr);
                     vkCmdPushConstants(cmd, gPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                                        0, sizeof(PushConstants), &ppc);
-                    vkCmdDrawIndexed(cmd, surf.indexCount, 1, surf.firstIndex, 0, 0);
+                    vkCmdDrawIndexed(cmd, lim(surf.indexCount), 1, surf.firstIndex, 0, 0);
                 }
             }
             // Skinning demo: procedurally-rigged mesh driven by per-frame joint matrices.
@@ -2389,9 +2402,14 @@ int main() {
         float la = t * 0.5f;
         rme::Vec3 lightPos{ 4.0f * std::cos(la), 5.0f, 4.0f * std::sin(la) + 0.5f };
 
-        // Shadow camera: the light looking at the room center (wide FOV covers the floor).
-        rme::Camera lightCam(lightPos, {0.0f, 0.0f, 0.0f}, rme::Vec3{0, 1, 0},
-                             1.75f, 1.0f, 0.5f, 40.0f);
+        // Shadow camera: aligned with the sky's sun direction (was: point light).
+        // SUN_DIR in the sky/cube shaders is normalize(0.35, 0.55, 0.45) = (0.442,
+        // 0.694, 0.568). Sitting the shadow camera along +SUN_DIR at distance 18
+        // makes the shadow map the sun's shadow — matching what mode 7 cel and the
+        // added mode 5/6 sun contribution both use as the key light.
+        const rme::Vec3 sunEye{0.442f * 18.0f, 0.694f * 18.0f, 0.568f * 18.0f};
+        rme::Camera lightCam(sunEye, {0.0f, 0.5f, 0.0f}, rme::Vec3{0, 1, 0},
+                             0.95f, 1.0f, 6.0f, 40.0f);
         float lvp[16]; lightCam.viewProj(lvp);
 
         PushConstants pc{};
