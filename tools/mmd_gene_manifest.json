@@ -1,0 +1,24 @@
+{
+  "commit": "c7eace43dffaccff6ad0597433ef85fa57c91e03",
+  "files": {
+    "Gene_light.pmd": "d7caccff2dbfa57c97f3f8f1f1644cc455f860a0",
+    "Gene_light.pmx": "0799a24de3865ce951672e1df1c786451f1d03ea",
+    "README.ja.md": "7a9c741ee60e1883f9c5a726c82d17aacbfe5a83",
+    "README.md": "9dc2555a5361d005dd9caef6707c4dff815199ce",
+    "light/arm.png": "5b4d29e72ad3bda4a9ff1c0548b392ef3485e8c3",
+    "light/bottoms.png": "04aba6fbbb77394ca2f615ce3bb3245fa6e9ebab",
+    "light/extra.png": "50dc89bd86f7727e120cf7afcb192a7dedf137de",
+    "light/eye.png": "e0b59701da1b9f8c43609bbd6c44fa797b43be09",
+    "light/eye2.png": "bb332b687ad86952abbd3e4f94f8ceeb1ba35ebf",
+    "light/eye_msk.png": "5fb420b0d3a4bf8e06e12ef3064c2f6b5a4ec022",
+    "light/eye_red.png": "cc87d46fef083ec933e614e131abca06759ed88e",
+    "light/face.png": "5b646136d58a7c3b894e419730de3a21e9ec7496",
+    "light/hair2.png": "729079ae9e560a801ab7a1024bea9227c2853723",
+    "light/iraira.png": "a0ec28864f8faa5e3988f116b265847527903fc9",
+    "light/pale.png": "35a671c57456f8d7de244391b2d9f0586d30b190",
+    "light/top.png": "5717c3b1cb90451a69ef9d3f69a618e3b0359f3d",
+    "motion/00_normal.vmd": "9712675a91298643db9b435dc96872db0cf2b7dd",
+    "motion/01_happy.vmd": "7da8f99059f9ba56a263f79fd4faecc24fb5e461",
+    "motion/08_surprise.vmd": "ffa0f28887db746e2b394cdbeb70d6257329add3"
+  }
+}

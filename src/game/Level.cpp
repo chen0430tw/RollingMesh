@@ -100,6 +100,7 @@ Level buildMiniLevel() {
     addObstacle({ 2.0f, 0.9f,  1.0f}, {0.5f, 0.9f, 0.5f}, {0.25f, 0.55f, 0.75f}); // tall blue
     addObstacle({ 0.5f, 0.4f,  3.0f}, {1.2f, 0.4f, 0.4f}, {0.55f, 0.35f, 0.65f}); // long purple
 
+    lv.hasGoal=true;
     // Goal: a thin glowing pad in the far-right corner + a trigger volume above it.
     Vec3 padC{ R - 1.8f, 0.04f, R - 1.8f };
     appendBox(lv.renderMesh, padC, {1.2f, 0.04f, 1.2f}, {0.20f, 0.95f, 0.40f});

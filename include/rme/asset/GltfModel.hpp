@@ -38,4 +38,9 @@ void      gltfFree(GltfModel& m);
 void gltfPose(const GltfModel& m, float t, int anim, float* outJoints,
               float scale, float ox, float oy, float oz);
 
+// Blend local TRS before hierarchy evaluation; never blend final skin matrices.
+void gltfPoseBlend(const GltfModel& m, float sourceTime, int sourceClip,
+                   float targetTime, int targetClip, float alpha, float* outJoints,
+                   float scale, float ox, float oy, float oz);
+
 } // namespace rme

@@ -43,3 +43,24 @@ vulkan/assets/*/
 *.user
 Thumbs.db
 .DS_Store
+
+# Local profiling evidence (see docs/DEVELOPMENT.md for recorded results)
+out/profiling/
+out/gpu_baseline.*
+out/character_before_upload.*
+out/character_after_upload.*
+
+# User runtime saves and default scene export
+out/*.rmesave
+out/saved.rmscene
+
+# Dual-backend captures and logs (may include third-party game assets)
+out/rhi_*
+
+# Local Live2D SDK package and sample resources, supplied separately
+CubismSdkForNative-*/
+
+# Python cache and local diagnostic text output
+__pycache__/
+*.py[cod]
+out/*.txt

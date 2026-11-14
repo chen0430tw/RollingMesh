@@ -294,6 +294,8 @@ inline std::array<VkFence,         kFramesInFlight> gInFlight{};
 inline std::vector<VkSemaphore>                     gRenderDone;
 
 inline uint32_t gFrame = 0;
+inline uint64_t gRenderTargetGeneration=0;
+inline bool gDebugMarkersEnabled=false;
 
 inline rme::Vec3 gEye{3.0f, 2.25f, 3.5f};
 inline float     gYaw = 0.0f, gPitch = 0.0f;
@@ -304,6 +306,9 @@ inline float gFloorY = -1.0f, gEyeHeight = 1.6f;
 inline bool  gGrounded = false, gHitObstacle = false;
 
 inline rme::Level gLevel;
+inline std::string gScenePath="scenes/mini.rmscene";
+inline rme::SceneDocument gSceneDocument;
+inline bool gHasSceneDocument=false;
 inline bool gLevelMode = true;
 inline bool gWin       = false;
 
@@ -361,6 +366,24 @@ inline VkDescriptorPool      gAlbedoPool      = VK_NULL_HANDLE;
 inline VkDescriptorSet       gAlbedoSet       = VK_NULL_HANDLE;
 
 // ---- cross-TU function declarations ---------------------------------------
+void invalidateFrameGraph();
+void recordCube(VkCommandBuffer cmd, uint32_t imageIndex, const PushConstants& pc, int f);
+void createInput();
+rme::InputState pollInput();
+void destroyInput();
+void createSkinDemo();
+void updateSkinJoints(float time, uint32_t frame);
+void destroySkinResources();
+void createHostBuffer(VkDeviceSize bytes, VkBufferUsageFlags usage, VkBuffer& buffer,
+                      VkDeviceMemory& memory, const void* data);
+void createSampledImage(const std::vector<uint8_t>& rgba, int w, int h,
+                        VkImage& image, VkDeviceMemory& memory, VkImageView& view, bool srgb = false);
+VkShaderModule loadShader(const char* path);
+VkPipeline makeFullscreenPipeline(const char* fragment,VkPipelineLayout layout,VkRenderPass pass);
+void createImage2D(uint32_t w,uint32_t h,VkFormat format,VkSampleCountFlagBits samples,
+                   VkImageUsageFlags usage,VkImageAspectFlags aspect,VkImage& image,VkDeviceMemory& memory,VkImageView& view);
+void createDeviceBuffer(VkDeviceSize bytes,VkBufferUsageFlags usage,VkBuffer& buffer,
+                        VkDeviceMemory& memory,const void* source);
 // Defined in vk_viewport.cpp, used by viewer_moat.cpp:
 uint32_t findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags props);
 // Defined in viewer_moat.cpp (CORE/moat), used by vk_viewport.cpp:

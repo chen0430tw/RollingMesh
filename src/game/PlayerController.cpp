@@ -31,7 +31,7 @@ void PlayerController::update(const InputState& in, float dt) {
         moveDir = fFlat * in.axis(Key::Back, Key::Forward) + r * in.axis(Key::StrafeLeft, Key::StrafeRight);
     }
     float vlen = length(moveDir);
-    if (vlen > 1e-5f) moveDir = moveDir * (1.0f / vlen);   // normalize so diagonals aren't faster
+    if (vlen > 1.0f) moveDir = moveDir * (1.0f / vlen);   // normalize so diagonals aren't faster
 
     position = position + moveDir * (moveSpeed * dt);
     position.y += in.axis(Key::Down, Key::Up) * (moveSpeed * dt);   // Q/E vertical (fly + free-look)

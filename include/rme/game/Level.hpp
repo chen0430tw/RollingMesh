@@ -14,6 +14,7 @@ namespace rme {
 struct Level {
     Mesh              renderMesh;       // floor + walls + props, baked to world space
     std::vector<AABB> colliders;        // walls + obstacles (not the floor)
+    bool              hasGoal=false;
     AABB              goal{};           // trigger zone over the glowing pad
     Vec3              spawn{0, 1.6f, 0}; // player start (eye position)
     Vec3              goalCenter{};     // pad center, for aiming the spawn look-at

@@ -9,7 +9,8 @@ namespace rme {
 // Unified model import: dispatches on file extension.
 //   .obj  -> loadObj            (implemented)
 //   .dff  -> loadDff            (RenderWare geometry; implemented, see note)
-//   .gltf/.glb -> planned       (modern runtime standard)
+//   .pmx/.pmd -> static MMD snapshot when built with RME_MMD (CMake)
+// Skinned glTF uses GltfModel.hpp; animated MMD uses mmd/MmdModel.hpp.
 // Returns an empty mesh (and logs) on unknown/unsupported extensions.
 Mesh loadModelAsset(const std::string& path);
 

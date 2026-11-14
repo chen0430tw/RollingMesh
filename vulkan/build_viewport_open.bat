@@ -31,15 +31,34 @@ if errorlevel 1 goto :err
 if errorlevel 1 goto :err
 "%SDK%\Bin\glslc.exe" --target-env=vulkan1.3 shaders/cube_mesh.frag -o shaders/cube_mesh.frag.spv
 if errorlevel 1 goto :err
+for %%s in (sky.frag outline.vert outline.frag skin.vert skin.frag) do (
+ "%SDK%\Bin\glslc.exe" shaders/%%s -o shaders/%%s.spv
+ if errorlevel 1 goto :err
+)
+for %%s in (ao_depth.frag ao_depth_ms.frag ao.frag ao_blur.frag) do (
+ "%SDK%\Bin\glslc.exe" shaders/%%s -o shaders/%%s.spv
+ if errorlevel 1 goto :err
+)
 echo shaders OK
 
 echo === compiling OPEN viewport (MSVC, no moat) ===
-cl /nologo /std:c++20 /EHsc ^
+REM Release by default; RME_BUILD_DEBUG=1 selects unoptimized debug symbols.
+set RME_CXX_FLAGS=/O2 /DNDEBUG
+if "%RME_BUILD_DEBUG%"=="1" set RME_CXX_FLAGS=/Od /Zi
+cl /nologo /std:c++20 /EHsc /utf-8 %RME_CXX_FLAGS% ^
    /I "%SDK%\Include" ^
    /I "D:\RollingMesh\include" ^
    /I "D:\RollingMesh\third_party\directxmath\Inc" ^
    /I "D:\RollingMesh\third_party\directxmath\Src" ^
    vk_viewport.cpp ^
+   renderer_frame.cpp ^
+   vulkan_rhi.cpp ^
+   "D:\RollingMesh\src\render\FrameGraph.cpp" ^
+   renderer_ao.cpp ^
+   runtime_session.cpp ^
+   platform_input.cpp ^
+   gpu_upload.cpp ^
+   renderer_skin.cpp ^
    viewer_moat_stub.cpp ^
    "D:\RollingMesh\src\math\Camera.cpp" ^
    "D:\RollingMesh\src\geometry\ProceduralMesh.cpp" ^
@@ -49,14 +68,19 @@ cl /nologo /std:c++20 /EHsc ^
    "D:\RollingMesh\src\game\PlayerController.cpp" ^
    "D:\RollingMesh\src\game\Level.cpp" ^
    "D:\RollingMesh\src\scene\SceneFile.cpp" ^
+   "D:\RollingMesh\src\io\AtomicFile.cpp" ^
+   "D:\RollingMesh\src\game\SaveGame.cpp" ^
+   "D:\RollingMesh\src\audio\Audio.cpp" ^
    "D:\RollingMesh\src\asset\AssetImport.cpp" ^
+   "D:\RollingMesh\src\asset\GltfLoader.cpp" ^
    "D:\RollingMesh\src\geometry\ObjLoader.cpp" ^
    "D:\RollingMesh\src\physics\Collision.cpp" ^
    "D:\RollingMesh\third_party\directxmath\Src\SimpleMath.cpp" ^
    /Fe:vk_viewport_open.exe ^
-   /link /LIBPATH:"%SDK%\Lib" vulkan-1.lib user32.lib gdi32.lib
+   /link /LIBPATH:"%SDK%\Lib" vulkan-1.lib user32.lib gdi32.lib ole32.lib
 if errorlevel 1 goto :err
 echo BUILD_EXIT=0
 goto :eof
 :err
 echo BUILD_FAILED
+exit /b 1

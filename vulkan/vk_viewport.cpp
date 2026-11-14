@@ -9,8 +9,15 @@
 // Build: build_viewport.bat
 
 #include "vk_engine.hpp"
+#include <windowsx.h>
+#include "gpu_profiler.hpp"
+#include "renderer_ao.hpp"
+#include "runtime_session.hpp"
+#include "rme/game/FixedStep.hpp"
 
 namespace rmevk {
+static_assert(kFramesInFlight == 2, "Update profiler frame-slot storage when frame count changes");
+GpuProfiler gGpuProfiler;
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_CLOSE:
@@ -18,19 +25,24 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_SIZE:
             if (wp != SIZE_MINIMIZED) { gWidth = LOWORD(lp); gHeight = HIWORD(lp); gResized = true; }
             return 0;
+        case WM_MOUSEMOVE:
+            if(sessionUiMouse(GET_X_LPARAM(lp),GET_Y_LPARAM(lp),false))return 0;
+            break;
+        case WM_LBUTTONUP:
+            if(sessionUiMouse(GET_X_LPARAM(lp),GET_Y_LPARAM(lp),true))return 0;
+            break;
         case WM_KEYDOWN:
+            if(sessionUiKey(wp,lp))return 0;
             if (wp == VK_ESCAPE) { gQuit = true; PostQuitMessage(0); }
             else if (wp >= '1' && wp <= '6') { gMode = int(wp - '1'); std::printf("[mode] %d\n", gMode); }
             else if (wp == 'M') { gShowMvdg = !gShowMvdg; std::printf("[mvdg] %s\n", gShowMvdg ? "on" : "off"); }
             else if (wp == 'C') { gClusterCull = !gClusterCull; std::printf("[cull] %s\n", gClusterCull ? "on" : "off"); }
             else if (wp == 'P') { gPageMode = !gPageMode; std::printf("[page] %s\n", gPageMode ? "on" : "off"); }
             else if (wp == 'G') { if (gMeshSupported) { gMeshMode = !gMeshMode; std::printf("[mesh] %s\n", gMeshMode ? "on" : "off"); } }
-            else if (wp == 'F') { gPlayer.fly = !gPlayer.fly; std::printf("[move] %s\n", gPlayer.fly ? "fly" : "walk"); }
-            else if (wp == 'V') { gThirdPerson = !gThirdPerson; std::printf("[view] %s\n", gThirdPerson ? "third-person" : "first-person"); }
             else if (wp == 'H') { gShadows = !gShadows; std::printf("[shadow] %s\n", gShadows ? "on" : "off"); }
+            else if (wp == 'O' && !(lp & (1L << 30))) { gAoEnabled=!gAoEnabled;std::printf("[ao] %s\n",gAoEnabled?"on":"off"); }
             else if (wp == 'B') { gBloom = !gBloom; std::printf("[bloom] %s\n", gBloom ? "on" : "off"); }
             else if (wp == 'J') { gPBR = !gPBR; std::printf("[pbr] %s\n", gPBR ? "on" : "off"); }
-            else if (wp == 'K') { if (gGltfAnimCount > 0) { gGltfAnim = (gGltfAnim + 1) % gGltfAnimCount; std::printf("[anim] clip %d/%d\n", gGltfAnim, gGltfAnimCount); } }
             return 0;
     }
     return DefWindowProc(hwnd, msg, wp, lp);
@@ -54,10 +66,13 @@ void createWindow(HINSTANCE hInst) {
 void createInstance() {
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "RollingMesh Engine"; app.apiVersion = VK_API_VERSION_1_3;
-    const char* exts[] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME };
+    std::vector<const char*> exts={VK_KHR_SURFACE_EXTENSION_NAME,VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
+    uint32_t extensionCount=0;vkEnumerateInstanceExtensionProperties(nullptr,&extensionCount,nullptr);
+    std::vector<VkExtensionProperties> available(extensionCount);vkEnumerateInstanceExtensionProperties(nullptr,&extensionCount,available.data());
+    for(const auto& extension:available)if(std::strcmp(extension.extensionName,VK_EXT_DEBUG_UTILS_EXTENSION_NAME)==0){exts.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);gDebugMarkersEnabled=true;break;}
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ci.pApplicationInfo = &app;
-    ci.enabledExtensionCount = uint32_t(std::size(exts)); ci.ppEnabledExtensionNames = exts;
+    ci.enabledExtensionCount = uint32_t(std::size(exts)); ci.ppEnabledExtensionNames = exts.data();
     // Validation layer is OFF by default (it intercepts every Vulkan call on the
     // CPU — fine for debugging, but with many draw calls it caps the frame rate).
     // Opt in with RME_VALIDATION=1.
@@ -180,6 +195,15 @@ void createHostBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer& buf
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     VK_CHECK(vkAllocateMemory(gDevice, &ai, nullptr, &mem));
     VK_CHECK(vkBindBufferMemory(gDevice, buf, mem, 0));
+    if (usage & (VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT)) {
+        static bool logged=false;
+        if(!logged) {
+            VkPhysicalDeviceMemoryProperties properties{};vkGetPhysicalDeviceMemoryProperties(gPhys,&properties);
+            std::printf("[geometry] HOST_VISIBLE type=%u flags=0x%x heap=%u\n",ai.memoryTypeIndex,
+                properties.memoryTypes[ai.memoryTypeIndex].propertyFlags,properties.memoryTypes[ai.memoryTypeIndex].heapIndex);
+            logged=true;
+        }
+    }
     void* dst = nullptr; VK_CHECK(vkMapMemory(gDevice, mem, 0, size, 0, &dst));
     std::memcpy(dst, src, size_t(size)); vkUnmapMemory(gDevice, mem);
 }
@@ -275,9 +299,9 @@ void createCubeBuffers() {
     gIndexCount = uint32_t(cube.triangles.size() * 3);
     std::vector<uint32_t> idx; idx.reserve(gIndexCount);
     for (const auto& t : cube.triangles) { idx.push_back(t.a); idx.push_back(t.b); idx.push_back(t.c); }
-    createHostBuffer(VkDeviceSize(cube.vertices.size() * sizeof(rme::Vertex)),
+    createDeviceBuffer(VkDeviceSize(cube.vertices.size() * sizeof(rme::Vertex)),
                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, gVertexBuffer, gVertexMemory, cube.vertices.data());
-    createHostBuffer(VkDeviceSize(idx.size() * sizeof(uint32_t)),
+    createDeviceBuffer(VkDeviceSize(idx.size() * sizeof(uint32_t)),
                      VK_BUFFER_USAGE_INDEX_BUFFER_BIT, gIndexBuffer, gIndexMemory, idx.data());
     std::printf("[info] cube buffers: %zu verts, %u indices\n", cube.vertices.size(), gIndexCount);
 }
@@ -288,8 +312,11 @@ void createCubeBuffers() {
 void buildLevel() {
     // Data-driven: load the scene file. Fall back to the built-in level + models
     // if the file is missing (see SCENE_FORMAT.md).
-    if (rme::loadScene("scenes/mini.rmscene", gLevel)) {
-        std::printf("[level] loaded scenes/mini.rmscene: %zu verts, %zu colliders\n",
+    if(const char* scene=std::getenv("RME_SCENE")) gScenePath=scene;
+    rme::SceneDocument document;
+    if (rme::readSceneDocument(gScenePath,document) && rme::buildScene(document,gLevel) && !gLevel.renderMesh.vertices.empty()) {
+        gSceneDocument=std::move(document);gHasSceneDocument=true;
+        std::printf("[level] loaded %s: %zu verts, %zu colliders\n",gScenePath.c_str(),
                     gLevel.renderMesh.vertices.size(), gLevel.colliders.size());
         return;
     }
@@ -313,9 +340,9 @@ void createLevelBuffers() {
     gIndexCount = uint32_t(m.triangles.size() * 3);
     std::vector<uint32_t> idx; idx.reserve(gIndexCount);
     for (const auto& t : m.triangles) { idx.push_back(t.a); idx.push_back(t.b); idx.push_back(t.c); }
-    createHostBuffer(VkDeviceSize(m.vertices.size() * sizeof(rme::Vertex)),
+    createDeviceBuffer(VkDeviceSize(m.vertices.size() * sizeof(rme::Vertex)),
                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, gVertexBuffer, gVertexMemory, m.vertices.data());
-    createHostBuffer(VkDeviceSize(idx.size() * sizeof(uint32_t)),
+    createDeviceBuffer(VkDeviceSize(idx.size() * sizeof(uint32_t)),
                      VK_BUFFER_USAGE_INDEX_BUFFER_BIT, gIndexBuffer, gIndexMemory, idx.data());
     std::printf("[info] level buffers: %zu verts, %u indices, %zu colliders\n",
                 m.vertices.size(), gIndexCount, gLevel.colliders.size());
@@ -328,9 +355,9 @@ void createAvatarBuffers() {
     gAvatarIndexCount = uint32_t(m.triangles.size() * 3);
     std::vector<uint32_t> idx; idx.reserve(gAvatarIndexCount);
     for (const auto& t : m.triangles) { idx.push_back(t.a); idx.push_back(t.b); idx.push_back(t.c); }
-    createHostBuffer(VkDeviceSize(m.vertices.size() * sizeof(rme::Vertex)),
+    createDeviceBuffer(VkDeviceSize(m.vertices.size() * sizeof(rme::Vertex)),
                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, gAvatarVB, gAvatarVM, m.vertices.data());
-    createHostBuffer(VkDeviceSize(idx.size() * sizeof(uint32_t)),
+    createDeviceBuffer(VkDeviceSize(idx.size() * sizeof(uint32_t)),
                      VK_BUFFER_USAGE_INDEX_BUFFER_BIT, gAvatarIB, gAvatarIM, idx.data());
     std::printf("[info] avatar (mannequin): %zu verts, %u indices\n", m.vertices.size(), gAvatarIndexCount);
 }
@@ -367,9 +394,9 @@ void createSwapchain() {
     ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;  // TRANSFER_SRC: screenshot capture
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ci.preTransform = caps.currentTransform; ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    // Default FIFO (vsync). RME_VSYNC=0 prefers MAILBOX/IMMEDIATE to uncap the
-    // frame rate (reveals true frametime; FIFO snaps to refresh fractions
-    // 144/72/48 which makes a small frametime bump look like a big FPS drop).
+    // Default FIFO (vsync). RME_VSYNC=0 prefers MAILBOX/IMMEDIATE for
+    // throughput measurements. Present scheduling and buffering affect CPU FPS;
+    // use GPU timestamps to distinguish rendering cost from presentation waits.
     VkPresentModeKHR present = VK_PRESENT_MODE_FIFO_KHR;
     if (const char* v = std::getenv("RME_VSYNC"); v && v[0] == '0') {
         uint32_t pm = 0; vkGetPhysicalDeviceSurfacePresentModesKHR(gPhys, gSurface, &pm, nullptr);
@@ -402,7 +429,7 @@ void createMsaaAndDepth() {
                   VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
                   gMsaaImage, gMsaaMemory, gMsaaView);
     createImage2D(gSwapExtent.width, gSwapExtent.height, kDepthFormat, gSamples,
-                  VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
+                  VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
                   gDepthImage, gDepthMemory, gDepthView);
     // HDR scene resolve target (sampled by bloom + composite).
     createImage2D(gSwapExtent.width, gSwapExtent.height, kHdrFormat, VK_SAMPLE_COUNT_1_BIT,
@@ -421,45 +448,34 @@ void createRenderPass() {
     msaa.format = kHdrFormat; msaa.samples = gSamples;
     msaa.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; msaa.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     msaa.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; msaa.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    msaa.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED; msaa.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    msaa.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; msaa.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
     VkAttachmentDescription depth{};
     depth.format = kDepthFormat; depth.samples = gSamples;
-    depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; depth.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     depth.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; depth.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    depth.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED; depth.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    depth.initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL; depth.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 
     VkAttachmentDescription resolve{};
     resolve.format = kHdrFormat; resolve.samples = VK_SAMPLE_COUNT_1_BIT;
-    resolve.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; resolve.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    resolve.loadOp = gSamples==VK_SAMPLE_COUNT_1_BIT?VK_ATTACHMENT_LOAD_OP_CLEAR:VK_ATTACHMENT_LOAD_OP_DONT_CARE; resolve.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     resolve.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; resolve.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    resolve.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED; resolve.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    resolve.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; resolve.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
-    VkAttachmentReference colorRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkAttachmentReference colorRef{gSamples==VK_SAMPLE_COUNT_1_BIT?2u:0u, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
     VkAttachmentReference depthRef{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
     VkAttachmentReference resolveRef{2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
 
     VkSubpassDescription sub{};
     sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     sub.colorAttachmentCount = 1; sub.pColorAttachments = &colorRef;
-    sub.pResolveAttachments = &resolveRef; sub.pDepthStencilAttachment = &depthRef;
-
-    VkSubpassDependency deps[2]{};
-    deps[0].srcSubpass = VK_SUBPASS_EXTERNAL; deps[0].dstSubpass = 0;
-    deps[0].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-    deps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-    deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    deps[1].srcSubpass = 0; deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;   // resolve -> fragment sampling
-    deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    deps[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-    deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    deps[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    sub.pResolveAttachments = gSamples==VK_SAMPLE_COUNT_1_BIT?nullptr:&resolveRef; sub.pDepthStencilAttachment = &depthRef;
 
     VkAttachmentDescription atts[3] = {msaa, depth, resolve};
     VkRenderPassCreateInfo ci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
     ci.attachmentCount = 3; ci.pAttachments = atts;
     ci.subpassCount = 1; ci.pSubpasses = &sub;
-    ci.dependencyCount = 2; ci.pDependencies = deps;
+    ci.dependencyCount = 0; ci.pDependencies = nullptr; // FrameGraph/RHI barriers
     VK_CHECK(vkCreateRenderPass(gDevice, &ci, nullptr, &gRenderPass));
 
     // --- Bloom pass: one HDR color attachment, becomes shader-readable. ---
@@ -468,22 +484,13 @@ void createRenderPass() {
         a.format = kHdrFormat; a.samples = VK_SAMPLE_COUNT_1_BIT;
         a.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         a.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; a.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        a.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED; a.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        a.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; a.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         VkAttachmentReference r{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
         VkSubpassDescription s{}; s.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
         s.colorAttachmentCount = 1; s.pColorAttachments = &r;
-        VkSubpassDependency d[2]{};
-        d[0].srcSubpass = VK_SUBPASS_EXTERNAL; d[0].dstSubpass = 0;
-        d[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-        d[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-        d[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT; d[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-        d[1].srcSubpass = 0; d[1].dstSubpass = VK_SUBPASS_EXTERNAL;
-        d[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-        d[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-        d[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT; d[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
         VkRenderPassCreateInfo rci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
         rci.attachmentCount = 1; rci.pAttachments = &a; rci.subpassCount = 1; rci.pSubpasses = &s;
-        rci.dependencyCount = 2; rci.pDependencies = d;
+        rci.dependencyCount = 0; rci.pDependencies = nullptr; // FrameGraph/RHI barriers
         VK_CHECK(vkCreateRenderPass(gDevice, &rci, nullptr, &gBloomPass));
     }
 
@@ -493,18 +500,13 @@ void createRenderPass() {
         a.format = gSwapFormat; a.samples = VK_SAMPLE_COUNT_1_BIT;
         a.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         a.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; a.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        a.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED; a.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        a.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; a.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         VkAttachmentReference r{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
         VkSubpassDescription s{}; s.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
         s.colorAttachmentCount = 1; s.pColorAttachments = &r;
-        VkSubpassDependency d{};
-        d.srcSubpass = VK_SUBPASS_EXTERNAL; d.dstSubpass = 0;
-        d.srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-        d.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-        d.srcAccessMask = VK_ACCESS_SHADER_READ_BIT; d.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
         VkRenderPassCreateInfo rci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
         rci.attachmentCount = 1; rci.pAttachments = &a; rci.subpassCount = 1; rci.pSubpasses = &s;
-        rci.dependencyCount = 1; rci.pDependencies = &d;
+        rci.dependencyCount = 0; rci.pDependencies = nullptr; // FrameGraph/RHI barriers
         VK_CHECK(vkCreateRenderPass(gDevice, &rci, nullptr, &gCompositePass));
     }
 }
@@ -548,7 +550,7 @@ VkShaderModule loadShader(const char* path) {
 void createShadowResources() {
     // Depth-only image rendered from the light, then sampled in the lit pass.
     createImage2D(kShadowDim, kShadowDim, VK_FORMAT_D32_SFLOAT, VK_SAMPLE_COUNT_1_BIT,
-                  VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                  VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                   VK_IMAGE_ASPECT_DEPTH_BIT, gShadowImage, gShadowMem, gShadowView);
 
     VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -562,26 +564,15 @@ void createShadowResources() {
     d.format = VK_FORMAT_D32_SFLOAT; d.samples = VK_SAMPLE_COUNT_1_BIT;
     d.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; d.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     d.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; d.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    d.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED; d.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    d.initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL; d.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     VkAttachmentReference dref{0, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
     VkSubpassDescription sub{};
     sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     sub.pDepthStencilAttachment = &dref;
-    VkSubpassDependency deps[2]{};
-    deps[0].srcSubpass = VK_SUBPASS_EXTERNAL; deps[0].dstSubpass = 0;
-    deps[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-    deps[0].dstStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-    deps[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    deps[0].dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    deps[1].srcSubpass = 0; deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
-    deps[1].srcStageMask = VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-    deps[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-    deps[1].srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    deps[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
     VkRenderPassCreateInfo rci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
     rci.attachmentCount = 1; rci.pAttachments = &d;
     rci.subpassCount = 1; rci.pSubpasses = &sub;
-    rci.dependencyCount = 2; rci.pDependencies = deps;
+    rci.dependencyCount = 0; rci.pDependencies = nullptr; // FrameGraph/RHI barriers
     VK_CHECK(vkCreateRenderPass(gDevice, &rci, nullptr, &gShadowPass));
 
     VkFramebufferCreateInfo fci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
@@ -631,6 +622,22 @@ void createShadowResources() {
     gp.layout = gShadowPipeLayout; gp.renderPass = gShadowPass; gp.subpass = 0;
     VK_CHECK(vkCreateGraphicsPipelines(gDevice, VK_NULL_HANDLE, 1, &gp, nullptr, &gShadowPipeline));
     vkDestroyShaderModule(gDevice, vert, nullptr);
+    // Initialize an all-lit fallback once, independently of the shadow toggle.
+    VkCommandBufferAllocateInfo initialize{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    initialize.commandPool=gCmdPool;initialize.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;initialize.commandBufferCount=1;
+    VkCommandBuffer clearCmd;VK_CHECK(vkAllocateCommandBuffers(gDevice,&initialize,&clearCmd));
+    VkCommandBufferBeginInfo clearBegin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};clearBegin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    VK_CHECK(vkBeginCommandBuffer(clearCmd,&clearBegin));
+    VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};barrier.image=gShadowImage;
+    barrier.subresourceRange={VK_IMAGE_ASPECT_DEPTH_BIT,0,1,0,1};barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    barrier.oldLayout=VK_IMAGE_LAYOUT_UNDEFINED;barrier.newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;barrier.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(clearCmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,1,&barrier);
+    VkClearDepthStencilValue clearDepth{1,0};vkCmdClearDepthStencilImage(clearCmd,gShadowImage,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,&clearDepth,1,&barrier.subresourceRange);
+    barrier.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;barrier.newLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(clearCmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,0,0,nullptr,0,nullptr,1,&barrier);
+    VK_CHECK(vkEndCommandBuffer(clearCmd));VkSubmitInfo clearSubmit{VK_STRUCTURE_TYPE_SUBMIT_INFO};clearSubmit.commandBufferCount=1;clearSubmit.pCommandBuffers=&clearCmd;
+    VK_CHECK(vkQueueSubmit(gQueue,1,&clearSubmit,VK_NULL_HANDLE));VK_CHECK(vkQueueWaitIdle(gQueue));vkFreeCommandBuffers(gDevice,gCmdPool,1,&clearCmd);
     std::printf("[info] shadow map ready: %ux%u depth (D32)\n", kShadowDim, kShadowDim);
 }
 
@@ -730,12 +737,11 @@ void createAlbedoTexture() {
     std::printf("[info] albedo texture ready: %dx%d (mode 5 = textured)\n", TW, TH);
 }
 
-// Create a sampled GPU texture from RGBA8 pixels. Uploads via a staging buffer
-// into an OPTIMAL-tiled device-local image — LINEAR-tiled sampled images have
-// limited format-feature support (linear filtering is undefined on many GPUs)
-// and break for large textures (e.g. 4K Genshin atlases washing out).
+// Create a sampled GPU texture from RGBA8 pixels. Staging upload to an
+// OPTIMAL-tiled device-local image supports efficient sampling and mip blits.
+// Color-space selection below, not tiling, controls diffuse linearization.
 void createSampledImage(const std::vector<uint8_t>& rgba, int w, int h,
-                        VkImage& img, VkDeviceMemory& mem, VkImageView& view, bool srgb = false) {
+                        VkImage& img, VkDeviceMemory& mem, VkImageView& view, bool srgb) {
     // sRGB color textures (e.g. Genshin diffuse) must be linearized on sample so
     // the linear scene + Reinhard/gamma composite is correct; data maps (LightMap,
     // GTA) stay UNORM. Wrong choice = washed-out / desaturated.
@@ -744,8 +750,7 @@ void createSampledImage(const std::vector<uint8_t>& rgba, int w, int h,
     VkBuffer staging; VkDeviceMemory stagingMem;
     createHostBuffer(VkDeviceSize(rgba.size()), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, staging, stagingMem, rgba.data());
 
-    // 2. Device-local OPTIMAL image with a full mip chain (no mips on a 4K texture
-    //    = severe cache thrash when minified — the real per-frame cost here).
+    // 2. Device-local OPTIMAL image with a full mip chain for stable minification.
     const uint32_t mipLevels = uint32_t(std::floor(std::log2(double(std::max(w, h))))) + 1;
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ii.imageType = VK_IMAGE_TYPE_2D; ii.format = fmt;
@@ -939,9 +944,9 @@ void createProps() {
         std::vector<uint32_t> idx; idx.reserve(m.mesh.triangles.size()*3);
         for (const auto& t : m.mesh.triangles) { idx.push_back(t.a); idx.push_back(t.b); idx.push_back(t.c); }
         prop.indexCount = uint32_t(idx.size());
-        createHostBuffer(VkDeviceSize(m.mesh.vertices.size()*sizeof(rme::Vertex)),
+        createDeviceBuffer(VkDeviceSize(m.mesh.vertices.size()*sizeof(rme::Vertex)),
                          VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, prop.vb, prop.vm, m.mesh.vertices.data());
-        createHostBuffer(VkDeviceSize(idx.size()*sizeof(uint32_t)),
+        createDeviceBuffer(VkDeviceSize(idx.size()*sizeof(uint32_t)),
                          VK_BUFFER_USAGE_INDEX_BUFFER_BIT, prop.ib, prop.im, idx.data());
 
         std::vector<std::pair<std::string, VkDescriptorSet>> setByTex;   // dedup per texture name
@@ -1193,196 +1198,6 @@ void createOutlinePipeline() {
     std::printf("[info] cel outline pipeline ready (inverted hull, MSAA %dx)\n", int(gSamples));
 }
 
-// ---- GPU skinning demo: a procedurally-rigged cylinder + waving bone chain ----
-// Builds the skinning *system* (skinned vertex buffer, per-frame joint-matrix
-// UBOs, skin vertex shader); a real rigged model (glTF/VRM) can reuse it later.
-static std::vector<Matrix> gBoneInvBind;       // inverse bind matrix per bone (row-vector / SimpleMath)
-static int   gBoneCount = 0;
-static float gSegLen    = 0.34f;
-static rme::Vec3 gSkinSpot{4.6f, 0.0f, 4.3f};  // world placement of the rig's root (open corner)
-static rme::GltfModel gGltf;                   // loaded rigged model (empty -> procedural rig)
-
-void createSkinDemo() {
-    std::vector<SkinVertex> verts; std::vector<uint32_t> idx;
-    // Prefer a real rigged glTF (skeleton + animation); fall back to a procedural rig.
-    gGltf = rme::loadGltf("assets/Fox.glb");
-    if (gGltf.valid() && gGltf.numJoints <= int(kMaxBones)) {
-        gBoneCount = gGltf.numJoints;
-        verts.resize(gGltf.vertices.size());
-        for (size_t i = 0; i < gGltf.vertices.size(); ++i) {
-            const auto& g = gGltf.vertices[i]; SkinVertex& v = verts[i];
-            std::memcpy(v.pos, g.pos, sizeof v.pos); std::memcpy(v.nrm, g.nrm, sizeof v.nrm);
-            std::memcpy(v.uv,  g.uv,  sizeof v.uv);
-            std::memcpy(v.w,   g.w,   sizeof v.w);   std::memcpy(v.j,   g.j,   sizeof v.j);
-        }
-        idx = gGltf.indices;
-        gGltfAnimCount = gGltf.animCount;
-        if (const char* a = std::getenv("RME_ANIM")) { int n = std::atoi(a); if (gGltfAnimCount > 0) gGltfAnim = ((n % gGltfAnimCount) + gGltfAnimCount) % gGltfAnimCount; }
-    } else {
-        if (gGltf.valid()) { std::printf("[skin] gltf %d joints > %u; using procedural rig\n", gGltf.numJoints, kMaxBones); rme::gltfFree(gGltf); }
-        // --- procedural cylinder rig (8-bone chain, sine wave) ---
-        const int B = 8; gBoneCount = B; gSegLen = 0.34f;
-        const float barH = (B - 1) * gSegLen;
-        gBoneInvBind.resize(B);
-        for (int i = 0; i < B; ++i) gBoneInvBind[i] = Matrix::CreateTranslation(0.0f, -i * gSegLen, 0.0f);
-        const int R = 48, C = 14; const float rad = 0.14f;
-        for (int ring = 0; ring <= R; ++ring) {
-            float y = barH * float(ring) / R;
-            float tt = y / gSegLen;
-            int lo = std::clamp(int(std::floor(tt)), 0, B - 1);
-            int hi = std::min(lo + 1, B - 1);
-            float frac = tt - std::floor(tt);
-            for (int c = 0; c < C; ++c) {
-                float a = 6.2831853f * c / C, nx = std::cos(a), nz = std::sin(a);
-                SkinVertex v{};
-                v.pos[0] = nx * rad; v.pos[1] = y; v.pos[2] = nz * rad;
-                v.nrm[0] = nx; v.nrm[1] = 0.0f; v.nrm[2] = nz;
-                v.uv[0] = float(c) / C; v.uv[1] = float(ring) / R;
-                v.w[0] = 1.0f - frac; v.w[1] = frac; v.w[2] = 0.0f; v.w[3] = 0.0f;
-                v.j[0] = uint32_t(lo); v.j[1] = uint32_t(hi); v.j[2] = 0; v.j[3] = 0;
-                verts.push_back(v);
-            }
-        }
-        for (int ring = 0; ring < R; ++ring) for (int c = 0; c < C; ++c) {
-            uint32_t a = ring*C + c, b = ring*C + (c+1)%C, d = (ring+1)*C + c, e = (ring+1)*C + (c+1)%C;
-            idx.insert(idx.end(), { a, d, e, a, e, b });
-        }
-    }
-    gSkinIndexCount = uint32_t(idx.size());
-    createHostBuffer(verts.size()*sizeof(SkinVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, gSkinVB, gSkinVM, verts.data());
-    createHostBuffer(idx.size()*sizeof(uint32_t),     VK_BUFFER_USAGE_INDEX_BUFFER_BIT,  gSkinIB, gSkinIM, idx.data());
-
-    // Per-frame joint UBOs (persistently mapped) + descriptor sets.
-    VkDescriptorSetLayoutBinding jb{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
-    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 1; li.pBindings = &jb;
-    VK_CHECK(vkCreateDescriptorSetLayout(gDevice, &li, nullptr, &gSkinSetLayout));
-    VkDescriptorPoolSize ps[2]{{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
-                               {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1}};
-    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pi.maxSets = kFramesInFlight + 1; pi.poolSizeCount = 2; pi.pPoolSizes = ps;
-    VK_CHECK(vkCreateDescriptorPool(gDevice, &pi, nullptr, &gSkinPool));
-    for (uint32_t f = 0; f < kFramesInFlight; ++f) {
-        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bi.size = sizeof(JointUBO); bi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT; bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        VK_CHECK(vkCreateBuffer(gDevice, &bi, nullptr, &gJointBuf[f]));
-        VkMemoryRequirements req{}; vkGetBufferMemoryRequirements(gDevice, gJointBuf[f], &req);
-        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        ai.allocationSize = req.size;
-        ai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        VK_CHECK(vkAllocateMemory(gDevice, &ai, nullptr, &gJointMem[f]));
-        VK_CHECK(vkBindBufferMemory(gDevice, gJointBuf[f], gJointMem[f], 0));
-        VK_CHECK(vkMapMemory(gDevice, gJointMem[f], 0, sizeof(JointUBO), 0, &gJointMapped[f]));
-        VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        da.descriptorPool = gSkinPool; da.descriptorSetCount = 1; da.pSetLayouts = &gSkinSetLayout;
-        VK_CHECK(vkAllocateDescriptorSets(gDevice, &da, &gJointSet[f]));
-        VkDescriptorBufferInfo bd{gJointBuf[f], 0, sizeof(JointUBO)};
-        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        w.dstSet = gJointSet[f]; w.dstBinding = 0; w.descriptorCount = 1;
-        w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; w.pBufferInfo = &bd;
-        vkUpdateDescriptorSets(gDevice, 1, &w, 0, nullptr);
-    }
-
-    // Base-color texture (set 1, binding 0): glTF material texture, or 2x2 white.
-    {
-        VkDescriptorSetLayoutBinding tb{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-        VkDescriptorSetLayoutCreateInfo tl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        tl.bindingCount = 1; tl.pBindings = &tb;
-        VK_CHECK(vkCreateDescriptorSetLayout(gDevice, &tl, nullptr, &gSkinTexSetLayout));
-        if (!gGltf.texRgba.empty())
-            createSampledImage(gGltf.texRgba, gGltf.texW, gGltf.texH, gSkinTexImg, gSkinTexMem, gSkinTexView, true); // sRGB diffuse
-        else { std::vector<uint8_t> wpx(2*2*4, 255); createSampledImage(wpx, 2, 2, gSkinTexImg, gSkinTexMem, gSkinTexView, false); }
-        VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        da.descriptorPool = gSkinPool; da.descriptorSetCount = 1; da.pSetLayouts = &gSkinTexSetLayout;
-        VK_CHECK(vkAllocateDescriptorSets(gDevice, &da, &gSkinTexSet));
-        VkDescriptorImageInfo ii{gAlbedoSampler, gSkinTexView, VK_IMAGE_LAYOUT_GENERAL};
-        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        w.dstSet = gSkinTexSet; w.dstBinding = 0; w.descriptorCount = 1;
-        w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pImageInfo = &ii;
-        vkUpdateDescriptorSets(gDevice, 1, &w, 0, nullptr);
-    }
-
-    // Pipeline: skin.vert (joints UBO @ set0, texture @ set1) + skin.frag; push = mvp.
-    VkDescriptorSetLayout skinSets[2] = { gSkinSetLayout, gSkinTexSetLayout };
-    VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT, 0, 64};
-    VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pl.setLayoutCount = 2; pl.pSetLayouts = skinSets;
-    pl.pushConstantRangeCount = 1; pl.pPushConstantRanges = &pcr;
-    VK_CHECK(vkCreatePipelineLayout(gDevice, &pl, nullptr, &gSkinLayout));
-
-    VkShaderModule vert = loadShader("shaders/skin.vert.spv"), frag = loadShader("shaders/skin.frag.spv");
-    VkPipelineShaderStageCreateInfo st[2]{};
-    st[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;   st[0].module = vert; st[0].pName = "main";
-    st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = frag; st[1].pName = "main";
-    VkVertexInputBindingDescription bind{0, sizeof(SkinVertex), VK_VERTEX_INPUT_RATE_VERTEX};
-    VkVertexInputAttributeDescription at[5]{
-        {0, 0, VK_FORMAT_R32G32B32_SFLOAT,    offsetof(SkinVertex, pos)},
-        {1, 0, VK_FORMAT_R32G32B32_SFLOAT,    offsetof(SkinVertex, nrm)},
-        {2, 0, VK_FORMAT_R32G32_SFLOAT,       offsetof(SkinVertex, uv)},
-        {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SkinVertex, w)},
-        {4, 0, VK_FORMAT_R32G32B32A32_UINT,   offsetof(SkinVertex, j)},
-    };
-    VkPipelineVertexInputStateCreateInfo vin{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    vin.vertexBindingDescriptionCount = 1; vin.pVertexBindingDescriptions = &bind;
-    vin.vertexAttributeDescriptionCount = 5; vin.pVertexAttributeDescriptions = at;
-    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO}; vp.viewportCount = 1; vp.scissorCount = 1;
-    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-    rs.polygonMode = VK_POLYGON_MODE_FILL; rs.cullMode = VK_CULL_MODE_NONE; rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE; rs.lineWidth = 1.0f;
-    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO}; ms.rasterizationSamples = gSamples;
-    VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-    ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_TRUE; ds.depthCompareOp = VK_COMPARE_OP_LESS;
-    VkPipelineColorBlendAttachmentState cba{}; cba.colorWriteMask = 0xF;
-    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO}; cb.attachmentCount = 1; cb.pAttachments = &cba;
-    VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-    VkPipelineDynamicStateCreateInfo dynState{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO}; dynState.dynamicStateCount = 2; dynState.pDynamicStates = dyn;
-    VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-    gp.stageCount = 2; gp.pStages = st;
-    gp.pVertexInputState = &vin; gp.pInputAssemblyState = &ia; gp.pViewportState = &vp;
-    gp.pRasterizationState = &rs; gp.pMultisampleState = &ms; gp.pDepthStencilState = &ds;
-    gp.pColorBlendState = &cb; gp.pDynamicState = &dynState;
-    gp.layout = gSkinLayout; gp.renderPass = gRenderPass; gp.subpass = 0;
-    VK_CHECK(vkCreateGraphicsPipelines(gDevice, VK_NULL_HANDLE, 1, &gp, nullptr, &gSkinPipeline));
-    vkDestroyShaderModule(gDevice, vert, nullptr); vkDestroyShaderModule(gDevice, frag, nullptr);
-    gSkinReady = true;
-    std::printf("[info] skinning demo ready (%d bones, %u indices, MSAA %dx)\n", gBoneCount, gSkinIndexCount, int(gSamples));
-}
-
-// Procedurally pose the bone chain (a travelling sine bend) and write skin
-// matrices (invBind * animWorld) into frame f's joint UBO. Safe after the
-// per-frame fence wait (the UBO isn't in flight).
-void updateSkinJoints(float t, uint32_t f) {
-    if (!gSkinReady) return;
-    JointUBO* uu = static_cast<JointUBO*>(gJointMapped[f]);
-    if (gGltf.valid()) {
-        // Sample the glTF animation: feet on the floor at the rig spot.
-        float s  = gGltf.fitScale;
-        float oy = gSkinSpot.y - gGltf.baseOffsetY * s;
-        static std::vector<float> jm;
-        jm.assign(size_t(gGltf.numJoints) * 16, 0.0f);
-        rme::gltfPose(gGltf, t, gGltfAnim, jm.data(), s, gSkinSpot.x, oy, gSkinSpot.z);
-        float I[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
-        for (uint32_t i = 0; i < kMaxBones; ++i)
-            std::memcpy(uu->joints[i], (int(i) < gGltf.numJoints) ? &jm[size_t(i)*16] : I, 64);
-        return;
-    }
-    Matrix spot = Matrix::CreateTranslation(gSkinSpot.x, gSkinSpot.y, gSkinSpot.z);
-    std::vector<Matrix> world(gBoneCount);
-    for (int i = 0; i < gBoneCount; ++i) {
-        float theta = 0.55f * std::sin(t * 2.2f + i * 0.7f);          // wave down the chain
-        Matrix local = Matrix::CreateRotationZ(theta);               // rotate at the joint
-        if (i > 0) local = local * Matrix::CreateTranslation(0.0f, gSegLen, 0.0f);  // then offset from parent
-        world[i] = (i == 0) ? (local * spot) : (local * world[i - 1]);
-    }
-    JointUBO* u = static_cast<JointUBO*>(gJointMapped[f]);
-    Matrix I = Matrix::Identity;
-    for (uint32_t i = 0; i < kMaxBones; ++i) {
-        Matrix m = (int(i) < gBoneCount) ? (gBoneInvBind[i] * world[i]) : I;
-        std::memcpy(u->joints[i], &m._11, 64);
-    }
-}
-
 void createPostResources() {
     VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
@@ -1393,14 +1208,16 @@ void createPostResources() {
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.bindingCount = 1; li.pBindings = &b0;
     VK_CHECK(vkCreateDescriptorSetLayout(gDevice, &li, nullptr, &gPostSetLayout));
-    VkDescriptorSetLayoutBinding bc[2]{
+    VkDescriptorSetLayoutBinding bc[4]{
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
     };
-    li.bindingCount = 2; li.pBindings = bc;
+    li.bindingCount = 4; li.pBindings = bc;
     VK_CHECK(vkCreateDescriptorSetLayout(gDevice, &li, nullptr, &gCompSetLayout));
 
-    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5};
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 7};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets = 4; pi.poolSizeCount = 1; pi.pPoolSizes = &ps;
     VK_CHECK(vkCreateDescriptorPool(gDevice, &pi, nullptr, &gPostPool));
@@ -1442,6 +1259,8 @@ void writePostDescriptors() {
     write1(gBlurSet[1], 0, gBloomView[1]);  // blur V: reads H output
     write1(gCompSet,    0, gSceneView);     // composite: scene
     write1(gCompSet,    1, gBloomView[0]);  // composite: blurred bloom
+    write1(gCompSet,    2, aoView());
+    write1(gCompSet,    3, aoPositionView());
 }
 
 void makeOverlayTexture(int w, int h, HudFrame& hf) {
@@ -1490,7 +1309,7 @@ void createHud() {
     VK_CHECK(vkCreateDescriptorSetLayout(gDevice, &li, nullptr, &gHudSetLayout));
 
     // Pool holds HUD + MVDG sets (2 overlays x frames-in-flight).
-    const uint32_t total = 2 * kFramesInFlight;
+    const uint32_t total = 3 * kFramesInFlight;
     VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, total};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets = total; pi.poolSizeCount = 1; pi.pPoolSizes = &ps;
@@ -1499,6 +1318,7 @@ void createHud() {
     for (int i = 0; i < kFramesInFlight; ++i) {
         makeOverlayTexture(kHudW, kHudH, gHud[i]);
         makeOverlayTexture(kMvdgW, kMvdgH, gMvdg[i]);
+        makeOverlayTexture(420,320,sessionUiFrame(i));
     }
 
     // One-shot PREINITIALIZED -> GENERAL for all overlay images.
@@ -1517,7 +1337,7 @@ void createHud() {
         vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                              0, 0, nullptr, 0, nullptr, 1, &mb);
     };
-    for (int i = 0; i < kFramesInFlight; ++i) { barrier(gHud[i].image); barrier(gMvdg[i].image); }
+    for (int i = 0; i < kFramesInFlight; ++i) { barrier(gHud[i].image); barrier(gMvdg[i].image);barrier(sessionUiFrame(i).image); }
     VK_CHECK(vkEndCommandBuffer(cb));
     VkSubmitInfo si2{VK_STRUCTURE_TYPE_SUBMIT_INFO}; si2.commandBufferCount = 1; si2.pCommandBuffers = &cb;
     VK_CHECK(vkQueueSubmit(gQueue, 1, &si2, VK_NULL_HANDLE));
@@ -1584,7 +1404,7 @@ void updateHud(int f) {
     const Color accent {0.28f, 0.62f, 0.78f, 1.0f};
     const Color fg     {0.94f, 0.96f, 0.99f, 1.0f};
     const Color mute   {0.60f, 0.66f, 0.76f, 1.0f};
-    const char* modeNames[6] = {"Lambert", "Gradient", "Normals", "Depth", "Textured", "Lit (point light)"};
+    const char* modeNames[6] = {"Lambert", "Gradient", "Normals", "Depth", "Textured", "Lit (sun + fill)"};
 
     static rme::Image img(kHudW, kHudH, bg);   // persistent — avoid per-frame heap churn
     static std::vector<uint8_t> rgba;
@@ -1616,7 +1436,7 @@ void updateHud(int f) {
                           gResidentCount, kPageCount, kPageBudget,
                           (unsigned long long)(gBytesLoaded / 1024), gDiskReads);
             rme::drawText(img, 10, 62, line, accent, 1);
-        } else if (gLevelMode) {
+        } else if (gLevelMode && gLevel.hasGoal) {
             if (gWin)
                 rme::drawText(img, 10, 62, "** OBJECTIVE COMPLETE - you reached the goal pad! **",
                               Color{0.35f, 1.0f, 0.5f, 1.0f}, 1);
@@ -1632,7 +1452,7 @@ void updateHud(int f) {
             std::snprintf(line, sizeof(line), "GPU MESH-SHADER: task-shader cone culling %u meshlets (VK_EXT_mesh_shader)", gMeshletCount);
             rme::drawText(img, 10, 74, line, Color{0.55f,0.85f,0.55f,1.0f}, 1);
         }
-        rme::drawText(img, 10, 96, "WASD arrows 1-6 F=fly/walk V=view H=shadow B=bloom J=PBR M=MVDG P=pages ESC", mute, 1);
+        rme::drawText(img, 10, 96, "WASD/arrows  F=fly  V=view  O=AO  ESC=menu  F9/F10=save/load", mute, 1);
         img.fillRect(0, kHudH - 3, kHudW, 3, accent);              // bottom accent bar
         img.toRGBA8(rgba);
     }
@@ -1667,13 +1487,13 @@ void createMeshResources() {
     }
     std::vector<uint32_t> mprims(mb.meshletPrims.begin(), mb.meshletPrims.end());  // u8 -> u32
 
-    createHostBuffer(VkDeviceSize(verts.size() * sizeof(GVertSSBO)),
+    createDeviceBuffer(VkDeviceSize(verts.size() * sizeof(GVertSSBO)),
                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gMeshVtxSSBO, gMeshVtxMem, verts.data());
-    createHostBuffer(VkDeviceSize(descs.size() * sizeof(DescSSBO)),
+    createDeviceBuffer(VkDeviceSize(descs.size() * sizeof(DescSSBO)),
                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gMeshDescSSBO, gMeshDescMem, descs.data());
-    createHostBuffer(VkDeviceSize(mb.meshletVertices.size() * 4),
+    createDeviceBuffer(VkDeviceSize(mb.meshletVertices.size() * 4),
                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gMeshMVertSSBO, gMeshMVertMem, mb.meshletVertices.data());
-    createHostBuffer(VkDeviceSize(mprims.size() * 4),
+    createDeviceBuffer(VkDeviceSize(mprims.size() * 4),
                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, gMeshMPrimSSBO, gMeshMPrimMem, mprims.data());
 
     // Descriptor: 4 storage buffers (verts@0, descs@1, meshletVerts@2, meshletPrims@3).
@@ -1766,6 +1586,7 @@ void createCommandsAndSync() {
 }
 
 void destroySwapchainObjects() {
+    invalidateFrameGraph();++gRenderTargetGeneration;
     for (auto s  : gRenderDone)   vkDestroySemaphore(gDevice, s, nullptr);
     for (auto fb : gFramebuffers) vkDestroyFramebuffer(gDevice, fb, nullptr);
     for (auto v  : gSwapViews)    vkDestroyImageView(gDevice, v, nullptr);
@@ -1801,258 +1622,25 @@ void recreateSwapchain() {
         if (gQuit) return;
     }
     vkDeviceWaitIdle(gDevice);
+    destroyAoTargets();
     destroySwapchainObjects();
     createSwapchain(); createMsaaAndDepth(); createFramebuffers();
+    createAoTargets();writeAoDescriptors();
     writePostDescriptors();   // image views changed — re-point post sets
     gResized = false;
 }
 
-void recordCube(VkCommandBuffer cmd, uint32_t imageIndex, const PushConstants& pc, int f) {
-    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-    VK_CHECK(vkBeginCommandBuffer(cmd, &bi));
-
-    // --- Shadow pass: render the level depth from the light's POV ---
-    if (gShadows && gLevelMode) {
-        VkClearValue sc; sc.depthStencil = {1.0f, 0};
-        VkRenderPassBeginInfo srp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-        srp.renderPass = gShadowPass; srp.framebuffer = gShadowFB;
-        srp.renderArea.extent = {kShadowDim, kShadowDim};
-        srp.clearValueCount = 1; srp.pClearValues = &sc;
-        vkCmdBeginRenderPass(cmd, &srp, VK_SUBPASS_CONTENTS_INLINE);
-        VkViewport sv{0, 0, float(kShadowDim), float(kShadowDim), 0, 1};
-        VkRect2D ssc{{0, 0}, {kShadowDim, kShadowDim}};
-        vkCmdSetViewport(cmd, 0, 1, &sv); vkCmdSetScissor(cmd, 0, 1, &ssc);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gShadowPipeline);
-        ShadowPush sp{}; std::memcpy(sp.lightVP, pc.lightVP, sizeof(sp.lightVP));
-        vkCmdPushConstants(cmd, gShadowPipeLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowPush), &sp);
-        VkDeviceSize so = 0;
-        vkCmdBindVertexBuffers(cmd, 0, 1, &gVertexBuffer, &so);
-        vkCmdBindIndexBuffer(cmd, gIndexBuffer, 0, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(cmd, gIndexCount, 1, 0, 0, 0);
-        if (gThirdPerson && gAvatarIndexCount > 0) {   // avatar casts a shadow too
-            Matrix lvp; std::memcpy(&lvp._11, pc.lightVP, sizeof(lvp));
-            Matrix alvp = gAvatarModel * lvp;
-            ShadowPush asp{}; std::memcpy(asp.lightVP, &alvp._11, sizeof(asp.lightVP));
-            vkCmdPushConstants(cmd, gShadowPipeLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowPush), &asp);
-            VkDeviceSize ao = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &gAvatarVB, &ao);
-            vkCmdBindIndexBuffer(cmd, gAvatarIB, 0, VK_INDEX_TYPE_UINT32);
-            vkCmdDrawIndexed(cmd, gAvatarIndexCount, 1, 0, 0, 0);
-        }
-        // Toon (Genshin) props skip shadow casting by default — their high-poly
-        // mesh (~133k tris) is drawn 2× in the scene pass already; a floor
-        // shadow adds ~3ms/frame for minimal visual value. RME_TOONSHADOW=1 re-enables.
-        static const bool toonShadow = std::getenv("RME_TOONSHADOW") != nullptr;
-        for (const auto& prop : gProps) {           // props cast shadows too (world-space, identity model)
-            if (prop.toon && !toonShadow) continue;
-            vkCmdPushConstants(cmd, gShadowPipeLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowPush), &sp);
-            VkDeviceSize po = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &prop.vb, &po);
-            vkCmdBindIndexBuffer(cmd, prop.ib, 0, VK_INDEX_TYPE_UINT32);
-            vkCmdDrawIndexed(cmd, prop.indexCount, 1, 0, 0, 0);
-        }
-        vkCmdEndRenderPass(cmd);
-    }
-
-    // --- Scene pass: render geometry into the HDR offscreen target ---
-    VkClearValue clears[3];
-    clears[0].color = {{0.07f, 0.08f, 0.11f, 1.0f}};
-    clears[1].depthStencil = {1.0f, 0};
-    clears[2].color = {{0.07f, 0.08f, 0.11f, 1.0f}};
-    VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-    rp.renderPass = gRenderPass; rp.framebuffer = gSceneFB;
-    rp.renderArea.extent = gSwapExtent; rp.clearValueCount = 3; rp.pClearValues = clears;
-    vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
-    VkViewport vpt{0, 0, float(gSwapExtent.width), float(gSwapExtent.height), 0, 1};
-    VkRect2D scissor{{0, 0}, gSwapExtent};
-    vkCmdSetViewport(cmd, 0, 1, &vpt); vkCmdSetScissor(cmd, 0, 1, &scissor);
-    // Background sky first (depth off): fills every pixel; geometry draws over it.
-    if (gSkyPipeline) {
-        SkyPush sp{}; std::memcpy(sp.invVP, gSkyInvVP, sizeof(sp.invVP));
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gSkyPipeline);
-        vkCmdPushConstants(cmd, gSkyLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SkyPush), &sp);
-        vkCmdDraw(cmd, 3, 1, 0, 0);
-    }
-    // GPU mesh-shader culling path (task shader cone-culls the 6 face meshlets).
-    if (gMeshMode && gMeshSupported && pfnDrawMeshTasks) {
-        MeshPush mp{};
-        std::memcpy(mp.mvp, pc.mvp, sizeof(mp.mvp));
-        mp.eyeLocal[0] = gMeshEyeLocal[0]; mp.eyeLocal[1] = gMeshEyeLocal[1];
-        mp.eyeLocal[2] = gMeshEyeLocal[2]; mp.eyeLocal[3] = 0.0f;
-        mp.meta[0] = gMeshletCount; mp.meta[1] = mp.meta[2] = mp.meta[3] = 0;
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gMeshPipeline);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gMeshPipeLayout, 0, 1, &gMeshSet, 0, nullptr);
-        vkCmdPushConstants(cmd, gMeshPipeLayout, VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT,
-                           0, sizeof(MeshPush), &mp);
-        pfnDrawMeshTasks(cmd, 1, 1, 1);   // one task workgroup of 6 invocations
-        // (overlays drawn below)
-    } else {
-
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gPipeline);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gPipelineLayout, 0, 1, &gAlbedoSet, 0, nullptr);
-    VkDeviceSize offset = 0;
-    vkCmdBindVertexBuffers(cmd, 0, 1, &gVertexBuffer, &offset);
-    vkCmdBindIndexBuffer(cmd, gIndexBuffer, 0, VK_INDEX_TYPE_UINT32);
-
-    if (gPageMode) {
-        // Page streaming scene: each resident page draws from its own residency
-        // -pool slot buffer (loaded from disk), not the shared cube buffer.
-        for (const auto& d : gDraws) {
-            if (d.slot < 0) continue;
-            const PageSlot& s = gSlots[size_t(d.slot)];
-            VkDeviceSize off0 = 0;
-            vkCmdPushConstants(cmd, gPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                               0, sizeof(PushConstants), &d.pc);
-            vkCmdBindVertexBuffers(cmd, 0, 1, &s.vbuf, &off0);
-            vkCmdBindIndexBuffer(cmd, s.ibuf, 0, VK_INDEX_TYPE_UINT32);
-            vkCmdDrawIndexed(cmd, s.indexCount, 1, 0, 0, 0);
-        }
-    } else {
-        vkCmdPushConstants(cmd, gPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                           0, sizeof(PushConstants), &pc);
-        if (gClusterCull && gTotalClusters > 0 && !gLevelMode) {
-            // Cone-culled draw: submit only the visible clusters (each cube face
-            // is 2 triangles = 6 contiguous indices). Backface clusters skipped.
-            // Cube-only — disabled while the level mesh is loaded.
-            for (int c = 0; c < gTotalClusters; ++c)
-                if (gClusterVisible[c])
-                    vkCmdDrawIndexed(cmd, 6, 1, uint32_t(c) * 6, 0, 0);
-        } else {
-            vkCmdDrawIndexed(cmd, gIndexCount, 1, 0, 0, 0);
-        }
-        // Player avatar (third person): drawn at the player transform.
-        if (gThirdPerson && gLevelMode && gAvatarIndexCount > 0) {
-            Matrix vp; std::memcpy(&vp._11, pc.mvp, sizeof(vp));   // level pc.mvp == viewProj
-            Matrix am = gAvatarModel * vp;
-            PushConstants apc = pc;
-            std::memcpy(apc.mvp,   &am._11,           sizeof(apc.mvp));
-            std::memcpy(apc.model, &gAvatarModel._11, sizeof(apc.model));
-            vkCmdPushConstants(cmd, gPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                               0, sizeof(PushConstants), &apc);
-            VkDeviceSize ao = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &gAvatarVB, &ao);
-            vkCmdBindIndexBuffer(cmd, gAvatarIB, 0, VK_INDEX_TYPE_UINT32);
-            vkCmdDrawIndexed(cmd, gAvatarIndexCount, 1, 0, 0, 0);
-        }
-        // Textured props: per-surface texture binding (Godot-style), textured-lit (mode 6).
-        if (gLevelMode) {
-            for (const auto& prop : gProps) {
-                PushConstants ppc = pc;             // mvp = viewProj, model = identity (props are world-space)
-                ppc.params[0] = prop.toon ? 7.0f : 6.0f;   // cel-shaded (GIMI char) vs textured-lit
-                VkDeviceSize po = 0;
-                vkCmdBindVertexBuffers(cmd, 0, 1, &prop.vb, &po);
-                vkCmdBindIndexBuffer(cmd, prop.ib, 0, VK_INDEX_TYPE_UINT32);
-                // DIAG: RME_TRIDIV=N draws only 1/N of toon-prop triangles (geometry-bound test).
-                static const uint32_t triDiv = []{ const char* e = std::getenv("RME_TRIDIV"); uint32_t n = e ? uint32_t(std::atoi(e)) : 1; return n < 1 ? 1u : n; }();
-                auto lim = [&](uint32_t n){ return prop.toon ? ((n / triDiv) / 3) * 3 : n; };
-                // Cel outline first: dark expanded back-face hull behind the mesh.
-                static const bool noOutline = std::getenv("RME_NOOUTLINE") != nullptr;
-                if (prop.toon && gOutlinePipeline && !noOutline) {
-                    PushConstants opc = pc; opc.lightPos[3] = 0.014f;   // outline width (world units)
-                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gOutlinePipeline);
-                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gPipelineLayout, 0, 1, &gAlbedoSet, 0, nullptr);
-                    vkCmdPushConstants(cmd, gPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                                       0, sizeof(PushConstants), &opc);
-                    vkCmdDrawIndexed(cmd, lim(prop.indexCount), 1, 0, 0, 0);
-                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gPipeline);   // back to scene pipeline
-                }
-                for (const auto& surf : prop.surfaces) {
-                    ppc.lightPos[3] = (surf.metallic  >= 0.0f) ? surf.metallic  : prop.metallic;   // per-surface material
-                    ppc.eyePos[3]   = (surf.roughness >= 0.0f) ? surf.roughness : prop.roughness;
-                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gPipelineLayout, 0, 1, &surf.set, 0, nullptr);
-                    vkCmdPushConstants(cmd, gPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                                       0, sizeof(PushConstants), &ppc);
-                    vkCmdDrawIndexed(cmd, lim(surf.indexCount), 1, surf.firstIndex, 0, 0);
-                }
-            }
-            // Skinning demo: procedurally-rigged mesh driven by per-frame joint matrices.
-            if (gSkinReady && gSkinIndexCount > 0) {
-                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gSkinPipeline);
-                VkDescriptorSet skinSets[2] = { gJointSet[f], gSkinTexSet };   // set0=joints, set1=texture
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gSkinLayout, 0, 2, skinSets, 0, nullptr);
-                vkCmdPushConstants(cmd, gSkinLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, 64, pc.mvp);  // level mvp == viewProj
-                VkDeviceSize so = 0;
-                vkCmdBindVertexBuffers(cmd, 0, 1, &gSkinVB, &so);
-                vkCmdBindIndexBuffer(cmd, gSkinIB, 0, VK_INDEX_TYPE_UINT32);
-                vkCmdDrawIndexed(cmd, gSkinIndexCount, 1, 0, 0, 0);
-            }
-        }
-    }
-
-    }  // end raster (non-mesh-shader) path
-    vkCmdEndRenderPass(cmd);   // end scene pass
-
-    // --- Bloom: bright-pass then separable Gaussian blur (half resolution) ---
-    auto fsPass = [&](VkFramebuffer fb, VkPipeline pipe, VkPipelineLayout lay,
-                      VkDescriptorSet set, const PostPush* push) {
-        VkRenderPassBeginInfo r{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-        r.renderPass = gBloomPass; r.framebuffer = fb; r.renderArea.extent = gBloomExtent;
-        vkCmdBeginRenderPass(cmd, &r, VK_SUBPASS_CONTENTS_INLINE);
-        VkViewport v{0, 0, float(gBloomExtent.width), float(gBloomExtent.height), 0, 1};
-        VkRect2D sc{{0, 0}, gBloomExtent};
-        vkCmdSetViewport(cmd, 0, 1, &v); vkCmdSetScissor(cmd, 0, 1, &sc);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, lay, 0, 1, &set, 0, nullptr);
-        if (push) vkCmdPushConstants(cmd, lay, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PostPush), push);
-        vkCmdDraw(cmd, 3, 1, 0, 0);
-        vkCmdEndRenderPass(cmd);
-    };
-    fsPass(gBloomFB[0], gBrightPipe, gPostLayout, gBrightSet, nullptr);     // bright -> bloom[0]
-    PostPush bh{}; bh.params[0] = 1.0f / float(gBloomExtent.width);
-    fsPass(gBloomFB[1], gBlurPipe, gPostLayout, gBlurSet[0], &bh);          // blur H: bloom[0] -> bloom[1]
-    PostPush bv{}; bv.params[1] = 1.0f / float(gBloomExtent.height);
-    fsPass(gBloomFB[0], gBlurPipe, gPostLayout, gBlurSet[1], &bv);          // blur V: bloom[1] -> bloom[0]
-
-    // --- Composite pass: tonemap (scene + bloom) -> swapchain, then overlays ---
-    VkRenderPassBeginInfo crp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-    crp.renderPass = gCompositePass; crp.framebuffer = gFramebuffers[imageIndex];
-    crp.renderArea.extent = gSwapExtent;
-    vkCmdBeginRenderPass(cmd, &crp, VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdSetViewport(cmd, 0, 1, &vpt); vkCmdSetScissor(cmd, 0, 1, &scissor);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gCompositePipe);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gCompLayout, 0, 1, &gCompSet, 0, nullptr);
-    PostPush cp{}; cp.params[0] = gBloom ? 1.1f : 0.0f;   // bloom strength
-    vkCmdPushConstants(cmd, gCompLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PostPush), &cp);
-    vkCmdDraw(cmd, 3, 1, 0, 0);
-
-    // MVDG dilution overlay (bottom-left widget) — post-bloom, crisp.
-    if (gShowMvdg || gPageMode) {
-        HudPush hp{};
-        hp.ndcMin[0] = -0.97f; hp.ndcMin[1] = 0.24f;
-        hp.ndcMax[0] = -0.46f; hp.ndcMax[1] = 0.86f;
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gHudPipeline);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gHudPipeLayout, 0, 1, &gMvdg[f].descriptor, 0, nullptr);
-        vkCmdPushConstants(cmd, gHudPipeLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(HudPush), &hp);
-        vkCmdDraw(cmd, 6, 1, 0, 0);
-    }
-    // 2D HUD overlay (top-left panel).
-    {
-        const float marginX = 12.0f, marginY = 12.0f;
-        float W = float(gSwapExtent.width), H = float(gSwapExtent.height);
-        HudPush hp{};
-        hp.ndcMin[0] = 2.0f * (marginX) / W - 1.0f;
-        hp.ndcMin[1] = 2.0f * (marginY) / H - 1.0f;
-        hp.ndcMax[0] = 2.0f * (marginX + kHudW) / W - 1.0f;
-        hp.ndcMax[1] = 2.0f * (marginY + kHudH) / H - 1.0f;
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gHudPipeline);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gHudPipeLayout, 0, 1, &gHud[f].descriptor, 0, nullptr);
-        vkCmdPushConstants(cmd, gHudPipeLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(HudPush), &hp);
-        vkCmdDraw(cmd, 6, 1, 0, 0);
-    }
-
-    vkCmdEndRenderPass(cmd);
-    VK_CHECK(vkEndCommandBuffer(cmd));
-}
-
 void drawFrame(const PushConstants& pc) {
     uint32_t f = gFrame % kFramesInFlight;
-    vkWaitForFences(gDevice, 1, &gInFlight[f], VK_TRUE, UINT64_MAX);
+    VK_CHECK(vkWaitForFences(gDevice, 1, &gInFlight[f], VK_TRUE, UINT64_MAX));
+    gGpuProfiler.collect(f);
     uint32_t imageIndex = 0;
     VkResult acq = vkAcquireNextImageKHR(gDevice, gSwapchain, UINT64_MAX, gImageAvail[f], VK_NULL_HANDLE, &imageIndex);
     if (acq == VK_ERROR_OUT_OF_DATE_KHR) { recreateSwapchain(); return; }
     if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) VK_CHECK(acq);
     gLastImageIndex = imageIndex;
     vkResetFences(gDevice, 1, &gInFlight[f]);
+    updateSessionUi(f);
     updateHud(f);                          // safe: fence wait above guarantees frame f's prior use is done
     updateSkinJoints(gAnimTime, f);        // pose the rig into frame f's joint UBO (also fence-guarded)
     if (gShowMvdg || gPageMode) updateMvdg(f);
@@ -2064,6 +1652,7 @@ void drawFrame(const PushConstants& pc) {
     submit.commandBufferCount = 1; submit.pCommandBuffers = &gCmd[f];
     submit.signalSemaphoreCount = 1; submit.pSignalSemaphores = &gRenderDone[imageIndex];
     VK_CHECK(vkQueueSubmit(gQueue, 1, &submit, gInFlight[f]));
+    gGpuProfiler.submitted(f);
     // Screenshot: copy the just-rendered image while it is still acquired (before present).
     if (gCaptureNow) { vkWaitForFences(gDevice, 1, &gInFlight[f], VK_TRUE, UINT64_MAX); captureBMP(gCapturePath); }
     VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -2077,6 +1666,10 @@ void drawFrame(const PushConstants& pc) {
 
 void cleanup() {
     if (gDevice) vkDeviceWaitIdle(gDevice);
+    for (uint32_t f=0; f<kFramesInFlight; ++f) gGpuProfiler.collect(f);
+    gGpuProfiler.report();
+    gGpuProfiler.destroy();
+    destroyInput();
     for (int i = 0; i < kFramesInFlight; ++i) {
         vkDestroySemaphore(gDevice, gImageAvail[i], nullptr);
         vkDestroyFence(gDevice, gInFlight[i], nullptr);
@@ -2138,6 +1731,7 @@ void cleanup() {
         if (h.image)  vkDestroyImage(gDevice, h.image, nullptr);
         if (h.memory) vkFreeMemory(gDevice, h.memory, nullptr);
     }
+    destroySessionUi();
     if (gHudPool)      vkDestroyDescriptorPool(gDevice, gHudPool, nullptr);
     if (gHudSetLayout) vkDestroyDescriptorSetLayout(gDevice, gHudSetLayout, nullptr);
     if (gHudSampler)   vkDestroySampler(gDevice, gHudSampler, nullptr);
@@ -2152,23 +1746,8 @@ void cleanup() {
     if (gSkyPipeline)    vkDestroyPipeline(gDevice, gSkyPipeline, nullptr);
     if (gSkyLayout)      vkDestroyPipelineLayout(gDevice, gSkyLayout, nullptr);
     if (gOutlinePipeline) vkDestroyPipeline(gDevice, gOutlinePipeline, nullptr);
-    if (gSkinPipeline)   vkDestroyPipeline(gDevice, gSkinPipeline, nullptr);
-    if (gSkinLayout)     vkDestroyPipelineLayout(gDevice, gSkinLayout, nullptr);
-    if (gSkinSetLayout)  vkDestroyDescriptorSetLayout(gDevice, gSkinSetLayout, nullptr);
-    if (gSkinTexSetLayout) vkDestroyDescriptorSetLayout(gDevice, gSkinTexSetLayout, nullptr);
-    if (gSkinTexView)    vkDestroyImageView(gDevice, gSkinTexView, nullptr);
-    if (gSkinTexImg)     vkDestroyImage(gDevice, gSkinTexImg, nullptr);
-    if (gSkinTexMem)     vkFreeMemory(gDevice, gSkinTexMem, nullptr);
-    if (gSkinPool)       vkDestroyDescriptorPool(gDevice, gSkinPool, nullptr);
-    for (uint32_t f = 0; f < kFramesInFlight; ++f) {
-        if (gJointBuf[f]) vkDestroyBuffer(gDevice, gJointBuf[f], nullptr);
-        if (gJointMem[f]) vkFreeMemory(gDevice, gJointMem[f], nullptr);
-    }
-    if (gSkinVB) vkDestroyBuffer(gDevice, gSkinVB, nullptr);
-    if (gSkinVM) vkFreeMemory(gDevice, gSkinVM, nullptr);
-    if (gSkinIB) vkDestroyBuffer(gDevice, gSkinIB, nullptr);
-    if (gSkinIM) vkFreeMemory(gDevice, gSkinIM, nullptr);
-    rme::gltfFree(gGltf);
+    destroySkinResources();
+    destroyAoResources();
     if (gBrightPipe)    vkDestroyPipeline(gDevice, gBrightPipe, nullptr);
     if (gBlurPipe)      vkDestroyPipeline(gDevice, gBlurPipe, nullptr);
     if (gCompositePipe) vkDestroyPipeline(gDevice, gCompositePipe, nullptr);
@@ -2188,7 +1767,6 @@ void cleanup() {
     if (gInstance)   vkDestroyInstance(gInstance, nullptr);
 }
 
-bool keyDown(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
 
 } // namespace
@@ -2198,9 +1776,11 @@ int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     HINSTANCE hInst = GetModuleHandle(nullptr);
     createWindow(hInst);
+    createInput();
     createInstance(); createSurface(hInst); pickPhysicalDevice(); pickSampleCount(); createDevice();
     createSwapchain(); createMsaaAndDepth(); createRenderPass(); createFramebuffers();
-    buildLevel(); createLevelBuffers(); createCommandsAndSync();
+    createCommandsAndSync(); buildLevel(); createLevelBuffers();
+    if (!gGpuProfiler.init(gPhys, gDevice, gGfxFamily)) { cleanup(); return 1; }
     createAvatarBuffers();
     createShadowResources();    // before albedo — albedo set binding 1 samples the shadow map
     createAlbedoTexture();      // before createPipeline — vertex pipeline layout needs gAlbedoSetLayout
@@ -2209,8 +1789,10 @@ int main() {
     createOutlinePipeline();    // cel outline (reuses gPipelineLayout)
     createSkinDemo();           // GPU skinning system + procedurally-rigged test mesh
     createPostResources();      // bloom + composite pipelines (need gBloomPass/gCompositePass)
-    writePostDescriptors();     // point post sets at the scene/bloom image views
+    createAoResources();
+    writePostDescriptors();     // point post sets at the scene/bloom/AO image views
     createHud(); createHudPipeline();
+    createSessionAudio();
     createMeshResources();
     createProps();              // textured RenderWare props (.dff + .txd)
 
@@ -2250,33 +1832,42 @@ int main() {
     const bool  gShotOver  = []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "over") == 0; }();
     const bool  gShotCar   = []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "car")  == 0; }();
     const uint64_t kShotFrame = 45;
+    const char* runEnv = std::getenv("RME_RUN_SECONDS");
+    const float runSeconds = runEnv ? std::max(0.0f, float(std::atof(runEnv))) : 0.0f;
+    const char* fixedEnv = std::getenv("RME_FIXED_TIME");
+    const bool fixedCamera = std::getenv("RME_SHOT_CAM") != nullptr;
     gCapturePath = gShotPath;
+    if(const char* shadows=std::getenv("RME_SHADOWS"))gShadows=std::strcmp(shadows,"0")!=0;
     if (const char* p = std::getenv("RME_PBR")) gPBR = (p[0] != '0');   // comparison override
 
     auto t0 = std::chrono::high_resolution_clock::now();
     auto last = t0, lastReport = t0; uint64_t frames = 0;
 
+    rme::FixedStep simulation;
+    float gameplayTime=0;
+    if(const char* menu=std::getenv("RME_MENU"))gMenuOpen=std::strcmp(menu,"1")==0;
     while (!gQuit) {
         MSG m; while (PeekMessage(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessage(&m); }
         if (gQuit) break;
         auto now = std::chrono::high_resolution_clock::now();
         float dt = std::chrono::duration<float>(now - last).count(); last = now;
         float t  = std::chrono::duration<float>(now - t0).count();
-        gAnimTime = t;                       // drives procedural skinning
+        if (runSeconds > 0.0f && t >= runSeconds) break;
+        if (fixedEnv) t = float(std::atof(fixedEnv));
+        if(!gMenuOpen)gameplayTime+=dt;
+        gAnimTime = fixedEnv?t:gameplayTime;
+        processSessionRequests();
 
-        // --- v0.8 input -> player controller (replaces inline fly logic) ---
-        rme::InputState in;
-        in.set(rme::Key::Forward,     keyDown('W'));
-        in.set(rme::Key::Back,        keyDown('S'));
-        in.set(rme::Key::StrafeLeft,  keyDown('A'));
-        in.set(rme::Key::StrafeRight, keyDown('D'));
-        in.set(rme::Key::Up,          keyDown('E'));
-        in.set(rme::Key::Down,        keyDown('Q'));
-        in.set(rme::Key::LookLeft,    keyDown(VK_LEFT));
-        in.set(rme::Key::LookRight,   keyDown(VK_RIGHT));
-        in.set(rme::Key::LookUp,      keyDown(VK_UP));
-        in.set(rme::Key::LookDown,    keyDown(VK_DOWN));
-        gPlayer.update(in, dt);
+        const rme::InputState in = gMenuOpen?rme::InputState{}:pollInput();
+        if (in.wasPressed(rme::Key::ToggleFly)) gPlayer.fly = !gPlayer.fly;
+        if (in.wasPressed(rme::Key::ToggleView)) gThirdPerson = !gThirdPerson;
+        if (in.wasPressed(rme::Key::NextAnimation) && gGltfAnimCount>0) {
+            gGltfAnim=(gGltfAnim+1)%gGltfAnimCount;
+            std::printf("[anim] crossfade to clip %d/%d\n",gGltfAnim,gGltfAnimCount);
+        }
+        gPlayer.moveSpeed = in.active(rme::Key::Sprint) ? 6.0f : 3.0f;
+        simulation.advance(gMenuOpen?0:dt,[&](float step) {
+        gPlayer.update(in,step);
 
         // --- v0.9 collision (walk mode): ground clamp + push out of every level
         //     collider (walls / crates / props), then test the goal trigger. ---
@@ -2302,15 +1893,18 @@ int main() {
             if (gLevelMode) { for (const auto& box : gLevel.colliders) resolve(box); }
             else            { resolve(gCubeAABB); }
             gGrounded = (gPlayer.position.y <= floorEye + 0.01f);
-            if (gLevelMode && !gWin) {
+            if (gLevelMode && gLevel.hasGoal && !gWin) {
                 rme::Sphere ps{gPlayer.position, gPlayer.radius};
                 rme::Vec3 dummy;
                 if (rme::sphereVsAABB(ps, gLevel.goal, dummy)) {
                     gWin = true;
+                    playGoalAudio();
                     std::printf("[game] *** OBJECTIVE COMPLETE - reached the goal pad! ***\n");
                 }
             }
         } else { gGrounded = false; gHitObstacle = false; }
+
+        }); // fixed 120 Hz gameplay/collision tick
 
         // Sync legacy globals used downstream (cone cull, HUD, etc.).
         gEye = gPlayer.position; gYaw = gPlayer.yaw; gPitch = gPlayer.pitch;
@@ -2334,35 +1928,36 @@ int main() {
             camEye.y = std::clamp(camEye.y,  0.5f, 3.0f);
             tgt = gPlayer.position + rme::Vec3{0.0f, 0.4f, 0.0f};
         }
-        if (gShotPath && gShotOver) {            // elevated 3/4 overview for the screenshot
+        if (fixedCamera && gShotOver) {            // elevated 3/4 overview for the screenshot
             camEye = {0.0f, 11.0f, -8.0f};
             tgt    = {0.5f, 0.0f,  1.5f};
         }
-        if (gShotPath && gShotCar) {             // close 3/4 view of the car at origin
+        if (fixedCamera && gShotCar) {             // close 3/4 view of the car at origin
             camEye = {2.8f, 1.1f, 3.0f};
             tgt    = {0.0f, 0.35f, 0.0f};
         }
-        if (gShotPath && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "wheel") == 0; }()) {
+        if (fixedCamera && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "wheel") == 0; }()) {
             camEye = {-2.4f, 0.45f, 2.4f};       // low, close to the front-left wheel/trim
             tgt    = {-0.2f, 0.15f, 1.2f};
         }
-        if (gShotPath && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "skytest") == 0; }()) {
+        if (fixedCamera && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "skytest") == 0; }()) {
             camEye = {0.0f, 1.6f, -3.0f};        // look up & forward to verify sky orientation + sun
             tgt    = {0.35f, 4.6f, 1.5f};
         }
-        if (gShotPath && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "rig") == 0; }()) {
+        if (fixedCamera && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "rig") == 0; }()) {
             camEye = {1.6f, 1.35f, 4.3f};        // side view of the rig at (4.6, 0, 4.3)
             tgt    = {4.6f, 0.55f, 4.3f};
         }
-        if (gShotPath && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "char") == 0; }()) {
+        if (fixedCamera && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "char") == 0; }()) {
             camEye = {-3.7f, 1.92f, 1.95f};      // tight 3/4 portrait of the GIMI character at (-4.5, 0)
             tgt    = {-4.5f, 1.62f, 0.0f};
         }
-        if (gShotPath && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "hero") == 0; }()) {
+        if (fixedCamera && []{ const char* c = std::getenv("RME_SHOT_CAM"); return c && std::strcmp(c, "hero") == 0; }()) {
             camEye = {4.5f, 3.0f, -4.5f};        // high front-3/4 (car front faces -Z), clear of clutter: hood/roof reflect sky
             tgt    = {0.0f, 0.40f, 0.3f};
         }
         rme::Camera cam(camEye, tgt, up, 60.0f * 3.14159265f / 180.0f, aspect, 0.05f, 200.0f);
+        updateAoCamera(cam);
         float vpArr[16]; cam.viewProj(vpArr);
         Matrix viewProj; std::memcpy(&viewProj._11, vpArr, sizeof(vpArr));
         Matrix viewProjInv = viewProj.Invert();   // for the background sky's per-pixel view ray
@@ -2429,7 +2024,8 @@ int main() {
 
         frames++;
         if (std::chrono::duration<float>(now - lastReport).count() >= 1.0f) {
-            gFps = float(frames);
+            gFps = float(frames) / std::chrono::duration<float>(now - lastReport).count();
+            gGpuProfiler.report();
             std::printf("[fps] %llu  mode=%d\n", (unsigned long long)frames, gMode);
             frames = 0; lastReport = now;
         }

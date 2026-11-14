@@ -87,6 +87,25 @@ A real public repo would ship: `vulkan/{vk_viewport.cpp, vk_engine.hpp, viewer_m
 build_viewport_open.bat, shaders/}` + `src|include/rme/{math,geometry,scene,game,physics,debug,input}`
 + tests + offline examples — and would NOT contain `viewer_moat.cpp` or `viewport/*.inc`.
 
+## FrameGraph and RHI state layer
+
+`include/rme/{render,rhi}` and `src/render/FrameGraph.cpp` are open generic engine
+infrastructure. `vulkan/vulkan_rhi.*` implements explicit state barriers for imported
+frame textures; `renderer_frame.cpp` executes the real cached pass graph. See
+`docs/FRAMEGRAPH_RHI.md` for synchronization, cache invalidation and scope limits.
+The renderer still owns allocations and native draw/pipeline/queue operations.
+`src/io/AtomicFile.cpp`, `src/game/SaveGame.cpp`, `src/audio/Audio.cpp` and their public
+headers are also open infrastructure; miniaudio is vendored under MIT-0.
+
+## Renderer modularization update
+
+The open renderer now also contains `renderer_frame.cpp` (frame command recording),
+`renderer_skin.cpp` (skin resources and joint updates), `platform_input.cpp` (Win32 /
+XInput adapter), `gpu_upload.cpp` (static geometry device-local upload), and
+`gpu_profiler.hpp` (opt-in timestamp queries). Both BAT viewers and CMake include the
+new modules. No proprietary page-streaming or MVDG implementation moved across the
+open/core boundary. The public viewer still links `viewer_moat_stub.cpp`.
+
 ## Planned modularization (maintainability)
 
 `vulkan/vk_viewport.cpp` (~1860 lines) should be split into translation units:
@@ -100,3 +119,41 @@ build_viewport_open.bat, shaders/}` + `src|include/rme/{math,geometry,scene,game
 
 This split simultaneously (a) makes the file maintainable and (b) draws the open/core
 line at file granularity so the public viewer can drop `viewer_moat.*`.
+
+## Owned RHI and D3D12
+
+`include/rme/rhi/RenderDevice.hpp` owns the buffer/texture, pipeline/binding,
+command, queue and fence contracts. `src/rhi/VulkanDevice.cpp` and
+`src/rhi/D3D12Device.cpp` implement them without sharing native API handles.
+Generation-checked resource pools and retained command references cover GPU use.
+`examples/rhi_viewer.cpp` runs the same scene/FrameGraph/HLSL path on either backend;
+`tests/test_render_device.cpp` exercises real rendering, compute and submission.
+The advanced legacy Vulkan viewport remains the effect/runtime regression path;
+its native commands have not all been migrated. See `docs/FRAMEGRAPH_RHI.md`.
+
+## Live2D component
+
+`include/rme/live2d` keeps Cubism types behind a model PImpl and exposes drawable
+geometry/data to `Live2DRenderer`. The renderer uses only the common RHI and
+FrameGraph, with fence-reused UploadRing vertices, static indices, mask targets
+and explicit blend factors. Cubism Core/Framework and optional official Vulkan
+reference are linked from a separately supplied, ignored SDK package. See
+`docs/LIVE2D.md` for tested support and extended-feature boundaries.
+
+## MMD component
+
+`include/rme/mmd` exposes CPU-evaluated model data without native Saba/Bullet
+types. `src/mmd/MmdModel.cpp` adapts PMX/PMD, VMD, IK, morph and physics;
+`MmdRenderer.cpp` uploads dynamic geometry and draws materials/outlines through
+RHI/FrameGraph on Vulkan and D3D12. No OpenGL dependency is introduced. The
+optional CMake component and static asset dispatcher are described in `docs/MMD.md`.
+
+## MME execution
+
+`tools/compile_mme.py` lowers supported legacy FX/SAS to dual-backend shader
+packages. `src/mmd/MmdEffect.cpp` binds object semantics or adds reflected
+postprocess passes to FrameGraph. Runtime source compilation uses an explicit
+Python/DXC process argument vector without a shell. Renderer material overrides
+and post chains share RHI lifetimes and sampler state. `docs/MME.md` records the
+compatibility boundary and measured checks; a complete MME interpreter is still
+unfinished.

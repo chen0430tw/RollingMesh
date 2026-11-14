@@ -4,6 +4,12 @@
 
 本包是对前面 Python 原型、TPSR scaffold、Page/Slice、OPaL/DPA/MVDG 与 CPU Debug Renderer 的一次完整重构。
 
+## 当前开发与验证
+
+最新可执行进度与剩余工作见 [引擎实施清单](docs/ENGINE_ROADMAP.md)。
+GPU 计时、静态几何显存上传、输入映射、固定步长更新与动画混合的使用方式见
+[开发与性能验证](docs/DEVELOPMENT.md)。下文保留早期里程碑说明；功能完成情况以实施清单为准。
+
 ## 当前目标
 
 本包不是完整游戏引擎，不含 Vulkan 主循环。  
@@ -97,3 +103,60 @@ Python 是参考实验层。
 C++20 是引擎本体。  
 GLSL/HLSL 是 GPU 执行层。  
 不要把 Python demo 当成最终运行时，也不要在 v0.1 阶段强行加入完整 Vulkan/FrameGraph/编辑器。
+
+
+## Vulkan / D3D12 common RHI
+
+当前新增的 `RenderDevice` 提供自有缓冲 / 纹理、图形 / 计算管线、绑定、绘制、
+队列与栅栏。公共视口复用现有场景，并用同源 HLSL 分别输出 SPIR-V / DXIL。
+
+```powershell
+cmd /c D:\RollingMesh\build_msvc.bat
+D:\RollingMesh\build_msvc\rhi_viewer.exe --backend=vulkan
+D:\RollingMesh\build_msvc\rhi_viewer.exe --backend=d3d12
+```
+
+`test_render_device.exe vulkan` / `d3d12` 执行真实设备验证。
+公共视口目前为 HDR 场景、基础材质和色调映射；完整效果与可玩运行时仍在旧 Vulkan 视口。
+实施状态、验证方式和后续迁移见 [FrameGraph / RHI](docs/FRAMEGRAPH_RHI.md)。
+
+
+## Live2D
+
+有本地官方 Cubism Native 5-r.5 SDK 时，构建会额外生成 `live2d_viewer.exe`。
+
+```powershell
+D:\RollingMesh\build_msvc\live2d_viewer.exe --backend=d3d12
+D:\RollingMesh\build_msvc\rhi_viewer.exe --backend=d3d12 --live2d
+```
+
+M 切动作、E 切表情、P 切物理，按住鼠标左键控制头部朝向（独立 Live2D 视口）。
+两个后端共用 RHI 动态上传、遮罩和混合绘制。SDK 与样例不入库。
+完整说明及限制见 [Live2D 接入](docs/LIVE2D.md)。
+
+## MMD
+
+CMake 构建已支持 PMX/PMD 模型、VMD 动作、IK、morph 与 Bullet 物理，
+两个 RHI 后端共用贴图、卡通材质和描边绘制。
+
+```powershell
+python tools/fetch_mmd_assets.py
+D:\RollingMesh\build_msvc\mmd_viewer.exe --backend=d3d12
+D:\RollingMesh\build_msvc\rhi_viewer.exe --backend=d3d12 --mmd
+```
+
+默认样例为作者发布的 Gene；资产保持忽略，保留作者许可与署名。
+CPU 蒙皮实现、运行参数、验证结果及边界见 [MMD 接入](docs/MMD.md)。
+
+## MME effects
+
+MMD 视口和通用 RHI 场景已支持一部分 MME `.fx` 物体/后处理效果：
+
+```powershell
+D:\RollingMesh\build_msvc\mmd_viewer.exe --backend=d3d12 --material-fx --mme
+D:\RollingMesh\build_msvc\rhi_viewer.exe --backend=vulkan --mmd --material-fx --mme
+```
+
+支持直接 `.fx` 导入、效果串联、参数调整、材质语义和多 pass 渲染目标。
+真实 MME FXAA 已用于双后端验证。完整 MME/Ray-MMD 兼容尚未完成；
+支持范围、第三方许可与测试证据见 [MME](docs/MME.md)。

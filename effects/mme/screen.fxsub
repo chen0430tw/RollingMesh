@@ -1,0 +1,9 @@
+// RME original MME/SAS postprocess fixture. Shared screen-quad convention.
+struct ScreenOutput { float4 position:POSITION; float2 uv:TEXCOORD0; };
+ScreenOutput ScreenVS(float4 position:POSITION, float4 uv:TEXCOORD0) {
+    ScreenOutput o; o.position=position; o.uv=uv.xy; return o;
+}
+float2 ViewportSize : VIEWPORTPIXELSIZE;
+const float4 ClearColor=float4(0,0,0,0);
+const float ClearDepth=1;
+float Script:STANDARDSGLOBAL < string ScriptClass="scene"; string ScriptOrder="postprocess"; string ScriptOutput="color"; > = 0.8;

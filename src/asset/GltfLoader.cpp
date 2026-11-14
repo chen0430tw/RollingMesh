@@ -14,6 +14,8 @@
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
+#define STBI_ONLY_BMP
+#define STBI_ONLY_TGA
 #include "../../third_party/stb/stb_image.h"
 
 namespace rme {
@@ -38,6 +40,8 @@ struct GltfImpl {
     cgltf_skin*               skin = nullptr;
     std::vector<cgltf_node*>  jointNodes;     // skin joints, in JOINTS_0 index order
     std::vector<float>        invBind;         // 16 * numJoints, column-major
+    struct Pose { float t[3], q[4], s[3]; };
+    std::vector<Pose> bindPose;
 };
 
 const cgltf_attribute* findAttr(const cgltf_primitive* p, cgltf_attribute_type t) {
@@ -104,6 +108,11 @@ GltfModel loadGltf(const std::string& path) {
     // Skin: joints + inverse bind matrices (column-major).
     GltfImpl* impl = new GltfImpl();
     impl->data = data; impl->skin = skin;
+    impl->bindPose.resize(data->nodes_count);
+    for (cgltf_size i = 0; i < data->nodes_count; ++i) {
+        auto& p = impl->bindPose[i]; const auto& n = data->nodes[i];
+        std::copy_n(n.translation, 3, p.t); std::copy_n(n.rotation, 4, p.q); std::copy_n(n.scale, 3, p.s);
+    }
     int nj = int(skin->joints_count);
     model.numJoints = nj;
     impl->jointNodes.resize(nj);
@@ -133,7 +142,10 @@ GltfModel loadGltf(const std::string& path) {
         const cgltf_animation* a = &data->animations[0];
         for (cgltf_size s = 0; s < a->samplers_count; ++s) {
             const cgltf_accessor* in = a->samplers[s].input;
-            if (in && in->has_max) dur = std::max(dur, in->max[0]);
+            if (in && in->count) {
+                float last=0;cgltf_accessor_read_float(in,in->count-1,&last,1);
+                dur=std::max(dur,last);
+            }
         }
         model.animDuration = dur;
     }
@@ -170,77 +182,108 @@ void gltfFree(GltfModel& m) {
     if (m.impl) { GltfImpl* impl = static_cast<GltfImpl*>(m.impl); cgltf_free(impl->data); delete impl; m.impl = nullptr; }
 }
 
-void gltfPose(const GltfModel& m, float t, int anim, float* outJoints,
-              float scale, float ox, float oy, float oz) {
-    const GltfImpl* impl = static_cast<const GltfImpl*>(m.impl);
-    if (!impl) return;
-    cgltf_data* data = impl->data;
-
-    // 1. Sample the animation channels into the nodes' TRS.
-    if (anim >= 0 && anim < int(data->animations_count)) {
-        const cgltf_animation* a = &data->animations[anim];
-        float dur = 0.0f;                                   // this clip's own duration
-        for (cgltf_size s = 0; s < a->samplers_count; ++s)
-            if (a->samplers[s].input && a->samplers[s].input->has_max)
-                dur = std::max(dur, a->samplers[s].input->max[0]);
-        float tt = (dur > 1e-4f) ? std::fmod(t, dur) : 0.0f;
-        for (cgltf_size c = 0; c < a->channels_count; ++c) {
-            const cgltf_animation_channel* ch = &a->channels[c];
-            const cgltf_animation_sampler* sm = ch->sampler;
-            if (!ch->target_node || !sm || !sm->input || !sm->output) continue;
-            cgltf_size n = sm->input->count;
-            // find keyframe interval [k, k+1] for tt
-            float t0 = 0, t1 = 0; cgltf_size k = 0;
-            cgltf_accessor_read_float(sm->input, 0, &t0, 1);
-            cgltf_size last = n - 1;
-            float tlast; cgltf_accessor_read_float(sm->input, last, &tlast, 1);
-            float frac = 0.0f;
-            if (tt <= t0) { k = 0; frac = 0; }
-            else if (tt >= tlast) { k = (last > 0) ? last - 1 : 0; frac = 1.0f; }
-            else {
-                for (cgltf_size i = 0; i + 1 < n; ++i) {
-                    float ti, tj; cgltf_accessor_read_float(sm->input, i, &ti, 1);
-                    cgltf_accessor_read_float(sm->input, i+1, &tj, 1);
-                    if (tt >= ti && tt <= tj) { k = i; frac = (tj > ti) ? (tt - ti)/(tj - ti) : 0.0f; break; }
-                }
-            }
-            if (sm->interpolation == cgltf_interpolation_type_step) frac = 0.0f;
-            cgltf_node* nd = ch->target_node;
-            if (ch->target_path == cgltf_animation_path_type_translation ||
-                ch->target_path == cgltf_animation_path_type_scale) {
-                float v0[3], v1[3];
-                cgltf_accessor_read_float(sm->output, k, v0, 3);
-                cgltf_accessor_read_float(sm->output, (k+1<n)?k+1:k, v1, 3);
-                float out3[3] = { v0[0]+(v1[0]-v0[0])*frac, v0[1]+(v1[1]-v0[1])*frac, v0[2]+(v1[2]-v0[2])*frac };
-                if (ch->target_path == cgltf_animation_path_type_translation) { nd->translation[0]=out3[0]; nd->translation[1]=out3[1]; nd->translation[2]=out3[2]; nd->has_translation=1; }
-                else { nd->scale[0]=out3[0]; nd->scale[1]=out3[1]; nd->scale[2]=out3[2]; nd->has_scale=1; }
-            } else if (ch->target_path == cgltf_animation_path_type_rotation) {
-                float q0[4], q1[4];
-                cgltf_accessor_read_float(sm->output, k, q0, 4);
-                cgltf_accessor_read_float(sm->output, (k+1<n)?k+1:k, q1, 4);
-                float dot = q0[0]*q1[0]+q0[1]*q1[1]+q0[2]*q1[2]+q0[3]*q1[3];
-                if (dot < 0) { for (int e=0;e<4;++e) q1[e] = -q1[e]; }   // shortest path
-                float q[4]; for (int e=0;e<4;++e) q[e] = q0[e]+(q1[e]-q0[e])*frac;  // nlerp
-                float len = std::sqrt(q[0]*q[0]+q[1]*q[1]+q[2]*q[2]+q[3]*q[3]);
-                if (len > 1e-6f) for (int e=0;e<4;++e) q[e] /= len;
-                nd->rotation[0]=q[0]; nd->rotation[1]=q[1]; nd->rotation[2]=q[2]; nd->rotation[3]=q[3]; nd->has_rotation=1;
-            }
-        }
+namespace {
+void normalizeQuat(float* q) {
+    float len = std::sqrt(q[0]*q[0]+q[1]*q[1]+q[2]*q[2]+q[3]*q[3]);
+    if (len > 1e-8f) for (int k=0;k<4;++k) q[k] /= len;
+    else { q[0]=q[1]=q[2]=0; q[3]=1; }
+}
+void slerp(const float* a, const float* b, float t, float* out) {
+    float dot = 0; for (int k=0;k<4;++k) dot += a[k]*b[k];
+    float sign = dot < 0 ? -1.0f : 1.0f;
+    dot = std::clamp(dot*sign, 0.0f, 1.0f);
+    float wa=1-t, wb=t;
+    if (dot < 0.9995f) {
+        float theta=std::acos(dot), denom=std::sin(theta);
+        wa=std::sin((1-t)*theta)/denom; wb=std::sin(t*theta)/denom;
     }
-
-    // 2. placement = scale then translate (column-major).
-    float place[16]; mat4Identity(place);
-    place[0]=scale; place[5]=scale; place[10]=scale;
-    place[12]=ox; place[13]=oy; place[14]=oz;
-
-    // 3. jointMatrix = placement * worldJoint * invBind  (column-major).
-    for (int j = 0; j < m.numJoints; ++j) {
-        float world[16]; cgltf_node_transform_world(impl->jointNodes[j], world);
-        float tmp[16], jm[16];
-        mat4Mul(world, &impl->invBind[size_t(j)*16], tmp);   // world * invBind
-        mat4Mul(place, tmp, jm);                              // placement * (world*invBind)
-        std::memcpy(outJoints + size_t(j)*16, jm, 64);
+    for (int k=0;k<4;++k) out[k]=wa*a[k]+wb*sign*b[k];
+    normalizeQuat(out);
+}
+float duration(const cgltf_animation& anim) {
+    float dur = 0;
+    for (cgltf_size i=0;i<anim.samplers_count;++i) {
+        auto input=anim.samplers[i].input;
+        if (!input || !input->count) continue;
+        float last=0; cgltf_accessor_read_float(input,input->count-1,&last,1);
+        dur=std::max(dur,last);
+    }
+    return dur;
+}
+std::vector<GltfImpl::Pose> sample(const GltfImpl& impl, int clip, float time) {
+    auto pose=impl.bindPose; // Reset every unanimated channel to its bind transform.
+    if (clip<0 || clip>=int(impl.data->animations_count)) return pose;
+    const auto& anim=impl.data->animations[clip];
+    float dur=duration(anim);
+    float tt=dur>1e-6f ? std::fmod(time,dur) : 0;
+    if (tt<0) tt+=dur;
+    for (cgltf_size i=0;i<anim.channels_count;++i) {
+        const auto& ch=anim.channels[i]; auto sm=ch.sampler;
+        if (!ch.target_node || !sm || !sm->input || !sm->output || !sm->input->count) continue;
+        if (ch.target_path==cgltf_animation_path_type_weights) continue; // morph targets not supported
+        int components=ch.target_path==cgltf_animation_path_type_rotation ? 4 : 3;
+        cgltf_size count=sm->input->count;
+        bool cubic=sm->interpolation==cgltf_interpolation_type_cubic_spline;
+        if (sm->output->count < count*(cubic?3:1)) continue;
+        // Upper-bound binary search; STEP at the final key must return that key.
+        cgltf_size lo=0,hi=count;
+        while (lo<hi) {
+            cgltf_size mid=(lo+hi)/2; float key=0;
+            cgltf_accessor_read_float(sm->input,mid,&key,1);
+            if (key<=tt) lo=mid+1; else hi=mid;
+        }
+        cgltf_size k=lo ? lo-1 : 0, next=std::min(k+1,count-1);
+        float ta=0,tb=0; cgltf_accessor_read_float(sm->input,k,&ta,1);cgltf_accessor_read_float(sm->input,next,&tb,1);
+        float u=tb>ta ? std::clamp((tt-ta)/(tb-ta),0.0f,1.0f) : 0;
+        float a[4]{},b[4]{},out[4]{};
+        cgltf_accessor_read_float(sm->output,cubic?k*3+1:k,a,components);
+        cgltf_accessor_read_float(sm->output,cubic?next*3+1:next,b,components);
+        if (sm->interpolation==cgltf_interpolation_type_step) std::copy_n(a,components,out);
+        else if (cubic) {
+            float tangentA[4]{},tangentB[4]{};
+            cgltf_accessor_read_float(sm->output,k*3+2,tangentA,components);
+            cgltf_accessor_read_float(sm->output,next*3,tangentB,components);
+            float u2=u*u,u3=u2*u,dt=tb-ta;
+            for (int e=0;e<components;++e)
+                out[e]=(2*u3-3*u2+1)*a[e]+(u3-2*u2+u)*dt*tangentA[e]
+                      +(-2*u3+3*u2)*b[e]+(u3-u2)*dt*tangentB[e];
+        } else if (components==4) slerp(a,b,u,out);
+        else for (int e=0;e<components;++e) out[e]=a[e]+(b[e]-a[e])*u;
+        if (components==4) normalizeQuat(out);
+        size_t node=size_t(ch.target_node-impl.data->nodes);
+        if (ch.target_path==cgltf_animation_path_type_translation) std::copy_n(out,3,pose[node].t);
+        else if (ch.target_path==cgltf_animation_path_type_scale) std::copy_n(out,3,pose[node].s);
+        else if (ch.target_path==cgltf_animation_path_type_rotation) std::copy_n(out,4,pose[node].q);
+    }
+    return pose;
+}
+}
+void gltfPoseBlend(const GltfModel& m, float sourceTime, int sourceClip,
+                   float targetTime, int targetClip, float alpha, float* outJoints,
+                   float scale, float ox, float oy, float oz) {
+    auto impl=static_cast<GltfImpl*>(m.impl);
+    if (!impl || !outJoints) return;
+    alpha=std::clamp(alpha,0.0f,1.0f);
+    auto from=sample(*impl,sourceClip,sourceTime);
+    auto to=alpha>0 ? sample(*impl,targetClip,targetTime) : from;
+    for (cgltf_size i=0;i<impl->data->nodes_count;++i) {
+        auto& n=impl->data->nodes[i];
+        for (int k=0;k<3;++k) {
+            n.translation[k]=from[i].t[k]+(to[i].t[k]-from[i].t[k])*alpha;
+            n.scale[k]=from[i].s[k]+(to[i].s[k]-from[i].s[k])*alpha;
+        }
+        slerp(from[i].q,to[i].q,alpha,n.rotation);
+        n.has_translation=n.has_rotation=n.has_scale=1;
+    }
+    float place[16];mat4Identity(place);place[0]=place[5]=place[10]=scale;
+    place[12]=ox;place[13]=oy;place[14]=oz;
+    for (int j=0;j<m.numJoints;++j) {
+        float world[16],tmp[16]; cgltf_node_transform_world(impl->jointNodes[j],world);
+        mat4Mul(world,&impl->invBind[size_t(j)*16],tmp);
+        mat4Mul(place,tmp,outJoints+size_t(j)*16);
     }
 }
-
+void gltfPose(const GltfModel& m,float time,int clip,float* outJoints,float scale,float ox,float oy,float oz) {
+    gltfPoseBlend(m,time,clip,time,clip,0,outJoints,scale,ox,oy,oz);
+}
 } // namespace rme

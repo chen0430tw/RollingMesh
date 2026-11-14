@@ -13,6 +13,9 @@
 #include "../../third_party/bcdec/bcdec.h"   // public-domain BC1/3/7 block decoder
 
 namespace rme {
+#ifdef RME_HAS_MMD
+Mesh loadMmdMesh(const std::string& path);
+#endif
 
 static std::string extLower(const std::string& path) {
     auto dot = path.find_last_of('.');
@@ -24,6 +27,9 @@ static std::string extLower(const std::string& path) {
 Mesh loadModelAsset(const std::string& path) {
     std::string e = extLower(path);
     if (e == "obj") return loadObj(path);
+#ifdef RME_HAS_MMD
+    if (e == "pmx" || e == "pmd") return loadMmdMesh(path);
+#endif
     if (e == "dff") return loadDff(path);
     std::printf("[asset] unsupported model format '.%s' (%s)\n", e.c_str(), path.c_str());
     return {};
