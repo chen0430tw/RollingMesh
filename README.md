@@ -1,19 +1,50 @@
-# RollingMesh Engine（RME）Refactored Core v0.1
+# RollingMesh Engine（RME）
 
-**RollingMesh Engine（RME）** 是一个以虚拟几何、Page/Slice 驻留、MVDG 多取景稀释网格、DPA 画面稀释比例分配、Meshlet/Cluster 调试渲染与 K-reflection/TPSR 局部反射为核心的 C++20 引擎原型。
+**RollingMesh Engine（RME）** 是一个采用 **TM-AMTS 动态蒙皮几何分析与渲染光谱（Rendering Spectrum，RS）技术**的 C++20 游戏引擎与编辑器原型。当前以 Windows 上的 **Vulkan / Direct3D 12 双后端**运行，集成 Mono/C# 脚本编辑、Niagara Sparks 风格 GPU 火花粒子，以及游戏主机开发机风格的独立实时预览窗口。
 
-本包是对前面 Python 原型、TPSR scaffold、Page/Slice、OPaL/DPA/MVDG 与 CPU Debug Renderer 的一次完整重构。
+RME 保留虚拟几何、Page/Slice 驻留、MVDG 多取景稀释网格、DPA 画面稀释比例分配、Meshlet/Cluster 与 K-reflection/TPSR 实验管线，并通过公共 RHI、FrameGraph 和 Studio 编辑器组织场景、资产、动画与视觉效果。
+
+## 主要技术特色
+
+| 技术 | RME 中的实现 |
+|---|---|
+| **TM-AMTS 动态蒙皮** | 在骨骼蒙皮结果上计算三角网格面积、局部度量与主应变，结合邻面弯曲、接触检测和可选曲率弹性修正；几何变化可驱动 RS 材质／介质响应。[动态网格](docs/TM_AMTS.md) · [曲率弹性](docs/ELASTIC_SURFACE.md) |
+| **渲染光谱（RS）** | 提供视觉风格预设、横向滑条与精确数值输入、三段 RGB 调色盘和可编辑光源；DPFMS 将网格采样为粒子密度场，实现实时折射、吸收与单次散射，并与 TM-AMTS 耦合。[光谱与调色](docs/RENDERING_SPECTRUM.md) · [空间光学](docs/RS_OPTICS.md) |
+| **Unity 风格的 Mono/C# 脚本编辑** | 采用 Mono 嵌入式运行时，自建引擎内 C# 编辑器，支持后台编译、运行诊断、暂停／停止和程序集热替换；开发流程参考 Unity 的 C#／Mono 脚本体验。[脚本编辑器](docs/MONO_EDITOR.md) |
+| **虚幻引擎 Niagara Sparks 风格火花** | 参考 Unreal Engine Niagara 的 Sparks 方案，在 RME 原生 GPU 粒子管线中实现火花喷泉、中心爆发和烟雾，支持重力、阻力、反弹及动态蒙皮网格碰撞。[GPU Sparks](docs/SPARKS.md) |
+| **游戏主机开发机风格预览窗口** | 借鉴开发机的独立画面预览工作方式，使用同一 GPU 设备的第二交换链显示最终渲染结果；支持命令行开关、视角参数、鼠标和手柄控制。主窗口与预览共享场景及相机。[预览窗口](docs/PREVIEW.md) |
+
+Mono 是实际集成的脚本运行时；Unity、Unreal Niagara 与游戏主机开发机分别作为工作流、特效方案和预览交互的设计参考。当前构建与验证平台为 Windows／Vulkan／D3D12；光学近似、采样精度及各模块支持范围见上方专项文档。
+
+## Studio 快速启动
+
+在当前 Windows/MSVC 开发环境中，从仓库根目录运行：
+
+```powershell
+cmd /c build_msvc.bat
+
+# D3D12 编辑器：资产、场景、动画、粒子、光源、光谱与调色盘
+.\build_msvc\rhi_viewer.exe --backend=d3d12 --gui --stream
+
+# Vulkan 编辑器
+.\build_msvc\rhi_viewer.exe --backend=vulkan --gui
+
+# 开发机风格的独立预览，设置初始水平角和仰角
+.\build_msvc\rhi_viewer.exe --backend=d3d12 --preview-only --preview-yaw=30 --preview-pitch=15
+```
+
+Studio 使用 [`.rmeproj` 项目文件](docs/PROJECTS.md) 保存并恢复场景编辑状态；支持 Ctrl+S 保存、Ctrl+Shift+S 另存为、Ctrl+O 打开。F7 切换独立预览，F8 显示／隐藏编辑区。场景支持鼠标框选、直接拖动模型和预制套装摆放。
 
 ## 当前开发与验证
 
 最新可执行进度与剩余工作见 [引擎实施清单](docs/ENGINE_ROADMAP.md)。
 GPU 计时、静态几何显存上传、输入映射、固定步长更新与动画混合的使用方式见
-[开发与性能验证](docs/DEVELOPMENT.md)。下文保留早期里程碑说明；功能完成情况以实施清单为准。
+[开发与性能验证](docs/DEVELOPMENT.md)。下文同时保留早期 CPU 里程碑；当前功能及实现边界以专项文档、代码和验证结果为准。
 
-## 当前目标
+## 早期 CPU 核心里程碑（历史）
 
-本包不是完整游戏引擎，不含 Vulkan 主循环。  
-当前里程碑是：
+以下记录最初的 CPU Debug Renderer 重构目标。当前项目已扩展为包含 Vulkan／D3D12 主循环、FrameGraph 与 Studio 的引擎原型。
+早期里程碑为：
 
 > **RME v0.1 / v0.2：可编译的 C++ CPU Debug Renderer + K-reflection/TPSR + DPA/Page/Slice 数据结构。**
 
@@ -24,10 +55,16 @@ include/rme/math/            Vec / Mat / Camera (LookAt + perspective)
 include/rme/geometry/        Mesh / Cluster / Page / Slice / DPA types
 include/rme/reflection/      KReflectPacket / TPSR
 include/rme/debug/           CPU image + rasterizer + 5x7 bitmap font
+include/rme/rhi/             Vulkan / D3D12 resource, pipeline and submission interfaces
+include/rme/render/          FrameGraph / Rendering Spectrum / lighting / particle-field optics
+include/rme/physics/         TM-AMTS dynamic surfaces / contact / curvature elasticity
+include/rme/editor/          Projects / assets / placement / prefabs
+include/rme/platform/        Studio / preview window / input
+include/rme/mmd/             MMD model / animation / renderer
 src/                         Implementations
 examples/                    runnable demo programs
-tests/                       minimal CPU tests
-shaders/                     GLSL skeleton
+tests/                       CPU / GPU / native GUI regression tests
+shaders/                     GLSL / shared HLSL shaders
 docs/                        whitepaper + Claude/Codex guide
 prototypes/python/           Python reference generators
 third_party/directxmath/     DirectXMath + SimpleMath (MIT, vendored, see local README)
@@ -102,7 +139,7 @@ RME = VirtualGeometry + MVDG + DPA + PageResidency + MeshletCulling + KReflectio
 Python 是参考实验层。  
 C++20 是引擎本体。  
 GLSL/HLSL 是 GPU 执行层。  
-不要把 Python demo 当成最终运行时，也不要在 v0.1 阶段强行加入完整 Vulkan/FrameGraph/编辑器。
+Python demo 用于参考实验；早期 CPU 示例保留独立入口，当前 GPU 运行时与 Studio 使用公共 RHI 和 FrameGraph。
 
 
 ## Vulkan / D3D12 common RHI
@@ -117,7 +154,7 @@ D:\RollingMesh\build_msvc\rhi_viewer.exe --backend=d3d12
 ```
 
 `test_render_device.exe vulkan` / `d3d12` 执行真实设备验证。
-公共视口目前为 HDR 场景、基础材质和色调映射；完整效果与可玩运行时仍在旧 Vulkan 视口。
+公共视口已接入 HDR 场景、材质与色调映射、MMD/MME、GPU 粒子、RS 空间光学及 Studio；旧 Vulkan 视口保留原有的可玩演示和渲染实验。
 实施状态、验证方式和后续迁移见 [FrameGraph / RHI](docs/FRAMEGRAPH_RHI.md)。
 
 
