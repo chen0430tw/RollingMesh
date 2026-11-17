@@ -33,4 +33,22 @@ class CompilerTests(unittest.TestCase):
   with self.assertRaises(EffectError):self.model(SOURCE.replace('> = 0.8;', '= 0.8;',1))
  def test_lexical_string_comments(self):
   s=uncomment('"//not-comment" /* { } */ { "}" }');self.assertIn('"//not-comment"',s);start=s.index('{');self.assertEqual(close(s,start,'{','}'),len(s)-1)
+ def test_control_binding(self):
+  m=self.model(SOURCE+'\nfloat Light:CONTROLOBJECT<string name="ray_controller.pmx";string item="SunLight+";>;')
+  p=m.constants[-1];self.assertEqual(p['control']['object'],'ray_controller.pmx');self.assertEqual(p['control']['item'],'SunLight+')
+ def test_controller_name_required(self):
+  with self.assertRaisesRegex(EffectError,'requires name'):self.model(SOURCE+'\nfloat Light:CONTROLOBJECT<string item="SunLight+";>;')
+ def mrt_source(self):
+  import re
+  upstream=(ROOT/'third_party/ray_mmd/gbuffer.fxsub').read_text()
+  struct=re.search(r'struct GbufferParam\s*\{[\s\S]*?\};',upstream)[0]
+  return (ROOT/'effects/mme/mrt_gbuffer.fx').read_text(encoding='utf-8-sig').replace('#include "screen.fxsub"',SCREEN).replace('#include "ray_gbuffer_layout.fxsub"',struct)
+ def test_mrt_outputs(self):
+  m=self.model(self.mrt_source());self.assertEqual(m.steps[0]['targets'],['A','B','C','D']);self.assertIn('SV_Target3',m.hlsl(m.steps[0]))
+ def test_mrt_slot_hole(self):
+  with self.assertRaisesRegex(EffectError,'contiguous'):self.model(self.mrt_source().replace('RenderColorTarget2=C;',''))
+ def test_duplicate_mrt_attachment(self):
+  with self.assertRaisesRegex(EffectError,'Duplicate MRT'):self.model(self.mrt_source().replace('RenderColorTarget2=C;','RenderColorTarget2=B;'))
+ def test_mrt_output_count(self):
+  with self.assertRaisesRegex(EffectError,'output count'):self.model(self.mrt_source().replace('RenderColorTarget3=D;','').replace('RenderColorTarget3=;',''))
 if __name__=='__main__':unittest.main()

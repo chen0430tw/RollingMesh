@@ -138,15 +138,19 @@ These are execution and numerical checks plus cross-backend agreement, not a
 pixel-accuracy comparison against original MMD/MME. Agreement between two RME
 backends alone does not establish that every SAS detail matches MME.
 
+## MRT, offscreen and control-object extension
+
+Implemented: four-color MRT, DefaultEffect-mapped offscreen geometry redraw,
+shared output dependencies and live CONTROLOBJECT scalar/vector/matrix data.
+See [offscreen execution](MME_OFFSCREEN.md) for APIs, limits and evidence.
+
 ## Remaining compatibility work
 
 The following are explicitly unfinished, and effects requiring them fail rather
 than silently pretending to work:
 
-- General `OFFSCREENRENDERTARGET` object re-rendering, effect mapping/`.emm`,
-  multi-render-target G-buffers and arbitrary nested/looping Script execution.
-- Self-shadow/shadow-map effects, camera/light tracks, controller/accessory/bone
-  parameters (`CONTROLOBJECT`) and object-selection/visibility scripts.
+- Full per-material effect mapping/`.emm` and arbitrary nested/looping Script execution.
+- Self-shadow/shadow-map effects, camera/light tracks and general accessory imports.
 - External effect texture resources, cube/volume/animated textures and separate
   sampler configurations. Current object textures come from model materials.
 - Arbitrary shader IO arrays, overloaded helpers, uniform entry-point arguments,

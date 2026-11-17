@@ -1,0 +1,5 @@
+// Unmodified Ray-MMD GbufferParam and encode/decode functions, with their required math globals.
+#define MIDPOINT_8_BIT (127.0/255.0)
+#define pow2(x) ((x)*(x))
+static const float4x4 matProjectInverse=float4x4(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1);
+#include "../../third_party/ray_mmd/gbuffer.fxsub"

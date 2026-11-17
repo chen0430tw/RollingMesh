@@ -64,3 +64,16 @@ CubismSdkForNative-*/
 __pycache__/
 *.py[cod]
 out/*.txt
+
+# Project-local binary toolchains (Mono SDK extraction)
+out/toolchains/
+
+# Runtime C# workspace, recovery drafts and compilation snapshots
+out/scripts/
+out/script_cache/
+
+# Content-addressed local shader bytecode cache
+out/shader_cache/
+
+# Local editor projects and referenced user content
+out/editor_project/

@@ -157,3 +157,9 @@ Python/DXC process argument vector without a shell. Renderer material overrides
 and post chains share RHI lifetimes and sampler state. `docs/MME.md` records the
 compatibility boundary and measured checks; a complete MME interpreter is still
 unfinished.
+
+`ControlObjects` binds live model morphs/bone transforms or registered values.
+Effect v2 packages retain MRT output lists and recursively cooked offscreen
+mappings. FrameGraph re-draws prepared model geometry using mapped child effects,
+with shared target dependencies, independent offscreen depth and per-context
+controller ownership. See `docs/MME_OFFSCREEN.md`.

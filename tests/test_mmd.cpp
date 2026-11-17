@@ -238,6 +238,14 @@ int main()
             require(std::abs(model.vertices()[1].position.x - .45f) < .001 &&
                         std::abs(model.vertices()[1].position.y - 1.08f) < .001,
                     "VMD quaternion/morph skinning mismatch");
+            auto atEnd=model.vertices();model.seek(0);model.seek(1);
+            require(vertexDelta(model.vertices(),atEnd)<.0001,"editor seek must match sequential animation sample");
+            model.seek(.5f);auto middle=model.vertices();model.seek(0);model.seek(.5f);
+            require(vertexDelta(model.vertices(),middle)<.0001&&std::abs(model.time()-.5f)<1e-6,"scrubbing must be deterministic without accumulated physics");
+            model.setBoneRotation(0,{0,0,.258819f,.965926f});model.advance(0,false);
+            require(vertexDelta(model.vertices(),middle)>.001,"paused animation must refresh bone overrides");
+            model.clearBoneRotations();model.seek(.5f);
+            require(vertexDelta(model.vertices(),middle)<.0001,"stopping bone editor restores sampled pose");
             auto staticMesh = loadModelAsset((dir / name).string());
             require(staticMesh.vertices.size() == 3 && staticMesh.triangles.size() == 1,
                     "unified MMD static import failed");

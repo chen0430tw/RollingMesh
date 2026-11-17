@@ -69,6 +69,7 @@ cl /nologo /std:c++20 /EHsc /utf-8 %RME_CXX_FLAGS% ^
    "D:\RollingMesh\src\debug\Image.cpp" ^
    "D:\RollingMesh\src\debug\BitmapFont.cpp" ^
    "D:\RollingMesh\src\game\PlayerController.cpp" ^
+   "D:\RollingMesh\src\input\Gamepad.cpp" ^
    "D:\RollingMesh\src\game\Level.cpp" ^
    "D:\RollingMesh\src\scene\SceneFile.cpp" ^
    "D:\RollingMesh\src\io\AtomicFile.cpp" ^

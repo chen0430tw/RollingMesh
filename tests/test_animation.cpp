@@ -66,6 +66,9 @@ int main(){
         gltfPoseBlend(model,.5f,0,.5f,1,.5f,m,1,0,0,0);
         check(std::fabs(m[12]-.5f)<1e-5f && std::fabs(m[0]-1.5f)<1e-5f,"crossfade blends local translation and scale");
         pose(.5f,0);check(std::fabs(m[12]-1)<1e-5f,"sampling remains deterministic after blend");
+        float reference[16]{};float error=0;
+        for(int clip=0;clip<5;++clip)for(int frame=0;frame<40;++frame){float t=frame*.037f;gltfPose(model,t,clip,m,1,0,0,0);gltfPoseReference(model,t,clip,reference,1,0,0,0);for(int k=0;k<16;++k)error=std::max(error,std::fabs(m[k]-reference[k]));}
+        check(error<1e-5f,"ozz matches parent-walk evaluator for all interpolation modes");
         gltfFree(model);
     }
     fs::remove(folder/"model.gltf");fs::remove(folder/"mesh.bin");fs::remove(folder);

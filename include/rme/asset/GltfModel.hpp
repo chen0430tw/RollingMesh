@@ -35,6 +35,8 @@ void      gltfFree(GltfModel& m);
 // Sample animation `anim` at time `t` (looped) and write `numJoints` column-major
 // 4x4 joint matrices (16 floats each) into `outJoints`. A uniform `scale` and
 // world translation (ox,oy,oz) are baked in so the posed mesh lands in the scene.
+// Retained cgltf parent-walk evaluator for numerical/performance comparisons.
+void gltfPoseReference(const GltfModel& m,float t,int anim,float* out,float scale,float ox,float oy,float oz);
 void gltfPose(const GltfModel& m, float t, int anim, float* outJoints,
               float scale, float ox, float oy, float oz);
 

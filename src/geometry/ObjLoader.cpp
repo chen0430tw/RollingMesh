@@ -1,3 +1,4 @@
+#include <filesystem>
 #include "rme/geometry/ObjLoader.hpp"
 #include <fstream>
 #include <sstream>
@@ -42,7 +43,7 @@ Corner parseCorner(const std::string& tok, int nv, int nt, int nn) {
 
 Mesh loadObj(const std::string& path) {
     Mesh mesh;
-    std::ifstream f(path);
+    std::ifstream f(std::filesystem::u8path(path));
     if (!f) return mesh;
 
     std::vector<Vec3> positions;

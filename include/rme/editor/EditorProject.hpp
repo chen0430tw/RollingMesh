@@ -1,0 +1,59 @@
+#pragma once
+#include <array>
+#include <filesystem>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace rme::editor {
+struct Asset {
+  std::string name, source, kind, record;
+};
+struct Material {
+  std::array<float, 4> color{1, 1, 1, 1};
+  float metallic = 0, roughness = .6f;
+  std::string texture;
+  void validate() const;
+};
+Material readMaterial(const std::string &);
+void saveMaterial(const std::string &, const Material &);
+struct Key {
+  double time = 0;
+  unsigned bone = 0;
+  std::array<float, 3> euler{};
+};
+struct Clip {
+  double duration = 3;
+  std::vector<Key> keys;
+  void put(Key);
+  void erase(double, unsigned);
+  void validate() const;
+  std::vector<Key> sample(double) const;
+};
+Clip readClip(const std::string &);
+void saveClip(const std::string &, const Clip &);
+struct Plugin {
+  std::string name, kind, entry;
+};
+struct File {
+  std::string relative;
+  bool directory = false;
+};
+class Project {
+  std::filesystem::path root_;
+
+public:
+  explicit Project(const std::string &);
+  std::string root() const;
+  Asset import(const std::string &source);
+  std::vector<Asset> assets() const;
+  std::vector<File> files() const;
+  std::vector<Plugin> plugins() const;
+  std::string path(const std::string &) const;
+};
+inline std::filesystem::path fromUtf8(std::string_view s) {
+  return std::filesystem::path(
+      std::u8string(reinterpret_cast<const char8_t *>(s.data()), s.size()));
+}
+std::string utf8(const std::filesystem::path &);
+} // namespace rme::editor

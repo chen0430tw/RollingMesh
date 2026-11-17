@@ -160,3 +160,57 @@ D:\RollingMesh\build_msvc\rhi_viewer.exe --backend=vulkan --mmd --material-fx --
 支持直接 `.fx` 导入、效果串联、参数调整、材质语义和多 pass 渲染目标。
 真实 MME FXAA 已用于双后端验证。完整 MME/Ray-MMD 兼容尚未完成；
 支持范围、第三方许可与测试证据见 [MME](docs/MME.md)。
+
+MME 现已接通四目标 MRT、DefaultEffect 离屏物体重绘和实时 CONTROLOBJECT，
+包括 morph、骨骼矩阵及真实 Ray 控制器的 VMD 动画。运行方式与完整 Ray-MMD
+尚缺的能力见 [MME 离屏/控制器](docs/MME_OFFSCREEN.md)。
+
+## Modular skeletons and C#
+
+骨骼层级求值已接入 ozz；支持具名端口装配骨链、局部关节约束，以及可选 Mono/C# 驱动 PMX 或模块骨架。
+运行方式、实测收益和实现边界见 [骨骼与 Mono](docs/SKELETON_MONO.md)。
+
+## In-engine C# editor
+
+```powershell
+D:\RollingMesh\build_msvc\rhi_viewer.exe --backend=d3d12 --script-editor
+```
+
+F6 打开/隐藏 C# 面板，F5 编译并应用，Ctrl+S 保存；支持运行日志、暂停/停止、错误恢复和无需重启的程序集替换。
+使用范围和快捷键见 [Mono 编辑器](docs/MONO_EDITOR.md)。
+
+## GPU Sparks
+
+```powershell
+D:\RollingMesh\build_msvc\rhi_viewer.exe --backend=d3d12 --sparks
+```
+
+参考 Niagara Sparks 的 GPU 火花喷泉、中心爆发与烟雾；支持重力、阻力、地面/AABB 反弹和场景深度遮挡。
+开关及物理参数见 [Sparks](docs/SPARKS.md)。
+
+## Dynamic skinned mesh collision
+
+Sparks 已与 MMD 最终蒙皮三角面碰撞；`--sparks-debug-mesh=1` 标记接触粒子。
+按用户 TM-AMTS 定义增加面积/局部度量、稀疏邻接与独立三角形接触查询。实现、测量与边界见 [TM-AMTS](docs/TM_AMTS.md)。
+
+可选曲率弹性：MMD 最终蒙皮之后支持 XPBD 度量应变、二面角弯曲和顶点—面/边—边接触响应，`--elastic-material=N` 启用。当前为昂贵的 CPU 参考实现，过滤与残差限制见 [曲率弹性](docs/ELASTIC_SURFACE.md)。
+
+独立 GPU 预览窗口：`build_msvc/rhi_viewer.exe --backend=d3d12 --preview-only`；右键旋转、中键平移、滚轮缩放，F 复位、F7 开关。视角参数及双后端验证见 [预览窗口](docs/PREVIEW.md)。
+
+中型编辑器：`build_msvc/rhi_viewer.exe --backend=d3d12 --gui --stream`；F8 开关，加入 Assets、模型／材质导入、动作关键帧、GPU 粒子、项目文件树和 Mono Plugins，同时保留时间／流送／联机；`--project=路径` 选择工作区。操作与验证见 [GUI](docs/GUI.md)。
+
+游戏手柄：当前 Windows Xbox/XInput 默认启用，支持预览摇杆/扳机控制与旧视口玩家操作，`--gamepad-report` 查看连接信息。实际设备测试及参数见 [手柄输入](docs/GAMEPAD.md)。
+
+着色器预编译：RHI 与 MME/FX 的 DXC 任务使用反比例并发预算（默认 6→4→3→2→1）和内容缓存。构建时自动启用，参数与测量见 [预编译说明](docs/SHADER_PRECOMPILE.md)。
+
+### ENet multiplayer prototype
+
+Native ENet server/client with authoritative movement, remote interpolation and shared Vulkan/D3D12 avatar rendering: [usage and validation](docs/ENET.md). Use `rhi_viewer --host` and a second `rhi_viewer --connect=127.0.0.1:7777`. The independent [Winsock TCP demo](docs/NETWORK_LINK.md) and [overlay diagnostics](docs/NETWORK_DIAGNOSTICS.md) remain available.
+
+### RHI asset streaming
+
+Optional `rhi_viewer --stream --stream-report`: background OBJ/DFF/GIMI decoding, per-frame asset commits, distance hysteresis, bounded ready data and logical GPU residency. Vulkan/D3D12 usage, measured results and upload limitations: [streaming](docs/STREAMING.md).
+
+### Shared world time
+
+The RHI viewer, ENet world snapshots, fixed-step updates and distance streaming share a [world clock](docs/WORLD_CLOCK.md). Supports server-authoritative epoch/rate, bounded clock slewing, pause/slow motion and timed forward prefetch; use `--clock-report`.

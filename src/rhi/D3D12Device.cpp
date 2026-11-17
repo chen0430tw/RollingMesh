@@ -192,7 +192,16 @@ class Commands final : public GraphicsCommandList
     void dispatch(uint32_t, uint32_t, uint32_t) override;
     void copyBuffer(Buffer, Buffer, uint64_t, uint64_t, uint64_t) override;
 };
-class Device final : public RenderDevice, public Queue, public Fence
+struct PresentationState
+{
+    ComPtr<IDXGISwapChain3> swap;
+    std::vector<Texture> images;
+    std::array<std::unique_ptr<Commands>, 2> frames;
+    uint32_t frame = 0, width = 0, height = 0;
+    bool active = false;
+    bool presentVsync = true;
+};
+class Device final : public RenderDevice, public Queue, public Fence, public PresentationState
 {
   public:
     DeviceDesc desc;
@@ -201,7 +210,6 @@ class Device final : public RenderDevice, public Queue, public Fence
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12Fence> timeline;
-    ComPtr<IDXGISwapChain3> swap;
     ComPtr<ID3D12InfoQueue> info;
     ComPtr<ID3D12CommandSignature> indexedSignature;
     HANDLE event = nullptr;
@@ -211,13 +219,10 @@ class Device final : public RenderDevice, public Queue, public Fence
     detail::Pool<T, Texture> textures;
     detail::Pool<P, Pipeline> pipelines;
     detail::Pool<G, BindingGroup> groups;
-    std::vector<Texture> images;
-    std::array<std::unique_ptr<Commands>, 2> frames;
-    uint32_t frame = 0, width = 0, height = 0;
-    bool active = false;
     std::deque<std::pair<uint64_t, std::shared_ptr<Storage>>> pending;
     Device(const DeviceDesc &);
     ~Device() override;
+    std::unique_ptr<Presentation> createPresentation(const DeviceDesc&) override;
     Backend backend() const override
     {
         return Backend::D3D12;
@@ -312,8 +317,9 @@ class Device final : public RenderDevice, public Queue, public Fence
     void swapImages();
     void barrier(Commands &, ID3D12Resource *, D3D12_RESOURCE_STATES &, D3D12_RESOURCE_STATES);
 };
-Device::Device(const DeviceDesc &dd) : desc(dd), width(dd.width), height(dd.height)
+Device::Device(const DeviceDesc &dd) : desc(dd)
 {
+    width=dd.width;height=dd.height;presentVsync=dd.vsync;
     if (dd.validation)
     {
         ComPtr<ID3D12Debug> debug;
@@ -544,11 +550,113 @@ uint64_t Device::endFrame(Frame &f)
     f.commands->transition(f.color, ResourceState::Present);
     f.commands->close();
     auto v = submit(*f.commands);
-    ck(swap->Present(desc.vsync ? 1 : 0, 0));
+    ck(swap->Present(presentVsync ? 1 : 0, 0));
     active = false;
     frame = (frame + 1) % 2;
     f = {};
     return v;
+}
+
+// A scoped context switch reuses the tested swapchain/frame path without duplicating
+// resources, device or queue. Recording is single-threaded and surfaces do not overlap.
+struct SurfaceScope
+{
+    Device &d;
+    PresentationState &saved;
+    SurfaceScope(Device &dev, PresentationState &state) : d(dev), saved(state)
+    {
+        if (d.active)
+            throw std::logic_error("end main frame before using another presentation surface");
+        std::swap(static_cast<PresentationState &>(d), saved);
+    }
+    ~SurfaceScope()
+    {
+        std::swap(static_cast<PresentationState &>(d), saved);
+    }
+};
+class ExtraPresentation final : public Presentation
+{
+    Device &d;
+    PresentationState state;
+    void release() noexcept
+    {
+        try
+        {
+            d.waitIdle();
+        }
+        catch (...)
+        {
+        }
+        state.frames = {};
+        for (auto image : state.images)
+            d.textures.erase(image);
+        state.images.clear();
+        state.swap.Reset();
+    }
+
+  public:
+    ExtraPresentation(Device &dev, const DeviceDesc &dd) : d(dev)
+    {
+        if (!dd.window || !dd.width || !dd.height)
+            throw std::invalid_argument("presentation requires a window and nonzero extent");
+        state.width = dd.width;
+        state.height = dd.height;
+        state.presentVsync = dd.vsync;
+        try
+        {
+            DXGI_SWAP_CHAIN_DESC1 sd{};
+            sd.Width = dd.width;
+            sd.Height = dd.height;
+            sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            sd.SampleDesc.Count = 1;
+            sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+            sd.BufferCount = 3;
+            sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+            ComPtr<IDXGISwapChain1> base;
+            ck(d.factory->CreateSwapChainForHwnd(d.queue.Get(), static_cast<HWND>(dd.window), &sd, nullptr, nullptr,
+                                                 &base));
+            ck(base.As(&state.swap));
+            d.factory->MakeWindowAssociation(static_cast<HWND>(dd.window), DXGI_MWA_NO_ALT_ENTER);
+            for (auto &c : state.frames)
+                c = std::make_unique<Commands>(d);
+            SurfaceScope scope(d, state);
+            d.swapImages();
+        }
+        catch (...)
+        {
+            release();
+            throw;
+        }
+    }
+    ~ExtraPresentation() override
+    {
+        release();
+    }
+    Frame beginFrame() override
+    {
+        SurfaceScope scope(d, state);
+        return d.beginFrame();
+    }
+    uint64_t endFrame(Frame &f) override
+    {
+        SurfaceScope scope(d, state);
+        return d.endFrame(f);
+    }
+    void resize(uint32_t w, uint32_t h) override
+    {
+        SurfaceScope scope(d, state);
+        d.resize(w, h);
+    }
+    Format backbufferFormat() const override
+    {
+        return Format::BGRA8;
+    }
+};
+std::unique_ptr<Presentation> Device::createPresentation(const DeviceDesc &dd)
+{
+    if (active)
+        throw std::logic_error("cannot create presentation during a main frame");
+    return std::make_unique<ExtraPresentation>(*this, dd);
 }
 void Device::resize(uint32_t w, uint32_t h)
 {

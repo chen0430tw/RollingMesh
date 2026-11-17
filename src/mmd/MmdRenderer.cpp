@@ -164,17 +164,20 @@ struct Renderer::Impl
         groups[key] = g;
         return g;
     }
-    void draw(GraphicsCommandList &c, const Surface &surface, const float *vp, Vec3 eye, bool outline)
+    void draw(GraphicsCommandList &c, const Surface &surface, const float *vp, Vec3 eye, bool outline,
+              Effect *overrideEffect = nullptr, std::span<const Format> colors = {}, uint32_t pass = ~0u)
     {
         auto &m = model.materials()[surface.material];
         if (m.diffuse[3] <= 0 || !surface.indexCount || outline && !m.outline)
             return;
-        if (effect && !outline)
+        auto activeEffect = overrideEffect ? overrideEffect : effect;
+        if (activeEffect && !outline)
         {
             c.setVertexBuffer(vertices.buffer, sizeof(Vertex), vertices.offset);
             c.setIndexBuffer(indices);
-            effect->drawObject(c, surface, m, load(m.texture, white), load(m.toon, m.toon.empty() ? white : toon),
-                               load(m.sphere, m.sphereMode == 2 ? black : white), vp, eye, model.time());
+            activeEffect->drawObject(c, surface, m, load(m.texture, white), load(m.toon, m.toon.empty() ? white : toon),
+                                     load(m.sphere, m.sphereMode == 2 ? black : white), vp, eye, model.time(), colors,
+                                     pass);
             return;
         }
         auto p = outline ? edge : pipelines[m.diffuse[3] < .999f][m.doubleSided];
@@ -215,6 +218,19 @@ void Renderer::prepare(GraphicsCommandList &c)
     impl->vertices = impl->ring.upload(bytes(impl->model.vertices()));
     c.transition(impl->vertices.buffer, BufferState::Vertex);
     c.transition(impl->indices, BufferState::Index);
+}
+void Renderer::drawGeometry(GraphicsCommandList &c, const float *vp, Vec3 eye, Effect *effect,
+                            std::span<const Format> colors, uint32_t pass)
+{
+    if (!impl->vertices.buffer)
+        throw std::logic_error("MMD geometry must be prepared before offscreen drawing");
+    if (!effect && !colors.empty() && (colors.size() != 1 || colors[0] != Format::RGBA8))
+        throw std::invalid_argument(
+            "native MMD drawing requires one RGBA8 target; map an object effect for other offscreen layouts");
+    for (int alpha = 0; alpha < 2; ++alpha)
+        for (auto &surface : impl->model.surfaces())
+            if ((impl->model.materials()[surface.material].diffuse[3] < .999f) == bool(alpha))
+                impl->draw(c, surface, vp, eye, false, effect, colors, pass);
 }
 void Renderer::addPasses(FrameGraph &graph, FrameGraph::Resource color, Texture target, FrameGraph::Resource depth,
                          Texture z, const float *vp, Vec3 eye, bool clear, bool outlines)

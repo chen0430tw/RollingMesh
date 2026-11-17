@@ -19,10 +19,13 @@ OpenGL is optional compatibility work, not an architectural requirement.
 - [ ] Port the entire legacy Vulkan effect/runtime path into the shared RHI viewer.
 - [ ] Measured geometry LOD and culling, retaining intended visual effects.
 
+- [x] Inverse-budget DXC bytecode precompilation, dependency/compiler/options content cache, atomic artifacts and shared Ninja coordinator pool; static RHI and FX integration. See [shader precompile](SHADER_PRECOMPILE.md).
+- [ ] Driver-specific PSO cache/library and render-frame asynchronous PSO warmup.
+
 ## 2. Playable runtime
 
 - [x] Configurable keyboard action mapping, press/release edges, analog strengths.
-- [x] XInput adapter, radial stick deadzones, focus handling (hardware test pending).
+- [x] Shared four-slot XInput adapter, radial deadzones, focus/modal edge handling, hotplug simulation tests and real Xbox stick/A/Y/RT input capture; RHI preview and legacy gameplay integration. See [gamepad](GAMEPAD.md) for actual hardware coverage.
 - [x] Fixed 120 Hz player/collision updates with bounded hitch recovery.
 - [x] Local-TRS animation crossfades; queued rapid requests; bind-channel reset.
 - [x] STEP / quaternion SLERP / CUBICSPLINE sampling with CPU fixture tests.
@@ -93,7 +96,37 @@ Implementation boundaries and reproducible sample instructions: [MMD](MMD.md).
 - [x] Runtime `.fx` loading, cooked packages and scalar/vector parameter overrides.
 - [x] Point/Linear, Wrap/Clamp and mip enable/disable in both RHI backends.
 - [x] Actual third-party FXAA, CPU-reference GPU tests, effects, windows and scene regression.
-- [ ] General offscreen object re-rendering, MRT, controller parameters, external texture resources, per-material mappings and full MME/Ray-MMD compatibility.
+- [x] Four-color MRT, DefaultEffect-mapped offscreen model redraw, shared output dependencies and live controller/morph/bone parameters.
+- [ ] External/cube texture resources, larger parameter blocks, per-material mappings, remaining shader/state features and full Ray-MMD compatibility.
 
 The checked items are an implemented subset, not a claim of complete MME support.
 See [MME](MME.md).
+
+MRT/offscreen/control-object evidence and remaining full-Ray prerequisites: [MME offscreen](MME_OFFSCREEN.md).
+
+## Skeleton modules / scripting
+
+- [x] ozz hierarchy evaluation with stable asset joint IDs, cached MMD controller lookup and reusable pose buffers.
+- [x] Explicit module ports/mounts, assembly validation, local quaternion/translation bounds.
+- [x] Optional embedded Mono with C# PMX and constrained-module tests, and Vulkan/D3D12 image verification.
+- [x] In-engine C# editor, background compilation, AppDomain replacement, diagnostics and per-property pose restoration.
+- [ ] Automatic mesh binding/reweighting, retargeting, runtime module replacement, managed state migration and general scene scripting API.
+
+Evidence and CPU/GPU performance limits: [Skeleton / Mono](SKELETON_MONO.md).
+
+C# editor workflow and validation: [Mono editor](MONO_EDITOR.md).
+
+## GPU particle effects
+
+- [x] Niagara-inspired fountain/burst/smoke, fixed-step GPU compute, lifetime/drag/gravity and plane/swept AABB collision.
+- [x] Instanced velocity-aligned sprites, additive/alpha blending, depth occlusion and dual-backend CPU-reference/image checks.
+- [x] MMD deformed-triangle particle collision, moving surface response, area/metric/CSR and independent triangle contact queries.
+- [ ] Particle module editor, C# emitter API, SDF collision, mesh feedback/self-contact response, sorted/volumetric smoke and HDR emission integration.
+- [x] Independent same-device GPU preview window, CLI camera controls, mouse orbit/pan/zoom and F7 lifecycle in both RHI viewers/backends. See [preview](PREVIEW.md).
+
+See [Sparks](SPARKS.md).
+
+TM-AMTS geometry/contact evidence and numerical/performance limits: [TM-AMTS](TM_AMTS.md).
+
+- [x] Optional CPU XPBD surface: metric strain, signed-dihedral curvature, explicit free/pinned boundaries, two-sided deformable self-contact and kinematic body obstacles; MMD post-skin integration. See [elastic limits and evidence](ELASTIC_SURFACE.md).
+- [ ] Real-time full-character elastic simulation: reduced simulation mesh/mapping, parallel or GPU solve, stronger contact convergence and initial-intersection handling. CPU reference is not a blanket no-penetration guarantee.

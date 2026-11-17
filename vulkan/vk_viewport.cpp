@@ -1858,7 +1858,8 @@ int main() {
         gAnimTime = fixedEnv?t:gameplayTime;
         processSessionRequests();
 
-        const rme::InputState in = gMenuOpen?rme::InputState{}:pollInput();
+        const rme::InputState polled = pollInput();
+        const rme::InputState in = gMenuOpen?rme::InputState{}:polled;
         if (in.wasPressed(rme::Key::ToggleFly)) gPlayer.fly = !gPlayer.fly;
         if (in.wasPressed(rme::Key::ToggleView)) gThirdPerson = !gThirdPerson;
         if (in.wasPressed(rme::Key::NextAnimation) && gGltfAnimCount>0) {

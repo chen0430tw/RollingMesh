@@ -104,3 +104,5 @@ PMX 2.1 soft bodies are not implemented here. Custom shared toon files can be
 supplied through Model's toon-directory constructor parameter; missing toon
 inputs use a procedural fallback. Compatibility with every third-party PMX/PMD,
 VMD and texture combination is not claimed.
+
+Sparks 的碰撞现使用脚本/VMD/IK/物理之后的最终世界空间蒙皮顶点，包含 morph。见 [TM-AMTS 动态网格碰撞](TM_AMTS.md)。

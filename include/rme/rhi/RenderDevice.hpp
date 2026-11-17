@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <vector>
 namespace rme::rhi
@@ -264,6 +265,16 @@ struct DeviceDesc
     uint32_t width = 1280, height = 720;
     bool validation = false, vsync = true;
 };
+// Additional same-device presentation surface. Destroy before RenderDevice.
+// Record/present it after ending the main frame; resources and queue remain shared.
+class Presentation {
+public:
+    virtual ~Presentation() = default;
+    virtual Frame beginFrame() = 0;
+    virtual uint64_t endFrame(Frame&) = 0;
+    virtual void resize(uint32_t,uint32_t) = 0;
+    virtual Format backbufferFormat() const = 0;
+};
 // One graphics queue, single-threaded recording in submission order.
 // Submit recorded state changes before recording dependent work; do not abandon them.
 // The device must outlive all command lists it creates.
@@ -271,6 +282,9 @@ class RenderDevice
 {
   public:
     virtual ~RenderDevice() = default;
+    virtual std::unique_ptr<Presentation> createPresentation(const DeviceDesc&) {
+        throw std::runtime_error("additional presentation surfaces are unsupported by this device");
+    }
     virtual Backend backend() const = 0;
     virtual const std::string &name() const = 0;
     virtual Buffer createBuffer(const BufferDesc &, std::span<const std::byte> data = {}) = 0;

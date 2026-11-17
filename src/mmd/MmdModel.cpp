@@ -46,10 +46,19 @@ struct Model::Impl
     std::shared_ptr<saba::MMDModel> model;
     std::unique_ptr<saba::VMDAnimation> motion;
     std::vector<Vertex> vertices;
+    std::unique_ptr<physics::tmamts::ElasticSurface> elastic;
+    std::vector<uint32_t> elasticObstacleIds;
+    physics::tmamts::ElasticConfig elasticConfig;
+    int elasticMaterial=-1;
     std::vector<uint32_t> indices;
     std::vector<Material> materials;
     std::vector<Surface> surfaces;
     std::map<uint32_t, float> overrides;
+    std::map<uint32_t, std::array<float, 4>> boneRotations;
+    std::vector<std::string> boneNames, morphNames;
+    std::map<std::string, int> boneLookup, morphLookup;
+    std::vector<std::array<float, 16>> worldBones;
+    std::vector<float> weights;
     Statistics stats;
     float seconds = 0, length = 0, scale = 1, yaw = 0;
     Vec3 origin{}, center{};
@@ -71,6 +80,34 @@ struct Model::Impl
             v.uv = {uv[i].x, 1 - uv[i].y};
             v.color = {1, 1, 1, 1};
         }
+        worldBones.resize(stats.bones);
+        weights.resize(stats.morphs);
+        float c = std::cos(yaw), sn = std::sin(yaw), k = scale;
+        float packed[16] = {c * k,
+                            0,
+                            -sn * k,
+                            0,
+                            0,
+                            k,
+                            0,
+                            0,
+                            sn * k,
+                            0,
+                            c * k,
+                            0,
+                            origin.x - k * (c * center.x + sn * center.z),
+                            origin.y - k * bottom,
+                            origin.z - k * (-sn * center.x + c * center.z),
+                            1};
+        glm::mat4 placement;
+        std::memcpy(&placement[0][0], packed, 64);
+        for (uint32_t i = 0; i < stats.bones; ++i)
+        {
+            auto m = placement * model->GetNodeManager()->GetMMDNode(i)->GetGlobalTransform();
+            std::memcpy(worldBones[i].data(), &m[0][0], 64);
+        }
+        for (uint32_t i = 0; i < stats.morphs; ++i)
+            weights[i] = model->GetMorphManager()->GetMorph(i)->GetWeight();
         materials.clear();
         for (size_t i = 0; i < model->GetMaterialCount(); ++i)
         {
@@ -108,6 +145,11 @@ struct Model::Impl
             for (size_t i = 0; i < model->GetIKManager()->GetIKSolverCount(); ++i)
                 model->GetIKManager()->GetMMDIKSolver(i)->Enable(false);
         model->UpdateMorphAnimation();
+        for (auto &[index, q] : boneRotations)
+        {
+            auto bone = model->GetNodeManager()->GetMMDNode(index);
+            bone->SetAnimationRotate(bone->GetAnimationRotate() * glm::quat(q[3], q[0], q[1], q[2]));
+        }
         model->UpdateNodeAnimation(false);
         if (physics)
             model->UpdatePhysicsAnimation(dt);
@@ -189,6 +231,18 @@ Model::Model(const std::string &path, const std::string &toon) : impl(std::make_
     p.stats.morphs = uint32_t(p.model->GetMorphManager()->GetMorphCount());
     p.stats.rigidBodies = uint32_t(p.model->GetPhysicsManager()->GetRigidBodys()->size());
     p.stats.joints = uint32_t(p.model->GetPhysicsManager()->GetJoints()->size());
+    for (uint32_t i = 0; i < p.stats.bones; ++i)
+    {
+        auto name = p.model->GetNodeManager()->GetMMDNode(i)->GetName();
+        p.boneNames.push_back(name);
+        p.boneLookup.emplace(name, int(i));
+    }
+    for (uint32_t i = 0; i < p.stats.morphs; ++i)
+    {
+        auto name = p.model->GetMorphManager()->GetMorph(i)->GetName();
+        p.morphNames.push_back(name);
+        p.morphLookup.emplace(name, int(i));
+    }
     auto pos = p.model->GetPositions();
     Vec3 mn{1e10f, 1e10f, 1e10f}, mx{-1e10f, -1e10f, -1e10f};
     for (size_t i = 0; i < p.stats.vertices; ++i)
@@ -211,6 +265,31 @@ Model::Model(const std::string &path, const std::string &toon) : impl(std::make_
                 p.stats.morphs, p.stats.rigidBodies, p.stats.joints);
 }
 Model::~Model() = default;
+void Model::enableElastic(const physics::tmamts::ElasticConfig &cfg, int material) {
+    auto &p=*impl;
+    if(material < -1 || material >= int(p.materials.size())) throw std::invalid_argument("invalid elastic material index");
+    std::vector<uint32_t> faces,obstacle;
+    std::vector<float> mobility(p.vertices.size(),0);
+    if(material<0) faces=p.indices;
+    else for(auto &s:p.surfaces) {
+        auto &out=int(s.material)==material?faces:obstacle;
+        out.insert(out.end(),p.indices.begin()+s.firstIndex,p.indices.begin()+s.firstIndex+s.indexCount);
+    }
+    if(faces.empty()) throw std::invalid_argument("elastic material has no triangles");
+    for(auto i:faces)mobility[i]=1;
+    // A vertex shared with an unselected material is a prescribed seam, not a free tear.
+    for(auto i:obstacle)mobility[i]=0;
+    if(std::none_of(mobility.begin(),mobility.end(),[](float x){return x>0;}))throw std::invalid_argument("elastic material has no free vertices");
+    auto shell=std::make_unique<physics::tmamts::ElasticSurface>(p.vertices,faces,cfg);
+    shell->setMobility(mobility);
+    if(!obstacle.empty())shell->setObstacle(p.vertices,obstacle,true);
+    p.elastic=std::move(shell);p.elasticObstacleIds=std::move(obstacle);p.elasticConfig=cfg;p.elasticMaterial=material;
+    const auto &stats=p.elastic->statistics();
+    std::printf("[elastic] material=%d membrane=%zu hinges=%zu free_boundary_edges=%zu skipped=%zu\n",material,stats.membraneFaces,stats.hinges,stats.boundaryEdges,stats.skippedFaces);
+}
+void Model::disableElastic() {impl->elastic.reset();impl->elasticObstacleIds.clear();impl->snapshot();}
+const physics::tmamts::ElasticStats *Model::elasticStatistics()const {return impl->elastic?&impl->elastic->statistics():nullptr;}
+
 void Model::loadMotion(const std::string &path)
 {
     auto filename = checked(path);
@@ -240,6 +319,7 @@ void Model::loadPose(const std::string &path)
     impl->model->SaveBaseAnimation();
     impl->model->Update();
     impl->snapshot();
+    if(impl->elastic) impl->elastic->reset(impl->vertices);
 }
 void Model::reset()
 {
@@ -247,26 +327,59 @@ void Model::reset()
     impl->model->InitializeAnimation();
     impl->evaluate(0, false, true);
     impl->model->ResetPhysics();
+    if(impl->elastic) impl->elastic->reset(impl->vertices);
+}
+void Model::seek(float seconds)
+{
+    if(!std::isfinite(seconds)||seconds<0||seconds>3600)throw std::invalid_argument("invalid animation time");
+    impl->model->InitializeAnimation();impl->seconds=seconds;impl->model->ResetPhysics();
+    impl->evaluate(0,false,true);if(impl->elastic)impl->elastic->reset(impl->vertices);
 }
 void Model::advance(float dt, bool physics, bool ik)
 {
     if (!std::isfinite(dt) || dt < 0 || dt > .1f)
         throw std::invalid_argument("invalid MMD timestep");
     auto &p = *impl;
+    bool looped=false;
     p.seconds += dt;
     if (p.length > 0 && p.seconds > p.length)
     {
+        looped=true;
         p.seconds = std::fmod(p.seconds, p.length);
         p.model->InitializeAnimation();
         p.model->ResetPhysics();
     }
     p.evaluate(dt, physics, ik);
+    if(p.elastic && looped) p.elastic->reset(p.vertices);
+    if(p.elastic && dt>0 && !looped) {
+        if(!p.elasticObstacleIds.empty())p.elastic->setObstacle(p.vertices,p.elasticObstacleIds,true);
+        p.elastic->step(dt,p.vertices);
+        p.vertices=p.elastic->vertices();
+    }
 }
 void Model::setMorph(uint32_t index, float value)
 {
     if (index >= impl->stats.morphs || !std::isfinite(value))
         throw std::invalid_argument("invalid MMD morph");
     impl->overrides[index] = value;
+}
+void Model::clearMorph(uint32_t i)
+{
+    impl->overrides.erase(i);
+}
+std::optional<float> Model::morphOverride(uint32_t i) const
+{
+    auto it = impl->overrides.find(i);
+    return it == impl->overrides.end() ? std::nullopt : std::optional<float>(it->second);
+}
+void Model::clearBoneRotation(uint32_t i)
+{
+    impl->boneRotations.erase(i);
+}
+std::optional<std::array<float, 4>> Model::boneRotationOverride(uint32_t i) const
+{
+    auto it = impl->boneRotations.find(i);
+    return it == impl->boneRotations.end() ? std::nullopt : std::optional<std::array<float, 4>>(it->second);
 }
 void Model::clearMorphs()
 {
@@ -284,6 +397,8 @@ void Model::place(Vec3 origin, float height, float yaw)
     impl->scale = height / (maxY - impl->bottom);
     impl->yaw = yaw;
     impl->snapshot();
+    // Placement changes lengths; rebuild the reference in the new world scale.
+    if(impl->elastic) enableElastic(impl->elasticConfig,impl->elasticMaterial);
 }
 const std::vector<Vertex> &Model::vertices() const
 {
@@ -315,33 +430,88 @@ float Model::time() const
 }
 std::vector<std::string> Model::boneNames() const
 {
-    std::vector<std::string> n;
-    for (uint32_t i = 0; i < impl->stats.bones; ++i)
-        n.push_back(impl->model->GetNodeManager()->GetMMDNode(i)->GetName());
-    return n;
+    return impl->boneNames;
 }
 std::vector<std::string> Model::morphNames() const
 {
-    std::vector<std::string> n;
-    for (uint32_t i = 0; i < impl->stats.morphs; ++i)
-        n.push_back(impl->model->GetMorphManager()->GetMorph(i)->GetName());
-    return n;
+    return impl->morphNames;
 }
 std::vector<Vec3> Model::bonePositions() const
 {
-    std::vector<Vec3> n;
+    std::vector<Vec3> result;
     for (uint32_t i = 0; i < impl->stats.bones; ++i)
     {
-        auto v = impl->model->GetNodeManager()->GetMMDNode(i)->GetGlobalTransform()[3];
-        n.push_back({v.x, v.y, v.z});
+        auto p = impl->model->GetNodeManager()->GetMMDNode(i)->GetGlobalTransform()[3];
+        result.push_back({p.x, p.y, p.z});
     }
-    return n;
+    return result;
 }
 std::vector<float> Model::morphWeights() const
 {
-    std::vector<float> n;
-    for (uint32_t i = 0; i < impl->stats.morphs; ++i)
-        n.push_back(impl->model->GetMorphManager()->GetMorph(i)->GetWeight());
-    return n;
+    return impl->weights;
+}
+int Model::findBone(const std::string &name) const
+{
+    auto it = impl->boneLookup.find(name);
+    return it == impl->boneLookup.end() ? -1 : it->second;
+}
+int Model::findMorph(const std::string &name) const
+{
+    auto it = impl->morphLookup.find(name);
+    return it == impl->morphLookup.end() ? -1 : it->second;
+}
+const std::array<float, 16> &Model::boneTransform(uint32_t i) const
+{
+    return impl->worldBones.at(i);
+}
+float Model::morphWeight(uint32_t i) const
+{
+    return impl->weights.at(i);
+}
+void Model::setBoneRotation(uint32_t i, const std::array<float, 4> &q)
+{
+    if (i >= impl->stats.bones)
+        throw std::out_of_range("bone index");
+    double n = 0;
+    for (float v : q)
+    {
+        if (!std::isfinite(v))
+            throw std::invalid_argument("nonfinite bone quaternion");
+        n += double(v) * v;
+    }
+    if (n < 1e-12f)
+        throw std::invalid_argument("zero bone quaternion");
+    auto unit = q;
+    for (auto &v : unit)
+        v = float(v / std::sqrt(n));
+    impl->boneRotations[i] = unit;
+}
+void Model::clearBoneRotations()
+{
+    impl->boneRotations.clear();
+}
+std::array<float, 16> Model::worldTransform() const
+{
+    float c = std::cos(impl->yaw), s = std::sin(impl->yaw), k = impl->scale;
+    return {c * k,
+            0,
+            -s * k,
+            0,
+            0,
+            k,
+            0,
+            0,
+            s * k,
+            0,
+            c * k,
+            0,
+            impl->origin.x - k * (c * impl->center.x + s * impl->center.z),
+            impl->origin.y - k * impl->bottom,
+            impl->origin.z - k * (-s * impl->center.x + c * impl->center.z),
+            1};
+}
+std::vector<std::array<float, 16>> Model::boneTransforms() const
+{
+    return impl->worldBones;
 }
 } // namespace rme::mmd

@@ -1,3 +1,4 @@
+#include <filesystem>
 #include "rme/asset/AssetImport.hpp"
 #include "rme/geometry/ObjLoader.hpp"
 #include <fstream>
@@ -63,7 +64,7 @@ namespace {
     }
     struct Reader {
         std::ifstream f;
-        explicit Reader(const std::string& p) : f(p, std::ios::binary) {}
+        explicit Reader(const std::string& p) : f(std::filesystem::u8path(p), std::ios::binary) {}
         bool ok() const { return bool(f); }
         uint32_t u32() { uint32_t v = 0; f.read(reinterpret_cast<char*>(&v), 4); return v; }
         uint16_t u16() { uint16_t v = 0; f.read(reinterpret_cast<char*>(&v), 2); return v; }
@@ -489,7 +490,7 @@ std::vector<AABB> loadCol(const std::string& path) {
 // ---- DDS (BC1/BC3/BC7) -----------------------------------------------------
 TxdTexture loadDds(const std::string& path) {
     TxdTexture out;
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
     if (!f) { std::printf("[dds] cannot open %s\n", path.c_str()); return out; }
     std::vector<uint8_t> b((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     if (b.size() < 128 || std::memcmp(b.data(), "DDS ", 4) != 0) {
@@ -553,7 +554,7 @@ namespace {
 
 ImportedModel loadGimi(const std::string& iniPath) {
     ImportedModel model;
-    std::ifstream f(iniPath);
+    std::ifstream f(std::filesystem::u8path(iniPath));
     if (!f) { std::printf("[gimi] cannot open %s\n", iniPath.c_str()); return model; }
     std::string baseDir = iniPath.substr(0, iniPath.find_last_of("/\\") + 1);
 
@@ -595,7 +596,7 @@ ImportedModel loadGimi(const std::string& iniPath) {
     if (posRes.empty() || texRes.empty()) { std::printf("[gimi] %s: no pos/texcoord buffer\n", iniPath.c_str()); return model; }
 
     auto readAll = [&](const std::string& fn) {
-        std::ifstream g(baseDir + fn, std::ios::binary);
+        std::ifstream g(std::filesystem::u8path(baseDir + fn), std::ios::binary);
         return std::vector<uint8_t>((std::istreambuf_iterator<char>(g)), std::istreambuf_iterator<char>());
     };
     std::vector<uint8_t> pb = readAll(res[posRes].filename);

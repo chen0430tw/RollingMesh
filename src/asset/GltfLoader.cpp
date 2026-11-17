@@ -2,6 +2,7 @@
 // Produces skinned vertices + per-frame joint matrices for the GPU skinning
 // pipeline. All matrices are column-major (glTF/GLSL convention).
 #include "rme/asset/GltfModel.hpp"
+#include "rme/animation/Skeleton.hpp"
 #include <cstdio>
 #include <cstring>
 #include <cmath>
@@ -41,7 +42,11 @@ struct GltfImpl {
     std::vector<cgltf_node*>  jointNodes;     // skin joints, in JOINTS_0 index order
     std::vector<float>        invBind;         // 16 * numJoints, column-major
     struct Pose { float t[3], q[4], s[3]; };
-    std::vector<Pose> bindPose;
+    std::vector<Pose> bindPose,sourcePose,targetPose;
+    std::unique_ptr<animation::Skeleton> skeleton;
+    std::vector<animation::Transform> localPose;
+    std::vector<animation::Matrix> localMatrices,worldMatrices;
+    bool matrixNodes=false;
 };
 
 const cgltf_attribute* findAttr(const cgltf_primitive* p, cgltf_attribute_type t) {
@@ -113,6 +118,10 @@ GltfModel loadGltf(const std::string& path) {
         auto& p = impl->bindPose[i]; const auto& n = data->nodes[i];
         std::copy_n(n.translation, 3, p.t); std::copy_n(n.rotation, 4, p.q); std::copy_n(n.scale, 3, p.s);
     }
+    std::vector<animation::Joint> joints(data->nodes_count);
+    for(size_t i=0;i<joints.size();++i){auto& n=data->nodes[i];auto& j=joints[i];j.name=std::to_string(i)+":"+(n.name?n.name:"");j.parent=n.parent?int(n.parent-data->nodes):-1;std::copy_n(n.translation,3,j.rest.translation.begin());std::copy_n(n.rotation,4,j.rest.rotation.begin());std::copy_n(n.scale,3,j.rest.scale.begin());impl->matrixNodes=impl->matrixNodes || (n.has_matrix!=0);}
+    try{impl->skeleton=std::make_unique<animation::Skeleton>(joints);}catch(const std::exception& e){std::printf("[gltf] invalid/unsupported rig: %s\n",e.what());cgltf_free(data);delete impl;return {};}
+    impl->localPose.resize(joints.size());impl->localMatrices.resize(joints.size());impl->worldMatrices.resize(joints.size());
     int nj = int(skin->joints_count);
     model.numJoints = nj;
     impl->jointNodes.resize(nj);
@@ -210,9 +219,9 @@ float duration(const cgltf_animation& anim) {
     }
     return dur;
 }
-std::vector<GltfImpl::Pose> sample(const GltfImpl& impl, int clip, float time) {
-    auto pose=impl.bindPose; // Reset every unanimated channel to its bind transform.
-    if (clip<0 || clip>=int(impl.data->animations_count)) return pose;
+void sample(const GltfImpl& impl, int clip, float time,std::vector<GltfImpl::Pose>& pose) {
+    pose=impl.bindPose; // Reset every unanimated channel to its bind transform.
+    if (clip<0 || clip>=int(impl.data->animations_count)) return;
     const auto& anim=impl.data->animations[clip];
     float dur=duration(anim);
     float tt=dur>1e-6f ? std::fmod(time,dur) : 0;
@@ -255,17 +264,18 @@ std::vector<GltfImpl::Pose> sample(const GltfImpl& impl, int clip, float time) {
         else if (ch.target_path==cgltf_animation_path_type_scale) std::copy_n(out,3,pose[node].s);
         else if (ch.target_path==cgltf_animation_path_type_rotation) std::copy_n(out,4,pose[node].q);
     }
-    return pose;
+    return;
 }
 }
-void gltfPoseBlend(const GltfModel& m, float sourceTime, int sourceClip,
+static void poseBlend(const GltfModel& m, float sourceTime, int sourceClip,
                    float targetTime, int targetClip, float alpha, float* outJoints,
-                   float scale, float ox, float oy, float oz) {
+                   float scale, float ox, float oy, float oz,bool reference) {
     auto impl=static_cast<GltfImpl*>(m.impl);
     if (!impl || !outJoints) return;
     alpha=std::clamp(alpha,0.0f,1.0f);
-    auto from=sample(*impl,sourceClip,sourceTime);
-    auto to=alpha>0 ? sample(*impl,targetClip,targetTime) : from;
+    sample(*impl,sourceClip,sourceTime,impl->sourcePose);
+    if(alpha>0)sample(*impl,targetClip,targetTime,impl->targetPose);
+    auto& from=impl->sourcePose;auto& to=alpha>0?impl->targetPose:impl->sourcePose;
     for (cgltf_size i=0;i<impl->data->nodes_count;++i) {
         auto& n=impl->data->nodes[i];
         for (int k=0;k<3;++k) {
@@ -274,15 +284,20 @@ void gltfPoseBlend(const GltfModel& m, float sourceTime, int sourceClip,
         }
         slerp(from[i].q,to[i].q,alpha,n.rotation);
         n.has_translation=n.has_rotation=n.has_scale=1;
+        auto& local=impl->localPose[i];std::copy_n(n.translation,3,local.translation.begin());std::copy_n(n.rotation,4,local.rotation.begin());std::copy_n(n.scale,3,local.scale.begin());
+        if(impl->matrixNodes)cgltf_node_transform_local(&n,impl->localMatrices[i].data());
     }
     float place[16];mat4Identity(place);place[0]=place[5]=place[10]=scale;
     place[12]=ox;place[13]=oy;place[14]=oz;
+    if(!reference){if(impl->matrixNodes)impl->skeleton->evaluateMatrices(impl->localMatrices,impl->worldMatrices);else impl->skeleton->evaluate(impl->localPose,impl->worldMatrices);}
     for (int j=0;j<m.numJoints;++j) {
-        float world[16],tmp[16]; cgltf_node_transform_world(impl->jointNodes[j],world);
+        float world[16],tmp[16];if(reference)cgltf_node_transform_world(impl->jointNodes[j],world);else std::copy_n(impl->worldMatrices[impl->jointNodes[j]-impl->data->nodes].data(),16,world);
         mat4Mul(world,&impl->invBind[size_t(j)*16],tmp);
         mat4Mul(place,tmp,outJoints+size_t(j)*16);
     }
 }
+void gltfPoseBlend(const GltfModel& m,float t,int clip,float targetTime,int targetClip,float alpha,float* out,float scale,float x,float y,float z){poseBlend(m,t,clip,targetTime,targetClip,alpha,out,scale,x,y,z,false);}
+void gltfPoseReference(const GltfModel& m,float t,int clip,float* out,float scale,float x,float y,float z){poseBlend(m,t,clip,t,clip,0,out,scale,x,y,z,true);}
 void gltfPose(const GltfModel& m,float time,int clip,float* outJoints,float scale,float ox,float oy,float oz) {
     gltfPoseBlend(m,time,clip,time,clip,0,outJoints,scale,ox,oy,oz);
 }

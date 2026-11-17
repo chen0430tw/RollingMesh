@@ -289,33 +289,37 @@ class Commands final : public GraphicsCommandList
     void dispatch(uint32_t, uint32_t, uint32_t) override;
     void copyBuffer(Buffer, Buffer, uint64_t, uint64_t, uint64_t) override;
 };
-class Device final : public RenderDevice, public Queue, public Fence
+struct PresentationState
 {
-  public:
-    DeviceDesc desc;
-    std::string gpu;
-    VkInstance instance{};
-    VkDebugUtilsMessengerEXT debug{};
     VkSurfaceKHR surface{};
-    VkPhysicalDevice physical{};
-    VkDevice device{};
-    VkQueue queue{};
-    uint32_t family = 0;
     VkSwapchainKHR swap{};
     Format swapFormat = Format::BGRA8;
     uint32_t width = 0, height = 0;
-    uint64_t serial = 0, complete = 0;
-    std::atomic<uint64_t> errors{0};
-    detail::Pool<B, Buffer> buffers;
-    detail::Pool<T, Texture> textures;
-    detail::Pool<P, Pipeline> pipelines;
-    detail::Pool<G, BindingGroup> groups;
     std::vector<Texture> images;
     std::vector<VkSemaphore> present;
     std::array<VkSemaphore, 2> acquired{};
     std::array<std::unique_ptr<Commands>, 2> frames;
     uint32_t frame = 0;
     bool active = false;
+    bool presentVsync = true;
+};
+class Device final : public RenderDevice, public Queue, public Fence, public PresentationState
+{
+  public:
+    DeviceDesc desc;
+    std::string gpu;
+    VkInstance instance{};
+    VkDebugUtilsMessengerEXT debug{};
+    VkPhysicalDevice physical{};
+    VkDevice device{};
+    VkQueue queue{};
+    uint32_t family = 0;
+    uint64_t serial = 0, complete = 0;
+    std::atomic<uint64_t> errors{0};
+    detail::Pool<B, Buffer> buffers;
+    detail::Pool<T, Texture> textures;
+    detail::Pool<P, Pipeline> pipelines;
+    detail::Pool<G, BindingGroup> groups;
     struct Pending
     {
         uint64_t ticket;
@@ -326,6 +330,7 @@ class Device final : public RenderDevice, public Queue, public Fence
     Device(const DeviceDesc &);
     ~Device() override;
     void release() noexcept;
+    std::unique_ptr<Presentation> createPresentation(const DeviceDesc&) override;
     Backend backend() const override
     {
         return Backend::Vulkan;
@@ -427,8 +432,9 @@ VKAPI_ATTR VkBool32 VKAPI_CALL callback(VkDebugUtilsMessageSeverityFlagBitsEXT s
     }
     return VK_FALSE;
 }
-Device::Device(const DeviceDesc &dd) : desc(dd), width(dd.width), height(dd.height)
+Device::Device(const DeviceDesc &dd) : desc(dd)
 {
+    width=dd.width;height=dd.height;presentVsync=dd.vsync;
     auto cleanup = std::unique_ptr<Device, void (*)(Device *)>(this, [](Device *d) { d->release(); });
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "RME owned RHI";
@@ -647,7 +653,7 @@ void Device::swapImages()
     width = extent.width;
     height = extent.height;
     VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
-    if (!desc.vsync)
+    if (!presentVsync)
     {
         ck(vkGetPhysicalDeviceSurfacePresentModesKHR(physical, surface, &n, nullptr));
         std::vector<VkPresentModeKHR> modes(n);
@@ -814,6 +820,122 @@ uint64_t Device::endFrame(Frame &f)
     frame = (frame + 1) % 2;
     f = {};
     return v;
+}
+
+// A scoped context switch reuses the tested swapchain/frame path without duplicating
+// resources, device or queue. Recording is single-threaded and surfaces do not overlap.
+struct SurfaceScope
+{
+    Device &d;
+    PresentationState &saved;
+    SurfaceScope(Device &dev, PresentationState &state) : d(dev), saved(state)
+    {
+        if (d.active)
+            throw std::logic_error("end main frame before using another presentation surface");
+        std::swap(static_cast<PresentationState &>(d), saved);
+    }
+    ~SurfaceScope()
+    {
+        std::swap(static_cast<PresentationState &>(d), saved);
+    }
+};
+class ExtraPresentation final : public Presentation
+{
+    Device &d;
+    PresentationState state;
+    void release() noexcept
+    {
+        try
+        {
+            d.waitIdle();
+        }
+        catch (...)
+        {
+        }
+        state.frames = {};
+        for (auto image : state.images)
+            d.textures.erase(image);
+        state.images.clear();
+        for (auto semaphore : state.present)
+            vkDestroySemaphore(d.device, semaphore, nullptr);
+        state.present.clear();
+        for (auto semaphore : state.acquired)
+            if (semaphore)
+                vkDestroySemaphore(d.device, semaphore, nullptr);
+        state.acquired = {};
+        if (state.swap)
+            vkDestroySwapchainKHR(d.device, state.swap, nullptr);
+        state.swap = {};
+        if (state.surface)
+            vkDestroySurfaceKHR(d.instance, state.surface, nullptr);
+        state.surface = {};
+    }
+
+  public:
+    ExtraPresentation(Device &dev, const DeviceDesc &dd) : d(dev)
+    {
+        if (!dd.window || !dd.width || !dd.height)
+            throw std::invalid_argument("presentation requires a window and nonzero extent");
+        state.width = dd.width;
+        state.height = dd.height;
+        state.presentVsync = dd.vsync;
+        try
+        {
+            if (!d.desc.window)
+                throw std::logic_error("Vulkan device must be initialized with presentation support");
+            VkWin32SurfaceCreateInfoKHR si{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
+            si.hwnd = static_cast<HWND>(dd.window);
+            si.hinstance = GetModuleHandleW(nullptr);
+            ck(vkCreateWin32SurfaceKHR(d.instance, &si, nullptr, &state.surface));
+            VkBool32 supported = 0;
+            ck(vkGetPhysicalDeviceSurfaceSupportKHR(d.physical, d.family, state.surface, &supported));
+            if (!supported)
+                throw std::runtime_error("queue cannot present to preview surface");
+            for (auto &semaphore : state.acquired)
+            {
+                VkSemaphoreCreateInfo ci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+                ck(vkCreateSemaphore(d.device, &ci, nullptr, &semaphore));
+            }
+            for (auto &c : state.frames)
+                c = std::make_unique<Commands>(d);
+            SurfaceScope scope(d, state);
+            d.swapImages();
+        }
+        catch (...)
+        {
+            release();
+            throw;
+        }
+    }
+    ~ExtraPresentation() override
+    {
+        release();
+    }
+    Frame beginFrame() override
+    {
+        SurfaceScope scope(d, state);
+        return d.beginFrame();
+    }
+    uint64_t endFrame(Frame &f) override
+    {
+        SurfaceScope scope(d, state);
+        return d.endFrame(f);
+    }
+    void resize(uint32_t w, uint32_t h) override
+    {
+        SurfaceScope scope(d, state);
+        d.resize(w, h);
+    }
+    Format backbufferFormat() const override
+    {
+        return state.swapFormat;
+    }
+};
+std::unique_ptr<Presentation> Device::createPresentation(const DeviceDesc &dd)
+{
+    if (active)
+        throw std::logic_error("cannot create presentation during a main frame");
+    return std::make_unique<ExtraPresentation>(*this, dd);
 }
 void Device::resize(uint32_t w, uint32_t h)
 {
