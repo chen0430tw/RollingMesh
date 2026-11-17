@@ -5,6 +5,7 @@
 #include "rme/rhi/UploadRing.hpp"
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -23,7 +24,7 @@ struct Constants
 static_assert(sizeof(Constants) == 240);
 std::vector<uint8_t> shader(const std::string &dir, const char *stage, Backend b)
 {
-    std::ifstream f(dir + "/mmd." + stage + (b == Backend::Vulkan ? ".vk" : ".dx"), std::ios::binary);
+    std::ifstream f(dir + "/mmd_lit." + stage + (b == Backend::Vulkan ? ".vk" : ".dx"), std::ios::binary);
     if (!f)
         throw std::runtime_error("missing MMD shader");
     return {std::istreambuf_iterator<char>(f), {}};
@@ -36,7 +37,8 @@ struct Renderer::Impl
     Model &model;
     UploadRing ring;
     UploadRing::Allocation vertices{};
-    Buffer indices{};
+    Buffer indices{},lightBuffer{};
+    rs::LightData lightData{};
     Pipeline pipelines[2][2]{}, edge{};
     Texture white{}, black{}, toon{};
     std::map<std::string, Texture> textures;
@@ -56,6 +58,7 @@ struct Renderer::Impl
             if (i < 31)
                 ramp[i * 4] = ramp[i * 4 + 1] = ramp[i * 4 + 2] = 180;
         toon = d.createTexture({1, 64, 1, 1, Format::RGBA8, TextureUsage::Sampled, "fallback toon"}, bytes(ramp));
+        lightData=rs::Lighting{}.data();lightBuffer=d.createBuffer({sizeof(lightData),BufferUsage::Uniform,Memory::DeviceLocal,"MMD lights"},bytes(lightData));
         PipelineDesc p;
         p.vertex = shader(dir, "vs", d.backend());
         p.pixel = shader(dir, "ps", d.backend());
@@ -67,7 +70,7 @@ struct Renderer::Impl
         p.attributes = {{"POSITION", 0, 0, offsetof(Vertex, position), VertexFormat::Float3},
                         {"NORMAL", 0, 1, offsetof(Vertex, normal), VertexFormat::Float3},
                         {"TEXCOORD", 0, 2, offsetof(Vertex, uv), VertexFormat::Float2}};
-        p.bindings = {{0, BindingType::Texture},
+        p.bindings = {{4, BindingType::UniformBuffer},{0, BindingType::Texture},
                       {1, BindingType::Texture},
                       {2, BindingType::Texture},
                       {8, BindingType::Sampler, {Filter::Linear, Address::Repeat}}};
@@ -103,6 +106,7 @@ struct Renderer::Impl
         d.destroy(black);
         d.destroy(toon);
         d.destroy(indices);
+        d.destroy(lightBuffer);
     }
     Texture load(const std::string &path, Texture fallback)
     {
@@ -157,7 +161,7 @@ struct Renderer::Impl
         if (it != groups.end())
             return it->second;
         auto &m = model.materials()[index];
-        Binding b[3]{{0, load(m.texture, white)},
+        Binding b[4]{{4,{},lightBuffer,0,sizeof(lightData)},{0, load(m.texture, white)},
                      {1, load(m.toon, m.toon.empty() ? white : toon)},
                      {2, load(m.sphere, m.sphereMode == 2 ? black : white)}};
         auto g = d.createBindings(p, b);
@@ -206,6 +210,7 @@ Renderer::Renderer(RenderDevice &d, Model &m, const std::string &dir) : impl(std
 {
 }
 Renderer::~Renderer() = default;
+void Renderer::setLighting(const rs::Lighting &s){auto next=s.data();if(std::memcmp(&next,&impl->lightData,sizeof(next))){impl->d.writeBuffer(impl->lightBuffer,bytes(next));impl->lightData=next;}}
 void Renderer::setEffect(Effect *e)
 {
     if (e && !e->objectEffect())
@@ -214,6 +219,7 @@ void Renderer::setEffect(Effect *e)
 }
 void Renderer::prepare(GraphicsCommandList &c)
 {
+    c.transition(impl->lightBuffer,BufferState::UniformRead);
     impl->ring.begin();
     impl->vertices = impl->ring.upload(bytes(impl->model.vertices()));
     c.transition(impl->vertices.buffer, BufferState::Vertex);

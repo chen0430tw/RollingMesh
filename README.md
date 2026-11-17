@@ -199,6 +199,8 @@ Sparks 已与 MMD 最终蒙皮三角面碰撞；`--sparks-debug-mesh=1` 标记�
 
 中型编辑器：`build_msvc/rhi_viewer.exe --backend=d3d12 --gui --stream`；F8 开关，加入 Assets、模型／材质导入、动作关键帧、GPU 粒子、项目文件树和 Mono Plugins，同时保留时间／流送／联机；`--project=路径` 选择工作区。操作与验证见 [GUI](docs/GUI.md)。
 
+整合式 Studio 默认把 GPU 场景与编辑区放在同一窗口；新增 [范围选择与预制套装摆放](docs/PLACEMENT.md)：左键点选／框选、世界坐标范围筛选、XYZ／旋转／缩放、地面射线落点和网格吸附。`--gui-floating` 可回到分离窗口。
+
 游戏手柄：当前 Windows Xbox/XInput 默认启用，支持预览摇杆/扳机控制与旧视口玩家操作，`--gamepad-report` 查看连接信息。实际设备测试及参数见 [手柄输入](docs/GAMEPAD.md)。
 
 着色器预编译：RHI 与 MME/FX 的 DXC 任务使用反比例并发预算（默认 6→4→3→2→1）和内容缓存。构建时自动启用，参数与测量见 [预编译说明](docs/SHADER_PRECOMPILE.md)。
@@ -214,3 +216,10 @@ Optional `rhi_viewer --stream --stream-report`: background OBJ/DFF/GIMI decoding
 ### Shared world time
 
 The RHI viewer, ENet world snapshots, fixed-step updates and distance streaming share a [world clock](docs/WORLD_CLOCK.md). Supports server-authoritative epoch/rate, bounded clock slewing, pause/slow motion and timed forward prefetch; use `--clock-report`.
+
+
+项目保存与打开：[`.rmeproj` 项目文件](docs/PROJECTS.md) 保存布局、材质、未另存的动作关键帧、粒子与视角；支持 Ctrl+S / Ctrl+Shift+S / Ctrl+O、文件参数启动和可选 Windows 双击关联。原场景模型已可框选，点击摆放模式下拖动仍进行框选。
+
+渲染光谱与原生三段调色盘：参见 [RS 编辑器说明](docs/RENDERING_SPECTRUM.md)。
+
+空间光学、TM-AMTS 耦合、光源和连续拖曳：[RS 光学说明](docs/RS_OPTICS.md)。项目格式已升级到版本 3，兼容读取版本 1／2。

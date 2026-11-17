@@ -57,13 +57,14 @@ for backend in ('vulkan','d3d12'):
  plugin=project/'GuiTest.cs';plugin.write_text('using Rme;namespace Rme {public static class RigScript {static bool once;public static void Update(float t,float dt){Native.RotateZ(0,10);if(!once){Native.Log("editor-plugin-live");once=true;}}}}',encoding='utf-8')
  log=OUT/f'{backend}.log'
  with log.open('w',encoding='utf-8') as f:
-  p=subprocess.Popen([str(ROOT/'build_msvc/rhi_viewer.exe'),f'--backend={backend}','--gui','--gui-report',f'--project={project}','--validation','--gamepad=0',f'--capture={OUT/backend}.ppm'],cwd=ROOT,stdout=f,stderr=subprocess.STDOUT,creationflags=subprocess.CREATE_NO_WINDOW)
+  p=subprocess.Popen([str(ROOT/'build_msvc/rhi_viewer.exe'),f'--backend={backend}','--gui','--discard-on-close','--gui-floating','--gui-report',f'--project={project}','--validation','--gamepad=0',f'--capture={OUT/backend}.ppm'],cwd=ROOT,stdout=f,stderr=subprocess.STDOUT,creationflags=subprocess.CREATE_NO_WINDOW)
  read=lambda:log.read_text(encoding='utf-8',errors='replace')
  try:
-  root=wait(p,lambda:windows(p).get('RME_Gui'),'editor root');pages=wait(p,lambda:panels(root) if len(panels(root))==9 else None,'nine editor panels')
+  root=wait(p,lambda:windows(p).get('RME_Gui'),'editor root');pages=wait(p,lambda:panels(root) if len(panels(root))==13 else None,'nine editor panels')
   a,m,anim,particles,files,plugins=[pages[k] for k in ('assets','materials','motion','particles','project','plugins')]
+  before_assets=u.SendMessageW(item(a,600),0x18B,0,0)
   click(root,104);write(a,601,source);click(a,603);wait(p,lambda:'[editor-model] loaded=' in read(),'Unicode model GPU upload')
-  assert u.SendMessageW(item(a,600),0x18B,0,0)==1
+  assert u.SendMessageW(item(a,600),0x18B,0,0)==before_assets+1
   screenshot(root,f'{backend}_assets.png')
   click(root,105)
   for id,value in ((703,.12),(704,.8),(705,.2),(706,.7),(707,.3)):write(m,id,value)
@@ -103,15 +104,32 @@ for backend in ('vulkan','d3d12'):
   wait(p,lambda:'editor-plugin-live' in text(item(plugins,1107)),'Mono plugin controls real model')
   screenshot(root,f'{backend}_plugins.png')
   click(plugins,1102);wait(p,lambda:'已停用' in text(item(plugins,1107)),'Mono plugin stop')
+  write(anim,805,.5);click(anim,806)
+  rs=pages['spectrum'];click(root,111);u.SendMessageW(item(rs,1400),0x14E,1,0);click(rs,1420);click(rs,1418)
+  wait(p,lambda:'[spectrum] enabled=1 mode=2' in read(),'MMD and particles RS composition')
+  saved=project/'Character.rmeproj';write(root,1304,saved);click(root,1300);wait(p,saved.exists,'character project save')
+  alias=project/'RestoredCharacter.rmeproj';alias.write_bytes(saved.read_bytes())
   u.SendMessageW(item(plugins,1100),0x186,0,0);click(plugins,1102)
   wait(p,lambda:'[editor-particles] enabled=0' in read(),'builtin particles plugin disable')
+  write(root,1304,alias);click(root,1302);wait(p,lambda:'[project] opened=' in read(),'character project reopens')
+  wait(p,lambda:u.SendMessageW(item(anim,813),0x18B,0,0)==2,'project restores unsaved keys')
+  wait(p,lambda:'0.500000' in text(item(anim,800)),'project restores scrub time')
+  wait(p,lambda:'运行中' in text(item(particles,900)),'project restores particles')
+  wait(p,lambda:u.SendMessageW(item(rs,1401),0xF0,0,0)==1,'character spectrum restored')
+  assert u.SendMessageW(item(rs,1400),0x147,0,0)==1
+  screenshot(root,f'{backend}_spectrum.png')
+  medium=pages['medium'];click(root,113);u.SendMessageW(item(medium,1600),0xF1,1,0);write(medium,1601,8);write(medium,1606,3);write(medium,1611,16);click(medium,1612)
+  wait(p,lambda:'[DPFMS] samples=64' in read(),'MMD builds live density field')
+  write(anim,805,2);click(anim,806);wait(p,lambda:'[editor-motion] seek=2' in read(),'deformed MMD medium follows pose')
+  screenshot(root,f'{backend}_mmd_medium.png')
+  u.SendMessageW(item(medium,1600),0xF1,0,0);click(medium,1612)
   # A user error must leave the editor alive and its project intact.
   click(root,104);write(a,601,project/'missing.obj');click(a,603)
   wait(p,lambda:'[gui-error]' in read(),'invalid import feedback')
   u.PostMessageW(windows(p)['RME_Common_RHI'],0x10,0,0);assert p.wait(25)==0,read()[-4000:]
-  data=read();assert 'validationErrors=0' in data and '[gui] frames=9' in data,data[-4000:]
+  data=read();assert 'validationErrors=0' in data and '[gui] frames=13' in data,data[-4000:]
   Image.open(OUT/f'{backend}.ppm').save(OUT/f'{backend}_scene.png')
-  results[backend]=dict(project=str(project),panels=9,assets=True,material=True,motion_keys=True,particles=True,project_tree=True,mono_plugin=True,validation_errors=0)
+  results[backend]=dict(project=str(project),panels=len(pages),spectrum_composition=True,mmd_medium=True,assets=True,material=True,motion_keys=True,particles=True,project_tree=True,mono_plugin=True,character_project_restore=True,validation_errors=0)
  finally:
   if p.poll() is None:
    main=windows(p).get('RME_Common_RHI')

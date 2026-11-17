@@ -1,5 +1,6 @@
 #pragma once
 #include "rme/mmd/MmdModel.hpp"
+#include "rme/render/SceneLighting.hpp"
 #include "rme/render/FrameGraph.hpp"
 #include "rme/rhi/RenderDevice.hpp"
 namespace rme::mmd
@@ -15,6 +16,7 @@ class Renderer
     ~Renderer();
     Renderer(const Renderer &) = delete;
     Renderer &operator=(const Renderer &) = delete;
+    void setLighting(const rs::Lighting &);
     void setEffect(Effect *); // Non-owning; effect must outlive use by this renderer.
     void prepare(rhi::GraphicsCommandList &);
     // Draw prepared geometry into an already-open rendering scope, for offscreen effect mappings.

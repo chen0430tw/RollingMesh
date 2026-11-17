@@ -60,7 +60,7 @@ struct Model::Impl
     std::vector<std::array<float, 16>> worldBones;
     std::vector<float> weights;
     Statistics stats;
-    float seconds = 0, length = 0, scale = 1, yaw = 0;
+    float seconds = 0, length = 0, scale = 1, yaw = 0,placementBaseScale=1;
     Vec3 origin{}, center{};
     float bottom = 0;
     void snapshot()
@@ -259,6 +259,7 @@ Model::Model(const std::string &path, const std::string &toon) : impl(std::make_
     if (mx.y <= mn.y)
         throw std::runtime_error("MMD model has zero height");
     p.scale = 1.8f / (mx.y - mn.y);
+    p.placementBaseScale=p.scale;
     p.evaluate(0, false, true);
     std::printf("[MMD] %u vertices, %u triangles, %zu materials, %u bones, %u IK, %u morphs, %u bodies, %u joints\n",
                 p.stats.vertices, p.stats.triangles, p.materials.size(), p.stats.bones, p.stats.ikSolvers,
@@ -385,6 +386,10 @@ void Model::clearMorphs()
 {
     impl->overrides.clear();
 }
+void Model::transformPlacement(Vec3 origin,float relativeScale,float yaw){
+    if(!std::isfinite(origin.x)||!std::isfinite(origin.y)||!std::isfinite(origin.z)||!std::isfinite(relativeScale)||relativeScale<=0||!std::isfinite(yaw))throw std::invalid_argument("invalid placement");
+    bool scaled=impl->scale!=impl->placementBaseScale*relativeScale;impl->origin=origin;impl->scale=impl->placementBaseScale*relativeScale;impl->yaw=yaw;impl->snapshot();if(impl->elastic){if(scaled)enableElastic(impl->elasticConfig,impl->elasticMaterial);else impl->elastic->reset(impl->vertices);}
+}
 void Model::place(Vec3 origin, float height, float yaw)
 {
     if (!std::isfinite(height) || height <= 0 || !std::isfinite(yaw))
@@ -394,7 +399,7 @@ void Model::place(Vec3 origin, float height, float yaw)
     for (size_t i = 0; i < impl->stats.vertices; ++i)
         maxY = std::max(maxY, p[i].y);
     impl->origin = origin;
-    impl->scale = height / (maxY - impl->bottom);
+    impl->scale = height / (maxY - impl->bottom);impl->placementBaseScale=impl->scale;
     impl->yaw = yaw;
     impl->snapshot();
     // Placement changes lengths; rebuild the reference in the new world scale.

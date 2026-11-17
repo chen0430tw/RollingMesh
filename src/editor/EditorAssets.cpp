@@ -5,6 +5,9 @@
 #include <fstream>
 #include <stdexcept>
 namespace rme::editor {
+stream::Asset loadModel(const Object &o) {
+  return o.import ? stream::loadAsset(*o.import, 0) : loadModel(o.source);
+}
 TxdTexture loadTexture(const std::string &path) {
   auto p = fromUtf8(path);
   auto ext = utf8(p.extension());
@@ -98,5 +101,31 @@ stream::Asset loadModel(const std::string &path) {
   } else
     throw std::invalid_argument("当前静态模型格式不支持");
   return stream::loadAsset(item, 0);
+}
+stream::Asset loadPlacedModel(const Object &o) {
+  auto data = loadModel(o);
+  if (o.material) {
+    auto &m = *o.material;
+    data.metallic = m.metallic;
+    data.roughness = m.roughness;
+    if (data.model.surfaces.empty())
+      data.model.surfaces.push_back(
+          {0, uint32_t(data.model.mesh.triangles.size() * 3), ""});
+    for (auto &s : data.model.surfaces) {
+      s.color = {m.color[0], m.color[1], m.color[2], m.color[3]};
+      s.texture = m.texture;
+    }
+    data.images.clear();
+    if (!m.texture.empty()) {
+      auto t = loadTexture(m.texture);
+      t.name = m.texture;
+      data.images.push_back(std::move(t));
+    }
+  }
+  for (auto &v : data.model.mesh.vertices) {
+    v.position = o.placement.point(v.position);
+    v.normal = o.placement.normal(v.normal);
+  }
+  return data;
 }
 } // namespace rme::editor

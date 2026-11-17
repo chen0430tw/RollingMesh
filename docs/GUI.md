@@ -5,7 +5,7 @@ build_msvc/rhi_viewer.exe --backend=d3d12 --gui --stream
 build_msvc/rhi_viewer.exe --backend=vulkan --gui --gui-report
 ```
 
-F8 显示／隐藏控制面板；关闭面板只隐藏窗口，关闭引擎才销毁它。默认不开启，`--gui=0` 也可明确关闭初始显示，之后仍能用 F8 创建。F7 属于已有 GPU 预览窗口。
+`--gui` 默认打开整合式 Studio（左视口、右编辑器）。F8 折叠／恢复编辑区；关闭 Studio 退出引擎。`--gui-floating` 恢复独立工具窗口，浮动面板的关闭按钮仅隐藏面板。默认不开启 GUI，`--gui=0` 可明确关闭初始显示，之后仍能用 F8 创建。F7 开关额外的 GPU 预览窗口。
 
 ## 面板与真实控制
 
@@ -20,6 +20,7 @@ F8 显示／隐藏控制面板；关闭面板只隐藏窗口，关闭引擎才�
 | `particles` | GPU Sparks 启停、发射率、重力、反弹、位置、烟雾开关、应用和重置 |
 | `project` | 项目目录树、文件刷新、双击文件送到 Assets，资产登记文件会解析为原资源路径 |
 | `plugins` | 内置模块、C# 或插件清单安装、启停、Mono 编译与运行反馈 |
+| `placement` | 对象多选、视口框选、世界范围筛选、坐标／旋转／缩放、点击摆放、预制组合保存和实例化 |
 
 
 资源控制需要 `--stream`，且要求 `0 < 加载半径 <= 卸载半径 <= 100000`。范围修改会触发下一次距离扫描，实际加载与卸载仍遵循流送预算。大资源 GPU 上传尚不是分块上传。
@@ -28,21 +29,21 @@ F8 显示／隐藏控制面板；关闭面板只隐藏窗口，关闭引擎才�
 
 ## 与 Window.frames 的关系
 
-参考 [MDN Window.frames](https://developer.mozilla.org/zh-CN/docs/Web/API/Window/frames) 的直接子窗口集合思想：父工具窗口拥有九个具名原生子窗口，可通过索引或名称取得引用。此实现不嵌入浏览器，也不实现 HTML、iframe 或 JavaScript。
+参考 [MDN Window.frames](https://developer.mozilla.org/zh-CN/docs/Web/API/Window/frames) 的直接子窗口集合思想：父工具窗口拥有十个具名原生子窗口，可通过索引或名称取得引用。此实现不嵌入浏览器，也不实现 HTML、iframe 或 JavaScript。
 
 `include/rme/platform/ControlGui.hpp` 提供：
 
 ```cpp
-gui.length();                  // 创建后的注册面板数：9
+gui.length();                  // 创建后的注册面板数：10
 gui.frame(size_t(0));           // world，越界抛异常
 gui.frame("network");          // optional<Frame>，未知名称为空
 ```
 
-`Frame` 包含名称、原生窗口与父窗口的借用句柄和可见性快照。销毁原生窗口后借用句柄置空；注册面板数量仍为 9。关闭 GUI 不退出引擎。F8 按键由消息泵处理。
+`Frame` 包含名称、原生窗口与父窗口的借用句柄和可见性快照。销毁原生窗口后借用句柄置空；注册面板数量仍为 10。关闭 GUI 不退出引擎。F8 按键由消息泵处理。
 
 `src/platform/ControlGui.cpp` 只生成类型化动作；`examples/rhi_viewer.cpp` 在帧开始前消费动作，统一调用世界时钟、Scene 流送与 ENet 会话。状态刷新约 10Hz，未提交的输入草稿不被常规刷新覆盖。控件 ID 在头文件集中定义，便于原生自动化。
 
-这是 Windows RHI viewer 的独立编辑器工具窗口，两个渲染后端共用，左侧导航、右侧编辑区；GPU 预览沿用 F7 窗口。尚不包含跨平台游戏 HUD、可停靠布局或撤销栈。
+这是 Windows RHI viewer 的整合式 Studio，两个渲染后端共用；也支持浮动编辑面板与 F7 独立预览。尚不包含跨平台游戏 HUD、可停靠布局或撤销栈。
 
 ## 验证
 
@@ -66,11 +67,11 @@ python tools/validate_editor.py
 build_msvc/rhi_viewer.exe --backend=d3d12 --gui --stream --project=D:/MyRmeProject
 ```
 
-省略 `--project` 时使用 `out/editor_project/`。项目目录自动建立 `Assets/`、`Materials/`、`Motions/`、`Plugins/`、`Scenes/`。`Assets/*.rmeasset` 保存 UTF-8 原资源引用，重复导入复用登记。引用导入不会复制模型、贴图或版权资产，移动原目录后引用需要重新导入。重启后资源库仍可打开已登记资源，当前临时摆放的对象不会自动还原成关卡。
+省略 `--project` 时使用 `out/editor_project/`。项目目录自动建立 `Assets/`、`Materials/`、`Motions/`、`Plugins/`、`Scenes/`、`Prefabs/`。`Assets/*.rmeasset` 保存 UTF-8 原资源引用，重复导入复用登记。引用导入不会复制模型、贴图或版权资产，移动原目录后引用需要重新导入。重启后资源库仍可打开已登记资源，使用 [.rmeproj 项目文件](PROJECTS.md) 可保存和恢复摆放及编辑状态。
 
 支持 OBJ、RenderWare DFF（自动寻找同名 TXD）、GIMI INI、PMX/PMD，以及现有 loader 能读取的绑定 glTF/GLB。PMX/PMD 接入动态 MMD 渲染；其他模型作为独立静态对象上传到当前场景。glTF 当前仅是绑定几何的静态预览，不是此编辑器中的 glTF 动作编辑。模型默认落地并拟合约 2 米，加载时镜头目标转到该位置。
 
-材质作用于最近导入的静态模型整体；无贴图 OBJ 也可应用材质。MTL 读取首个材质的 Kd、Pm、Pr、map_Kd，RMEMAT 保存对应参数。这里不是完整 MTL 规范解析或 PMX 逐子材质编辑。材质和动作保存使用原子替换，数值校验失败会保留旧文件。保存目标限制在项目目录内。
+材质作用于当前选中的静态模型整体（支持多选）；无贴图 OBJ 也可应用材质。MTL 读取首个材质的 Kd、Pm、Pr、map_Kd，RMEMAT 保存对应参数。这里不是完整 MTL 规范解析或 PMX 逐子材质编辑。材质和动作保存使用原子替换，数值校验失败会保留旧文件。保存目标限制在项目目录内。
 
 ## 动作编辑
 
@@ -93,3 +94,13 @@ entry "MyPlugin/Animation.cs"
 入口相对清单解析，必须位于项目内。C# 使用已有 `Rme.RigScript.Update(float time,float dt)` 和 `Rme.Native` API，编译状态／诊断显示在插件页。当前只支持一个活动的外部 Mono 插件，目标为当前 MMD 模型；更换模型会停止插件，停用时恢复脚本覆盖的骨骼和表情。编辑器轨道与插件修改同一骨骼时，播放中的轨道最后求值。原生 DLL 插件 ABI、依赖包管理与自动恢复启用状态尚未实现。
 
 `tools/validate_editor.py` 在两个后端实际驱动中文 OBJ 导入、材质应用／保存／再导入、Gene PMX/VMD 加载、关键帧定位／保存／重载、GPU 粒子运行／重置、项目树和 C# 插件编译／运行／停用，并检查无校验错误。证据位于 `out/profiling/editor/report.json` 与各页面截图。外部 Gene 示例存在时才运行此集成脚本；单元测试使用生成的小网格且不依赖该素材。
+
+
+整合布局、范围选择与指定位置摆放的完整操作见 [套装与摆放](PLACEMENT.md)。
+
+
+项目文件：使用工具栏或 Ctrl+S / Ctrl+Shift+S / Ctrl+O 保存、另存和打开 `.rmeproj`，详情见 [项目文件](PROJECTS.md)。场景原有模型也可选择，拖动优先框选。
+
+渲染光谱与原生三段调色盘：参见 [RS 编辑器说明](RENDERING_SPECTRUM.md)。
+
+空间光学、TM-AMTS 耦合、光源和连续拖曳：[RS 光学说明](RS_OPTICS.md)。项目格式已升级到版本 3，兼容读取版本 1／2。

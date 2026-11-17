@@ -40,6 +40,7 @@ std::string kind(const fs::path &p) {
     return "motion";
   if (e == ".png" || e == ".jpg" || e == ".jpeg" || e == ".dds")
     return "texture";
+  if(e==".rmeprefab")return "prefab";
   if (e == ".cs" || e == ".rmeplugin")
     return "plugin";
   throw std::invalid_argument("不支持的资源格式: " + e);
@@ -188,7 +189,7 @@ void saveClip(const std::string &p, const Clip &c) {
 }
 Project::Project(const std::string &p)
     : root_(fs::weakly_canonical(fs::absolute(fromUtf8(p)))) {
-  for (auto name : {"Assets", "Materials", "Motions", "Plugins", "Scenes"})
+  for (auto name : {"Assets", "Materials", "Motions", "Plugins", "Scenes", "Prefabs"})
     fs::create_directories(root_ / name);
 }
 std::string Project::root() const { return utf8(root_); }

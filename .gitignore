@@ -77,3 +77,6 @@ out/shader_cache/
 
 # Local editor projects and referenced user content
 out/editor_project/
+
+# Local editor project documents
+*.rmeproj

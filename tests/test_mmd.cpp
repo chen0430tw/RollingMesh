@@ -246,6 +246,9 @@ int main()
             require(vertexDelta(model.vertices(),middle)>.001,"paused animation must refresh bone overrides");
             model.clearBoneRotations();model.seek(.5f);
             require(vertexDelta(model.vertices(),middle)<.0001,"stopping bone editor restores sampled pose");
+            auto originalPlacement=model.vertices();float originalTime=model.time();model.transformPlacement({3,1,-2},1,0);
+            require(length(model.vertices()[0].position-originalPlacement[0].position-Vec3{3,1,-2})<.0001f&&model.time()==originalTime,"placement must translate posed MMD without changing animation time");
+            model.transformPlacement({},1,0);require(vertexDelta(model.vertices(),originalPlacement)<.0001,"MMD placement must be absolute and reversible");
             auto staticMesh = loadModelAsset((dir / name).string());
             require(staticMesh.vertices.size() == 3 && staticMesh.triangles.size() == 1,
                     "unified MMD static import failed");

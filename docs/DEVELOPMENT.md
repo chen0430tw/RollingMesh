@@ -172,3 +172,39 @@ resource retention, presentation and resize. Add `-DRME_GPU_TESTS=ON` to CMake t
 register these display-dependent tests in CTest; they run serially.
 See [FRAMEGRAPH_RHI.md](FRAMEGRAPH_RHI.md) for the contract and remaining migration.
 The legacy Vulkan viewer remains the complete-effects regression reference.
+
+
+## Studio project, spectrum and optical controls
+
+Studio now supports project documents (`.rmeproj`, versions 1/2 readable and version 3 writable),
+scene selection and continuous object/group dragging, placement/prefabs, live spectrum/RGB bars,
+editable point/directional lighting, and a bounded particle-density optical medium driven by static
+or MMD geometry. See `PROJECTS.md`, `PLACEMENT.md`, `RENDERING_SPECTRUM.md` and `RS_OPTICS.md`
+for controls, data ownership and the optical approximations.
+
+The native project Save As dialog initializes its filename separately from its native Windows
+directory. It honors the path-field draft, distinguishes cancellation from common-dialog errors,
+switches the active project only after successful atomic writing, and reports the saved path.
+Relative save targets resolve from the workspace. Periodic status updates preserve drafts;
+successful saves restore the actual active filename in the toolbar.
+
+Validation: all 43 CTest tests passed. The following desktop integration tools additionally
+exercise Vulkan and D3D12 (reports and captures are local under `out/profiling/`):
+
+```powershell
+python tools/validate_saveas.py
+python tools/validate_project.py
+python tools/validate_suite.py
+python tools/validate_drag.py
+python tools/validate_spectrum.py
+python tools/validate_optics.py
+python tools/validate_editor.py
+```
+
+`validate_saveas.py` operates the actual Windows Save As/Open dialogs, not just the toolbar
+path field. It covers button and shortcut invocation, Unicode/space paths, default extension,
+cancellation, unchanged original files, Ctrl+S writing the newly active copy, native Open and
+process restart. `validate_drag.py` uses real desktop SendInput and checks movement while the
+button is still held. These interactive tests require an available desktop and only manipulate
+their own editor processes. Some asset integration tools require the separately supplied local
+game/SDK assets; none of those assets or desktop captures are bundled in Git.

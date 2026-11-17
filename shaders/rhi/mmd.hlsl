@@ -1,3 +1,6 @@
+#ifdef RME_EDITOR_LIGHTS
+#include "lighting.hlsli"
+#endif
 // MMD texture factor formulas follow Saba (c) benikabocha, MIT; see third_party/saba/LICENCE.
 struct Constants {float4x4 mvp;float4 diffuse;float4 specular;float4 ambient;float4 params;float4 textureMul;float4 textureAdd;float4 sphereMul;float4 sphereAdd;float4 toonMul;float4 toonAdd;float4 eye;};
 #ifdef RME_VULKAN
@@ -20,5 +23,9 @@ float4 PSMain(Output v,bool front:SV_IsFrontFace):SV_Target {
  float3 V=normalize(pc.eye.xyz-v.world);
  if(pc.params.x>.5){float3 camera=normalize(pc.eye.xyz-float3(0,.9,0));float3 right=normalize(cross(float3(0,1,0),camera));float3 up=cross(camera,right);float2 uv=float2(dot(N,right)*.5+.5,.5-dot(N,up)*.5);float3 sphere=factors(sphereMap.Sample(linearSampler,uv).rgb,pc.sphereMul,pc.sphereAdd);if(pc.params.x<1.5)color*=sphere;else color+=sphere;}
  if(pc.specular.w>0)color+=pow(saturate(dot(N,normalize(V+L))),max(pc.specular.w,1))*pc.specular.rgb*.25;
+#ifdef RME_EDITOR_LIGHTS
+ float3 base=saturate(pc.diffuse.rgb+pc.ambient.rgb)*factors(t.rgb,pc.textureMul,pc.textureAdd);
+ color*=illuminate(1.xxx,N,V,v.world,0,.65,true);
+#endif
  return float4(saturate(color),alpha);
 }

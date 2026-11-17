@@ -37,6 +37,7 @@ class OrbitCamera
     // Frame-rate independent preview controls; buttons are consumed by the window.
     void gamepad(const input::GamepadState &, float dt);
     void follow(Vec3 target) { state_.target = target; }
+    void restore(CameraState);
     void reset()
     {
         state_ = initial_;

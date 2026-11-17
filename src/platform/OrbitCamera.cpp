@@ -163,6 +163,7 @@ OrbitCamera::OrbitCamera(CameraState s) : state_(s), initial_(s)
 {
     valid(s);
 }
+void OrbitCamera::restore(CameraState s){valid(s);state_=initial_=s;}
 Vec3 OrbitCamera::eye() const
 {
     auto &s = state_;

@@ -60,7 +60,7 @@ def frames(root):
 def launch(backend):
  path=OUT/f'{backend}.log'
  with path.open('w',encoding='utf-8') as f:
-  p=subprocess.Popen([str(ROOT/'build_msvc/rhi_viewer.exe'),f'--backend={backend}','--gui','--gui-report',
+  p=subprocess.Popen([str(ROOT/'build_msvc/rhi_viewer.exe'),f'--backend={backend}','--gui','--discard-on-close','--gui-floating','--gui-report',
       '--stream','--stream-report','--clock-report','--net-report','--gamepad=0','--validation',
       f'--capture={OUT/backend}.ppm'],cwd=ROOT,stdout=f,stderr=subprocess.STDOUT,
       creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
@@ -80,8 +80,8 @@ processes=[];report={}
 try:
  host,hostlog=launch('vulkan');processes.append(host)
  root=wait(processes,lambda:windows(host).get('RME_Gui'),'Vulkan GUI creation')
- pages=wait(processes,lambda:frames(root) if len(frames(root))==9 else None,'three native frames')
- assert set(pages)=={'world','stream','network','assets','materials','motion','particles','project','plugins'}
+ pages=wait(processes,lambda:frames(root) if len(frames(root))==13 else None,'three native frames')
+ assert set(pages)=={'world','stream','network','assets','materials','motion','particles','project','plugins','placement'}
  w,s,n=pages['world'],pages['stream'],pages['network']
  wait(processes,lambda:read(hostlog).count('[stream] uploaded=')>=6,'initial streamed scene')
  write(w,201,'0.5');command(w,202)
@@ -113,7 +113,7 @@ try:
  port=match[1];wait(processes,lambda:players(n)==1,'local host joins room')
  client,clientlog=launch('d3d12');processes.append(client)
  clientroot=wait(processes,lambda:windows(client).get('RME_Gui'),'D3D12 GUI creation')
- clientpages=wait(processes,lambda:frames(clientroot) if len(frames(clientroot))==9 else None,'client child frames')
+ clientpages=wait(processes,lambda:frames(clientroot) if len(frames(clientroot))==13 else None,'client child frames')
  cw,cn=clientpages['world'],clientpages['network'];command(clientroot,103)
  write(cn,401,f'127.0.0.1:{port}');command(cn,402)
  wait(processes,lambda:players(n)==2 and players(cn)==2,'two GUIs drive real ENet connection')
@@ -127,10 +127,10 @@ try:
   main=wait([p],lambda:windows(p).get('RME_Common_RHI'),'owned main window');u.PostMessageW(main,0x10,0,0)
   assert p.wait(timeout=20)==0,read(path)[-4000:]
   data=read(path)
-  assert 'validationErrors=0' in data and '[gui] frames=9' in data and '[net-result] max_players=2' in data,data[-4000:]
+  assert 'validationErrors=0' in data and '[gui] frames=13' in data and '[net-result] max_players=2' in data,data[-4000:]
   Image.open(OUT/('d3d12.ppm' if p==client else 'vulkan.ppm')).save(OUT/('d3d12_scene.png' if p==client else 'vulkan_scene.png'))
   time.sleep(.15)
- report=dict(frames=['world','stream','network','assets','materials','motion','particles','project','plugins'],time_controls=True,stream_range_reload=True,preview=True,
+ report=dict(frames=['world','stream','network','assets','materials','motion','particles','project','plugins','placement','spectrum'],time_controls=True,stream_range_reload=True,preview=True,
              hide_reopen=True,enet_host_join_leave_rejoin=True,client_clock_readonly=True,vulkan_validation_errors=0,d3d12_validation_errors=0)
  (OUT/'report.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
  print(json.dumps(report,indent=2))

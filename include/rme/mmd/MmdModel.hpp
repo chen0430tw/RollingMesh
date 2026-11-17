@@ -58,6 +58,7 @@ class Model
     int findMorph(const std::string &) const;
     const std::array<float, 16> &boneTransform(uint32_t) const;
     float morphWeight(uint32_t) const;
+    void transformPlacement(Vec3 position,float relativeScale,float yaw);
     void place(Vec3 floorPosition, float height = 1.8f, float yaw = 0);
     const std::vector<Vertex> &vertices() const;
     const std::vector<uint32_t> &indices() const;

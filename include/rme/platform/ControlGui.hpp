@@ -1,5 +1,8 @@
 #pragma once
 #include "rme/editor/EditorProject.hpp"
+#include "rme/editor/Placement.hpp"
+#include "rme/render/ParticleField.hpp"
+#include "rme/render/RenderingSpectrum.hpp"
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -9,7 +12,7 @@
 
 namespace rme::gui {
 struct Options {
-  bool enabled = false, report = false;
+  bool enabled = false, report = false, integrated = true;
   std::string project;
   bool parse(const std::string &);
 };
@@ -36,7 +39,20 @@ enum class ActionType {
   ResetParticles,
   EnablePlugin,
   DisablePlugin,
-  InstallPlugin
+  InstallPlugin,
+  SelectObjects,
+  SelectRegion,
+  ApplyPlacement,
+  PlacementMode,
+  SavePrefab,
+  LoadPrefab,
+  SaveProject,
+  OpenProject,
+  RegisterProject,
+  CloseEditor,
+  ApplySpectrum,
+  EditLight,
+  ApplyMedium
 };
 struct Action {
   ActionType type;
@@ -52,6 +68,9 @@ struct Content {
   std::vector<editor::Plugin> plugins;
   std::vector<std::string> bones;
   std::vector<editor::Key> keys;
+  std::vector<editor::Object> objects;
+  std::vector<uint64_t> selection;
+  editor::Placement selectionTransform;
 };
 struct Status {
   std::string backend, device, network = "离线", address = "127.0.0.1:7777";
@@ -89,6 +108,13 @@ public:
   void update(const Status &);
   void content(const Content &);
   void material(const editor::Material &);
+  void spectrum(const rs::State &);
+  void lighting(const rs::Lighting &);
+  void medium(const rs::Medium &);
+  void projectInformation(const std::string &, bool dirty);
+  void projectSaved(const std::string &);
+  std::string projectDialog(bool save);
+  void placementMode(bool enabled, float plane, float snap);
   std::vector<Action> takeActions();
   void feedback(const std::string &, bool error = false);
   void toggle();
@@ -185,6 +211,98 @@ enum Control : unsigned {
   PluginPath = 1104,
   BrowsePlugin = 1105,
   InstallPlugin = 1106,
-  PluginStatus = 1107
+  PluginStatus = 1107,
+  PlacementTab = 110,
+  ObjectList = 1200,
+  SelectAll = 1201,
+  ClearSelection = 1202,
+  PositionX = 1203,
+  PositionY = 1204,
+  PositionZ = 1205,
+  PlacementYaw = 1206,
+  PlacementScale = 1207,
+  ApplyPlacement = 1208,
+  PlaceOnClick = 1209,
+  SnapStep = 1210,
+  PlaneHeight = 1211,
+  RegionMinX = 1212,
+  RegionMinY = 1213,
+  RegionMinZ = 1214,
+  RegionMaxX = 1215,
+  RegionMaxY = 1216,
+  RegionMaxZ = 1217,
+  SelectRegion = 1218,
+  RegionContained = 1219,
+  PrefabPath = 1220,
+  BrowsePrefab = 1221,
+  SavePrefab = 1222,
+  LoadPrefab = 1223,
+  PlacementStatus = 1224,
+  SaveProject = 1300,
+  SaveProjectAs = 1301,
+  OpenProject = 1302,
+  RegisterProject = 1303,
+  ProjectFile = 1304,
+  SpectrumTab = 111,
+  SpectrumMode = 1400,
+  SpectrumEnabled = 1401,
+  SpectrumBlend = 1402,
+  SpectrumExposure = 1403,
+  SpectrumSaturation = 1404,
+  SpectrumContrast = 1405,
+  SpectrumLevels = 1406,
+  SpectrumEdge = 1407,
+  PaletteMix = 1408,
+  PaletteDark = 1409,
+  PaletteMid = 1410,
+  PaletteLight = 1411,
+  PickDark = 1412,
+  PickMid = 1413,
+  PickLight = 1414,
+  ApplySpectrum = 1415,
+  ResetSpectrum = 1416,
+  PaletteWarm = 1417,
+  PaletteCool = 1418,
+  PaletteMono = 1419,
+  SpectrumPreset = 1420,
+  SpectrumBarFirst = 1700,
+  SpectrumBarLast = 1706,
+  PaletteBarFirst = 1710,
+  PaletteBarLast = 1718,
+  LightsTab = 112,
+  MediumTab = 113,
+  LightList = 1500,
+  AddPointLight = 1501,
+  AddSunLight = 1502,
+  RemoveLight = 1503,
+  LightEnabled = 1504,
+  LightX = 1506,
+  LightY = 1507,
+  LightZ = 1508,
+  LightDX = 1509,
+  LightDY = 1510,
+  LightDZ = 1511,
+  LightR = 1512,
+  LightG = 1513,
+  LightB = 1514,
+  LightIntensity = 1515,
+  LightRange = 1516,
+  AmbientLight = 1517,
+  ApplyLight = 1518,
+  MediumEnabled = 1600,
+  MediumDensity = 1601,
+  MediumIOR = 1602,
+  MediumScattering = 1603,
+  MediumG = 1604,
+  MediumKernel = 1605,
+  MediumCoupling = 1606,
+  MediumRoughness = 1607,
+  MediumAbsorbR = 1608,
+  MediumAbsorbG = 1609,
+  MediumAbsorbB = 1610,
+  MediumSteps = 1611,
+  ApplyMedium = 1612,
+  MediumStatus = 1613
 };
+void registerProjectFiles();
 } // namespace rme::gui

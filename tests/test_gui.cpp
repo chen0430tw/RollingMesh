@@ -32,7 +32,7 @@ int main() {
     Options options;
     check(options.parse("--gui") && options.enabled, "GUI CLI enable");
     Window gui(owner, options, true);
-    check(gui.length() == 9, "nine registered direct child frames");
+    check(gui.length() == 13, "thirteen registered direct child frames");
     auto world = gui.frame("world"), stream = gui.frame("stream"),
          network = gui.frame("network");
     check(world && stream && network &&
@@ -44,7 +44,7 @@ int main() {
     check(!gui.frame("missing"), "unknown frame name returns empty");
     bool bounds = false;
     try {
-      gui.frame(size_t(9));
+      gui.frame(size_t(13));
     } catch (const std::out_of_range &) {
       bounds = true;
     }
@@ -55,6 +55,75 @@ int main() {
     for (auto name :
          {"assets", "materials", "motion", "particles", "project", "plugins"})
       check(bool(gui.frame(name)), "editor page is a real named child frame");
+    auto rsPanel = static_cast<HWND>(gui.frame("spectrum")->window);
+    gui.spectrum(rme::rs::State::preset(2));
+    click(rsPanel, ApplySpectrum);
+    auto rsAction = gui.takeActions();
+    check(rsAction.size() == 1 &&
+              rsAction[0].type == ActionType::ApplySpectrum &&
+              rsAction[0].values.size() == 20 && rsAction[0].values[0] == 2,
+          "spectrum panel emits complete validated constants");
+    SetWindowTextW(GetDlgItem(rsPanel, PaletteDark), L"#xyz123");
+    click(rsPanel, ApplySpectrum);
+    check(gui.takeActions().empty(), "invalid palette never reaches renderer");
+    gui.spectrum(rme::rs::State{});
+    click(rsPanel, PaletteCool);
+    auto paletteAction = gui.takeActions();
+    check(paletteAction.size() == 1 && paletteAction[0].values[7] > .6,
+          "palette preset drives real render action");
+    click(rsPanel, ResetSpectrum);
+    auto reset = gui.takeActions();
+    check(reset.size() == 1 && reset[0].value == 0,
+          "restore original disables spectrum");
+    auto mixBar = GetDlgItem(rsPanel, SpectrumBarFirst);
+    check(mixBar != nullptr, "spectrum has horizontal parameter bars");
+    SendMessageW(mixBar, WM_USER + 5, TRUE, 375);
+    SendMessageW(rsPanel, WM_HSCROLL, 5, reinterpret_cast<LPARAM>(mixBar));
+    auto dragged = gui.takeActions();
+    check(dragged.size() == 1 && std::abs(dragged[0].values[1] - .375) < 1e-5 &&
+              dragged[0].value == 1,
+          "dragging synchronizes numeric text and enables live preview");
+    SetWindowTextW(GetDlgItem(rsPanel, SpectrumExposure), L"-2.3456");
+    check(SendMessageW(GetDlgItem(rsPanel, SpectrumBarFirst + 1), WM_USER, 0,
+                       0) == -235,
+          "negative typed exposure synchronizes its bar");
+    MSG enter{};
+    enter.hwnd = GetDlgItem(rsPanel, SpectrumExposure);
+    enter.message = WM_KEYDOWN;
+    enter.wParam = VK_RETURN;
+    check(gui.message(&enter), "Enter commits spectrum numeric edits");
+    auto precise = gui.takeActions();
+    check(precise.size() == 1 && std::abs(precise[0].values[2] + 2.3456) < 1e-5,
+          "typed precision is retained beyond slider resolution");
+    SetWindowTextW(GetDlgItem(rsPanel, PaletteDark), L"#123456");
+    check(SendMessageW(GetDlgItem(rsPanel, PaletteBarFirst), WM_USER, 0, 0) ==
+                  0x12 &&
+              SendMessageW(GetDlgItem(rsPanel, PaletteBarFirst + 2), WM_USER, 0,
+                           0) == 0x56,
+          "hex text synchronizes RGB bars");
+    auto red = GetDlgItem(rsPanel, PaletteBarFirst);
+    SendMessageW(red, WM_USER + 5, TRUE, 255);
+    SendMessageW(rsPanel, WM_HSCROLL, 5, reinterpret_cast<LPARAM>(red));
+    auto colored = gui.takeActions();
+    check(read(GetDlgItem(rsPanel, PaletteDark)) == L"#FF3456" &&
+              colored.size() == 1 && colored[0].values[8] == 1,
+          "RGB bar updates hex color, swatch and render action");
+    for (int value : {100, 200, 300}) {
+      SendMessageW(mixBar, WM_USER + 5, TRUE, value);
+      SendMessageW(rsPanel, WM_HSCROLL, 5, reinterpret_cast<LPARAM>(mixBar));
+    }
+    auto burst = gui.takeActions();
+    check(burst.size() == 1 && std::abs(burst[0].values[1] - .3) < 1e-5,
+          "slider bursts retain latest state without redundant render actions");
+    SetWindowTextW(GetDlgItem(rsPanel, SpectrumExposure), L"-");
+    check(gui.takeActions().empty(),
+          "incomplete numeric typing is preserved without queuing");
+    click(rsPanel, ApplySpectrum);
+    check(gui.takeActions().empty(),
+          "invalid numeric drafts cannot reach renderer");
+    gui.spectrum(rme::rs::State{});
+    check(SendMessageW(mixBar, WM_USER, 0, 0) == 1000,
+          "reset restores trackbar positions");
     Content content;
     content.root = "C:/EditorTest";
     content.bones = {"root"};
@@ -67,6 +136,19 @@ int main() {
     auto imported = gui.takeActions();
     check(imported.size() == 1 && imported[0].text == "C:/中文.obj",
           "asset import preserves Unicode source path");
+    gui.projectInformation("C:/EditorTest/Current.rmeproj", true);
+    SetWindowTextW(
+        GetDlgItem(static_cast<HWND>(gui.nativeWindow()), ProjectFile),
+        L"CanceledDraft.rmeproj");
+    gui.projectInformation("C:/EditorTest/Current.rmeproj", true);
+    check(read(GetDlgItem(static_cast<HWND>(gui.nativeWindow()),
+                          ProjectFile)) == L"CanceledDraft.rmeproj",
+          "periodic project status preserves filename drafts");
+    gui.projectSaved("C:/EditorTest/Current.rmeproj");
+    check(read(GetDlgItem(static_cast<HWND>(gui.nativeWindow()),
+                          ProjectFile)) == L"C:/EditorTest/Current.rmeproj",
+          "successful save restores actual active filename even after a "
+          "canceled Save As draft");
     auto mat = static_cast<HWND>(gui.frame("materials")->window);
     SetWindowTextW(GetDlgItem(mat, Roughness), L"-1");
     click(mat, ApplyMaterial);
@@ -83,6 +165,28 @@ int main() {
     check(key.size() == 1 && key[0].type == ActionType::PutKey &&
               key[0].values.size() == 4,
           "keyframe editor carries bone, time and angles");
+    auto placement = static_cast<HWND>(gui.frame("placement")->window);
+    SetWindowTextW(GetDlgItem(placement, PositionX), L"5");
+    SetWindowTextW(GetDlgItem(placement, PositionZ), L"-2");
+    click(placement, ApplyPlacement);
+    auto move = gui.takeActions();
+    check(move.size() == 1 && move[0].type == ActionType::ApplyPlacement &&
+              move[0].values[0] == 5 && move[0].values[2] == -2,
+          "placement inspector queues target coordinates");
+    gui.projectInformation("C:/Saved.rmeproj", false);
+    click(static_cast<HWND>(gui.nativeWindow()), SaveProject);
+    auto save = gui.takeActions();
+    check(save.size() == 1 && save[0].type == ActionType::SaveProject &&
+              save[0].text == "C:/Saved.rmeproj",
+          "project toolbar queues current file save");
+    SetWindowTextW(
+        GetDlgItem(static_cast<HWND>(gui.nativeWindow()), ProjectFile),
+        L"C:/Other.rmeproj");
+    click(static_cast<HWND>(gui.nativeWindow()), OpenProject);
+    auto open = gui.takeActions();
+    check(open.size() == 1 && open[0].type == ActionType::OpenProject &&
+              open[0].text == "C:/Other.rmeproj",
+          "project toolbar queues typed file open");
     Status status;
     status.backend = "test";
     status.world = 12.5;
@@ -183,7 +287,7 @@ int main() {
     toggle.hwnd = owner;
     toggle.message = WM_KEYDOWN;
     toggle.wParam = VK_F8;
-    check(lazy.message(&toggle) && lazy.length() == 9,
+    check(lazy.message(&toggle) && lazy.length() == 13,
           "F8 lazily creates GUI frames");
     DestroyWindow(owner);
     owner = nullptr;
