@@ -46,6 +46,16 @@ if(RME_ENABLE_MONO AND TARGET rme_mmd_model AND WIN32 AND EXISTS "${RME_MONO_ROO
     target_compile_options(test_script_session PRIVATE /utf-8)
     add_test(NAME test_script_session COMMAND test_script_session)
     set_tests_properties(test_script_session PROPERTIES FIXTURES_REQUIRED mmd_fixtures TIMEOUT 90)
+    set(RME_GAMEPLAY_SCRIPT "${CMAKE_BINARY_DIR}/scripts/GameplayTest.dll")
+    add_custom_command(OUTPUT "${RME_GAMEPLAY_SCRIPT}"
+      COMMAND "${RME_MONO_ROOT}/bin/mono.exe" "${RME_MONO_ROOT}/lib/mono/4.5/mcs.exe" -nologo -target:library "-r:${RME_SCRIPT_API}" "-out:${RME_GAMEPLAY_SCRIPT}" "${PROJECT_SOURCE_DIR}/scripts/GameplayTest.cs"
+      DEPENDS "${PROJECT_SOURCE_DIR}/scripts/GameplayTest.cs" "${RME_SCRIPT_API}" VERBATIM)
+    add_custom_target(rme_gameplay_script ALL DEPENDS "${RME_GAMEPLAY_SCRIPT}")
+    add_executable(test_gameplay_mono tests/test_gameplay_mono.cpp)
+    target_link_libraries(test_gameplay_mono PRIVATE rme_mono)
+    target_compile_definitions(test_gameplay_mono PRIVATE RME_GAMEPLAY_SCRIPT="${RME_GAMEPLAY_SCRIPT}")
+    add_dependencies(test_gameplay_mono rme_gameplay_script)
+    add_test(NAME test_gameplay_mono COMMAND test_gameplay_mono)
     message(STATUS "Embedded Mono enabled: ${RME_MONO_ROOT}")
 else()
     message(STATUS "Embedded Mono disabled (set RME_MONO_ROOT to a Mono SDK)")

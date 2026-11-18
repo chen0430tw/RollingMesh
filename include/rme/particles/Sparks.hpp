@@ -45,6 +45,7 @@ class Sparks
     ~Sparks();
     Sparks(const Sparks &) = delete;
     Sparks &operator=(const Sparks &) = delete;
+    // Two empty spans detach a deleted model and release its collision resources.
     void setCollisionMesh(std::span<const Vertex>, std::span<const uint32_t>);
     void updateCollisionMesh(std::span<const Vertex>);
     const physics::tmamts::TriangleSurface *collisionSurface() const;

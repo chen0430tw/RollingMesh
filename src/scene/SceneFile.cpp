@@ -16,6 +16,7 @@ bool finite(Vec3 v){return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite
 bool valid(const SceneDocument& scene) {
     if(!std::isfinite(scene.floorY)||!std::isfinite(scene.spawn.x)||!std::isfinite(scene.spawn.y)||
        !std::isfinite(scene.goal.x)||!std::isfinite(scene.goal.y)||!finite(scene.light))return false;
+    if(scene.hasBounds){for(auto value:scene.bounds)if(!std::isfinite(value)||std::abs(value)>1e6f)return false;if(scene.bounds[1]-scene.bounds[0]<1||scene.bounds[3]-scene.bounds[2]<1)return false;}
     for(const auto& item:scene.items) {
         if(!finite(item.position)||!finite(item.halfExtent)||!std::isfinite(item.color.r)||!std::isfinite(item.color.g)||
            !std::isfinite(item.color.b)||!std::isfinite(item.fit)||!std::isfinite(item.yawDegrees)||
@@ -49,7 +50,9 @@ bool readSceneDocument(const std::string& path,SceneDocument& out) {
         if(number==1 && line.rfind("\xEF\xBB\xBF",0)==0)line.erase(0,3);
         std::istringstream row(uncomment(line));std::string command;if(!(row>>command))continue;
         if(command=="floor")row>>scene.floorY;
+        else if(command=="asset_root")row>>std::quoted(scene.assetRoot);
         else if(command=="spawn")row>>scene.spawn.x>>scene.spawn.y;
+        else if(command=="bounds"){for(auto&value:scene.bounds)row>>value;scene.hasBounds=true;}
         else if(command=="light"){row>>scene.light.x>>scene.light.y>>scene.light.z;scene.hasLight=true;}
         else if(command=="goal"){row>>scene.goal.x>>scene.goal.y;scene.hasGoal=true;}
         else {
@@ -75,12 +78,19 @@ bool readSceneDocument(const std::string& path,SceneDocument& out) {
         }
     }
     if(file.bad()||!valid(scene))return false;
+    if(!scene.assetRoot.empty())try{
+        auto base=(std::filesystem::absolute(std::filesystem::u8path(path)).parent_path()/std::filesystem::u8path(scene.assetRoot)).lexically_normal();
+        auto resolve=[&](std::string&value){if(value.empty())return;auto file=std::filesystem::u8path(value);if(file.is_relative()){auto encoded=(base/file).lexically_normal().generic_u8string();value.assign(reinterpret_cast<const char*>(encoded.data()),encoded.size());}};
+        for(auto&item:scene.items){resolve(item.asset);resolve(item.texture);}
+    }catch(const std::exception&){return false;}
     out=std::move(scene);return true;
 }
 bool saveSceneDocument(const std::string& path,const SceneDocument& scene) {
     if(!valid(scene))return false;
     std::ostringstream text;text<<std::setprecision(std::numeric_limits<float>::max_digits10);
     text<<"# RME scene v1; canonical editable representation\nfloor "<<scene.floorY<<"\nspawn "<<scene.spawn.x<<' '<<scene.spawn.y<<'\n';
+    if(!scene.assetRoot.empty())text<<"asset_root "<<std::quoted(scene.assetRoot)<<'\n';
+    if(scene.hasBounds){text<<"bounds";for(auto value:scene.bounds)text<<' '<<value;text<<'\n';}
     if(scene.hasLight)text<<"light "<<scene.light.x<<' '<<scene.light.y<<' '<<scene.light.z<<'\n';
     for(const auto& item:scene.items) {
         if(item.type==SceneItemType::Box)

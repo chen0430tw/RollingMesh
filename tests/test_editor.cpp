@@ -1,4 +1,6 @@
 #include "rme/editor/EditorAssets.hpp"
+#include "rme/editor/StudioProject.hpp"
+#include "rme/editor/ProjectDocument.hpp"
 #include <chrono>
 #include <fstream>
 #include <iostream>
@@ -41,6 +43,19 @@ int main() {
             "project path traversal rejected");
     rejects([&] { p.import(utf8(dir / "missing.obj")); },
             "missing asset rejected before writing");
+    Project other(utf8(dir / "other"));auto otherAsset=other.import(utf8(obj));
+    rejects([&]{p.removeAsset(otherAsset.record);},"cannot remove another project asset record");
+    check(fs::exists(fromUtf8(otherAsset.record)),"foreign asset record preserved");
+    const auto removed=p.removeAsset(a.record);
+    check(removed.source==a.source && p.assets().empty() && fs::exists(obj),"asset removal deletes registration and preserves source");
+    check(Project(utf8(dir)).assets().empty(),"asset removal persists after reopening catalog");
+    rejects([&]{p.removeAsset(utf8(obj));},"source files cannot be deleted through asset removal");
+    check(p.import(utf8(obj)).source==a.source,"removed source can be imported again");
+    auto newFile=utf8(dir/"starter"/"测试项目.rmeproj");createStudioProject(newFile,utf8(obj));auto starter=readProject(newFile);
+    check(fs::is_regular_file(fromUtf8(starter.scene)) && starter.character==utf8(obj) && fs::is_directory(dir/"starter"/"Scripts"),"Studio initializer creates scene, workspace and character configuration");
+    rejects([&]{createStudioProject(newFile,utf8(obj));},"Studio initializer never replaces existing project");
+    auto missing=p.import(utf8(obj));fs::rename(obj,dir/"temporarily-moved.obj");p.removeAsset(missing.record);fs::rename(dir/"temporarily-moved.obj",obj);
+    check(p.assets().empty(),"broken source reference can still be removed");
     Material m;
     m.color = {.1f, .8f, .2f, 1};
     m.metallic = .5f;

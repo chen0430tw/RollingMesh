@@ -7,6 +7,9 @@
 namespace rme::editor {
 struct ProjectDocument {
   std::string root, scene, activeMotion, activePose;
+  // Optional playable-character settings. Version 1..3 projects use defaults.
+  std::string character, gameplayAssembly;
+  std::array<int,3> locomotionClips{0,1,2};
   stream::Options streaming;
   std::vector<Object> objects;
   std::vector<uint64_t> selection;

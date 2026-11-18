@@ -1,6 +1,7 @@
 #pragma once
 #include "rme/game/Level.hpp"
 #include <string>
+#include <array>
 
 namespace rme {
 
@@ -23,7 +24,9 @@ struct SceneItem {
 struct SceneDocument {
     float floorY=0;
     Vec2 spawn{},goal{};
-    bool hasGoal=false,hasLight=false;
+    bool hasGoal=false,hasLight=false,hasBounds=false;
+    std::array<float,4> bounds{-6.35f,6.35f,-6.35f,6.35f}; // minX,maxX,minZ,maxZ for network worlds
+    std::string assetRoot; // Optional root relative to the scene file; empty keeps the legacy working-directory contract.
     Vec3 light{};
     std::vector<SceneItem> items;
 };

@@ -1,4 +1,5 @@
 call "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" >nul 2>&1
+set "VSLANG=1033"
 set "VULKAN_SDK=C:\VulkanSDK\1.4.350.0"
 set "PATH=%VULKAN_SDK%\Bin;%PATH%"
 cd /d D:\RollingMesh

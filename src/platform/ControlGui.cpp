@@ -8,6 +8,7 @@
 #include <shlobj.h>
 // clang-format on
 #include "rme/platform/ControlGui.hpp"
+#include "rme/platform/WindowsIcon.hpp"
 #include "rme/editor/ProjectDocument.hpp"
 #include <algorithm>
 #include <array>
@@ -119,7 +120,7 @@ struct Window::Impl {
   bool updatingTimeline = false;
   std::array<HWND, 13> tabs{};
   HWND suite = nullptr;
-  bool integrated = true;
+  bool integrated = true, playing = false;
   HFONT font = nullptr;
   Status status;
   std::vector<Action> actions;
@@ -308,6 +309,7 @@ struct Window::Impl {
       wc.hInstance = GetModuleHandleW(nullptr);
       wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
       wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
+      wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(101));
       wc.lpszClassName = L"RME_Gui";
       if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
         throw std::runtime_error("GUI class registration failed");
@@ -337,6 +339,7 @@ struct Window::Impl {
                            GetModuleHandleW(nullptr), this);
     if (!hwnd)
       throw std::runtime_error("cannot create GUI window");
+    rme::platform::setWindowIcon(hwnd);
     const wchar_t *labels[]{
         L"世界时间",    L"流式资源",          L"联机",
         L"Assets 资产", L"模型 / 材质",       L"动作编辑",
@@ -384,6 +387,16 @@ struct Window::Impl {
     control(h, L"STATIC",
             L"联机客户端的时间由服务器控制。\n相机与资源加载不随世界暂停。", 0,
             4, 348, 354, 58);
+    control(h,L"STATIC",L"游玩角色 glTF / GLB",0,370,8,310,24);
+    control(h,L"EDIT",L"",CharacterPath,370,38,240,28,WS_TABSTOP|ES_AUTOHSCROLL);
+    control(h,L"BUTTON",L"浏览…",BrowseCharacter,620,38,65,28,WS_TABSTOP);
+    control(h,L"STATIC",L"Gameplay 程序集 DLL（可留空）",0,370,80,310,24);
+    control(h,L"EDIT",L"",GameplayAssembly,370,110,240,28,WS_TABSTOP|ES_AUTOHSCROLL);
+    control(h,L"BUTTON",L"浏览…",BrowseGameplay,620,110,65,28,WS_TABSTOP);
+    for(unsigned i=0;i<3;++i){const wchar_t* names[]{L"Idle",L"Walk",L"Run"};control(h,L"STATIC",names[i],0,370+int(i)*105,152,85,24);control(h,L"EDIT",std::to_wstring(i).c_str(),IdleClip+i,370+int(i)*105,180,85,28,WS_TABSTOP|ES_AUTOHSCROLL);}
+    control(h,L"BUTTON",L"应用游玩设置",ApplyGameplay,370,230,310,30,WS_TABSTOP);
+    control(h,L"BUTTON",L"开始游玩 (F4)",TogglePlay,370,274,310,30,WS_TABSTOP);
+    control(h,L"STATIC",L"角色留空使用示例机器人。\n停止游玩后恢复对象、相机与时间。\n应用设置后可保存到项目。",0,370,320,310,90);
     h = panels[1].hwnd;
     control(h, L"STATIC", L"资源加载状态", StreamStatus, 4, 8, 358, 178);
     control(h, L"STATIC", L"加载半径", 0, 4, 198, 150, 24);
@@ -430,6 +443,7 @@ struct Window::Impl {
       p->suite = h;
     }
     if (p) {
+      if (m == WM_COMMAND) { p->command(LOWORD(w), HIWORD(w)); return 0; }
       if (m == WM_SIZE) {
         p->layoutSuite();
         return 0;
@@ -470,6 +484,7 @@ struct Window::Impl {
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
+    wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(101));
     wc.lpszClassName = L"RME_EditorSuite";
     if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
       throw std::runtime_error("cannot register editor suite");
@@ -485,6 +500,8 @@ struct Window::Impl {
         height, nullptr, nullptr, wc.hInstance, this);
     if (!root)
       throw std::runtime_error("cannot create integrated editor");
+    rme::platform::setWindowIcon(root);
+    SetMenu(root, studioMenu());
     SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
     SetWindowLongPtrW(hwnd, GWL_STYLE,
                       WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN |
@@ -552,7 +569,23 @@ struct Window::Impl {
     }
     return {}; // Cancellation is not an error and must not change the project.
   }
+  bool exportRunning=false;
+  void exportAvailability(){
+    auto index=SendMessageW(item(7,ExportTarget),CB_GETCURSEL,0,0);
+    const wchar_t* notes[]{L"可汇出 EXE 与资源目录；可选 ZIP。名称不含 .exe，输出须为新目录。",L"可汇出客户端和独立 ENet 服务器；最多 32 玩家，默认本机测试。",L"当前缺少 Android 运行时适配，尚不能生成 APK/AAB。",L"当前缺少 Apple 运行时适配，尚不能生成 IPA。",L"当前缺少 Xbox 平台适配与开发工具接入。",L"当前缺少 PlayStation 平台适配与开发工具接入。",L"当前缺少 Nintendo Switch 平台适配与开发工具接入。"};
+    set(item(7,ExportStatus),index>=0&&index<7?notes[index]:L"请选择目标");EnableWindow(item(7,ExportGame),!exportRunning&&index>=0&&index<2);EnableWindow(item(7,CheckExport),!exportRunning);
+  }
   bool projectCommand(unsigned id) {
+    if(id==BrowseExport){auto comResult=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);struct ComScope{HRESULT result;~ComScope(){if(SUCCEEDED(result))CoUninitialize();}} com{comResult};BROWSEINFOW info{};info.hwndOwner=hwnd;info.lpszTitle=L"选择父目录（将建立以游戏名称命名的新目录）";info.ulFlags=BIF_RETURNONLYFSDIRS|(SUCCEEDED(comResult)?BIF_NEWDIALOGSTYLE:0);auto selection=SHBrowseForFolderW(&info);if(selection){wchar_t folder[32768]{};if(SHGetPathFromIDListW(selection,folder)){auto name=text(item(7,ExportName));if(name.empty())name=L"Game";set(item(7,ExportOutput),(std::filesystem::path(folder)/name).wstring());}CoTaskMemFree(selection);}return true;}
+    if(id==ExportGame||id==CheckExport){auto index=SendMessageW(item(7,ExportTarget),CB_GETCURSEL,0,0);if(index<0||index>=7)throw std::invalid_argument("请选择汇出目标");const char* targets[]{"windows","online-windows","android","ios","xbox","playstation","switch"};Action a{id==ExportGame?ActionType::ExportProject:ActionType::CheckExportTarget};a.text=utf8(text(item(7,ExportOutput)));a.extra=targets[index];a.value=SendMessageW(item(7,ExportArchive),BM_GETCHECK,0,0)==BST_CHECKED;a.arguments={utf8(text(item(7,ExportName))),utf8(text(item(2,Address)))};queue(std::move(a));return true;}
+
+    if(id==BrowseCharacter||id==BrowseGameplay){browse(0,id==BrowseCharacter?CharacterPath:GameplayAssembly);return true;}
+    if(id==ApplyGameplay||id==TogglePlay){
+      Action a{id==ApplyGameplay?ActionType::ConfigureGameplay:ActionType::TogglePlay};
+      a.text=utf8(text(item(0,CharacterPath)));a.extra=utf8(text(item(0,GameplayAssembly)));
+      for(unsigned i=0;i<3;++i){auto value=number(item(0,IdleClip+i));if(value!=std::floor(value)||value<0||value>4095)throw std::invalid_argument("动作编号须为 0..4095 的整数");a.values.push_back(value);}
+      queue(std::move(a));return true;
+    }
     if (id == RegisterProject) {
       queue({ActionType::RegisterProject});
       return true;
@@ -589,6 +622,7 @@ struct Window::Impl {
     control(h, L"BUTTON", L"全选", SelectAll, 4, 133, 100, 28, WS_TABSTOP);
     control(h, L"BUTTON", L"清除选择", ClearSelection, 116, 133, 120, 28,
             WS_TABSTOP);
+    control(h,L"BUTTON",L"删除所选对象",DeleteObjects,250,133,170,28,WS_TABSTOP);
     control(h, L"STATIC", L"位置 X / Y / Z", 0, 4, 170, 360, 22);
     control(h, L"STATIC", L"朝向(度)", 0, 382, 170, 112, 22);
     control(h, L"STATIC", L"缩放", 0, 508, 170, 112, 22);
@@ -1146,11 +1180,15 @@ struct Window::Impl {
     button(h, L"浏览…", BrowseAsset, 530, 285, 120);
     button(h, L"导入并预览", ImportAsset, 4, 330, 170);
     button(h, L"打开所选资源", LoadAsset, 188, 330, 170);
-    button(h, L"刷新", RefreshAssets, 375, 330);
+    button(h, L"刷新", RefreshAssets, 375, 330, 100);
+    button(h, L"删除所选资产", DeleteAsset, 490, 330, 160);
+    control(h,L"BUTTON",L"同时移除该资源的场景实例",DeleteAssetInstances,4,365,650,24,WS_TABSTOP|BS_AUTOCHECKBOX);
+    SendMessageW(item(3,DeleteAssetInstances),BM_SETCHECK,BST_CHECKED,0);
     label(h, L"模型：OBJ / DFF / GIMI INI / PMX / PMD / 绑定 glTF", 4, 390);
     label(h, L"材质：MTL / RMEMAT；动作：VMD / VPD / RMEANIM", 4, 420);
-    label(h, L"资源登记与编辑数据保存到项目目录；引用导入不会复制外部素材。", 4,
-          460);
+    label(h, L"音频：WAV / FLAC / MP3（导入即在所选位置预听）", 4, 450);
+    label(h, L"删除只移除资源登记；勾选时移除场景实例。原始素材文件保留。", 4,
+          485);
     h = panels[4].hwnd;
     label(h, L"模型沿用 Assets 导入；以下参数应用到当前所选静态模型。", 4, 6);
     edit(h, L"", MaterialPath, 4, 42, 455);
@@ -1220,9 +1258,20 @@ struct Window::Impl {
     h = panels[7].hwnd;
     control(h, L"STATIC", L"项目", ProjectRoot, 4, 6, 650, 45);
     button(h, L"刷新文件树", RefreshProject, 4, 57, 170);
-    control(h, WC_TREEVIEWW, L"", ProjectTree, 4, 104, 650, 400,
+    control(h, WC_TREEVIEWW, L"", ProjectTree, 4, 104, 650, 180,
             WS_BORDER | WS_VSCROLL | WS_TABSTOP | TVS_HASLINES |
                 TVS_HASBUTTONS | TVS_LINESATROOT);
+    label(h,L"汇出游戏 / 平台",4,296);
+    control(h,L"COMBOBOX",L"",ExportTarget,4,323,300,220,CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP);
+    const wchar_t* targets[]{L"Windows EXE",L"联机游戏：客户端＋独立服务器",L"Android APK / AAB",L"iOS IPA",L"Xbox 开发机",L"PlayStation 开发机",L"Nintendo Switch 开发机"};
+    for(auto value:targets)SendMessageW(item(7,ExportTarget),CB_ADDSTRING,0,reinterpret_cast<LPARAM>(value));SendMessageW(item(7,ExportTarget),CB_SETCURSEL,0,0);
+    button(h,L"检查目标支持",CheckExport,320,321,180);
+    control(h,L"STATIC",L"",ExportStatus,4,358,650,42);
+    edit(h,L"Builds/Game",ExportOutput,4,409,510);button(h,L"选择位置…",BrowseExport,530,407,120);
+    edit(h,L"Game",ExportName,4,462,220);
+    control(h,L"BUTTON",L"同时生成 ZIP",ExportArchive,238,462,180,28,BS_AUTOCHECKBOX|WS_TABSTOP);
+    button(h,L"汇出当前游戏",ExportGame,440,459,210);
+    exportAvailability();
     h = panels[8].hwnd;
     label(h, L"Plugins / 内置模块和项目 Mono 插件（由你主动启用）", 4, 6);
     control(h, L"LISTBOX", L"", PluginList, 4, 42, 650, 180,
@@ -1316,7 +1365,7 @@ struct Window::Impl {
     dialog.lpstrFilter =
         L"资源文件\0*.obj;*.dff;*.ini;*.pmx;*.pmd;*.gltf;*."
         L"glb;*.mtl;*.rmemat;*.png;*.jpg;*.jpeg;*.dds;*.vmd;*."
-        L"vpd;*.rmeanim;*.cs;*.rmeplugin;*.rmeprefab\0全部文件\0*.*\0";
+        L"vpd;*.rmeanim;*.cs;*.rmeplugin;*.rmeprefab;*.wav;*.flac;*.mp3\0全部文件\0*.*\0";
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (GetOpenFileNameW(&dialog))
       set(item(panel, id), file);
@@ -1358,6 +1407,15 @@ struct Window::Impl {
           {id == LoadMotion ? ActionType::LoadMotion : ActionType::ImportAsset,
            0, 0, path});
       return true;
+    }
+    if (id == DeleteAsset) {
+      if(playing)throw std::runtime_error("请先停止游玩，再删除资产");
+      auto index=SendMessageW(item(3,AssetList),LB_GETCURSEL,0,0);
+      if(index<0||size_t(index)>=content.assets.size())throw std::invalid_argument("请先选择资产");
+      const auto &asset=content.assets[size_t(index)];
+      Action action{ActionType::DeleteAsset};action.text=asset.source;action.extra=asset.record;
+      action.value=SendMessageW(item(3,DeleteAssetInstances),BM_GETCHECK,0,0)==BST_CHECKED;
+      queue(std::move(action));return true;
     }
     if (id == LoadAsset) {
       auto index = SendMessageW(item(3, AssetList), LB_GETCURSEL, 0, 0);
@@ -1477,8 +1535,36 @@ struct Window::Impl {
       MoveWindow(feedbackLabel, 182, int(r.bottom) - 56, width, 48, TRUE);
   }
 
+  HMENU studioMenu() {
+    auto menu=CreateMenu();
+    auto file=CreatePopupMenu();
+    AppendMenuW(file,MF_STRING,NewProject,L"新建项目…");
+    AppendMenuW(file,MF_STRING,OpenProject,L"打开项目…\tCtrl+O");
+    AppendMenuW(file,MF_STRING,SaveProject,L"保存项目\tCtrl+S");
+    AppendMenuW(file,MF_STRING,SaveProjectAs,L"另存为…\tCtrl+Shift+S");
+    AppendMenuW(file,MF_SEPARATOR,0,nullptr);
+    AppendMenuW(file,MF_STRING,MenuExport,L"汇出游戏…");
+    AppendMenuW(file,MF_STRING,MenuExit,L"退出");
+    AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(file),L"文件");
+    auto edit=CreatePopupMenu();
+    AppendMenuW(edit,MF_STRING,MenuImport,L"导入资产…");
+    AppendMenuW(edit,MF_STRING,DeleteObjects,L"删除场景所选对象\tDel");
+    AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(edit),L"编辑");
+    auto view=CreatePopupMenu();
+    const wchar_t* labels[]{L"世界时间 / 游玩配置",L"流式资源",L"联机",L"Assets 资产",L"模型 / 材质",L"动作编辑",L"粒子效果",L"项目 / 汇出",L"Plugins 插件",L"选择 / 套装",L"渲染光谱 / 调色盘",L"光源 / 照明",L"DPFMS / 光学"};
+    for(unsigned i=0;i<panels.size();++i)AppendMenuW(view,MF_STRING,WorldTab+i,labels[i]);
+    AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(view),L"工具面板");
+    auto run=CreatePopupMenu();
+    AppendMenuW(run,MF_STRING,TogglePlay,L"开始 / 停止游玩\tF4");
+    AppendMenuW(run,MF_STRING,MenuScript,L"C# 脚本编辑器");
+    AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(run),L"运行");
+    auto help=CreatePopupMenu();AppendMenuW(help,MF_STRING,MenuAbout,L"关于 RME Studio");
+    AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(help),L"帮助");
+    return menu;
+  }
   void select(unsigned index) {
     selected = index;
+    if(suite) {ShowWindow(hwnd,SW_SHOW);layoutSuite();for(unsigned i=0;i<panels.size();++i)CheckMenuItem(GetMenu(suite),WorldTab+i,MF_BYCOMMAND|(i==index?MF_CHECKED:MF_UNCHECKED));}
     for (unsigned i = 0; i < panels.size(); ++i)
       if (panels[i].hwnd)
         ShowWindow(panels[i].hwnd, i == index ? SW_SHOW : SW_HIDE);
@@ -1488,10 +1574,25 @@ struct Window::Impl {
     ++queued;
   }
   void feedback(const std::string &message) {
-    if (feedbackLabel)
-      set(feedbackLabel, wide(message));
+    if (!feedbackLabel) return;
+    try { set(feedbackLabel, wide(message)); }
+    catch (const std::invalid_argument &) {
+      // Windows filesystem/system exceptions may contain the active ANSI code page.
+      int count=MultiByteToWideChar(CP_ACP,0,message.data(),int(message.size()),nullptr,0);
+      std::wstring converted(size_t(count),L'\0');
+      if(count)MultiByteToWideChar(CP_ACP,0,message.data(),int(message.size()),converted.data(),count);
+      set(feedbackLabel,converted);
+    }
   }
   void command(unsigned id, unsigned notification) {
+    if(id==MenuExit){queue({ActionType::CloseEditor});return;}
+    if(id==MenuExport){select(7);return;}
+    if(id==MenuScript){queue({ActionType::ShowScriptEditor});return;}
+    if(id==MenuAbout){MessageBoxW(suite?suite:hwnd,L"RME Studio\nRollingMesh Engine\n场景、资产、动画、光照、脚本、游玩与游戏汇出",L"关于 RME Studio",MB_OK);return;}
+    if(id==MenuImport){select(3);command(BrowseAsset,BN_CLICKED);return;}
+    if(id==NewProject){if(playing){feedback("请先停止游玩，再新建项目");return;}auto path=projectDialog(true);if(!path.empty())queue({ActionType::NewProject,0,0,path});return;}
+    if(id==DeleteObjects){if(playing){feedback("请先停止游玩，再删除对象");return;}if(content.selection.empty()){feedback("请先选择场景对象");return;}Action a{ActionType::DeleteObjects};for(auto objectId:content.selection)a.values.push_back(double(objectId));queue(std::move(a));return;}
+    if(id==ExportTarget&&notification==CBN_SELCHANGE){exportAvailability();return;}
     if (spectrumEditChanged(id, notification))
       return;
     try {
@@ -1669,6 +1770,11 @@ bool Window::message(void *p) {
   bool own = m.hwnd == impl->owner || m.hwnd == impl->hwnd ||
              m.hwnd == impl->suite ||
              (impl->hwnd && IsChild(impl->hwnd, m.hwnd));
+  if(impl->hwnd && own && m.message==WM_KEYDOWN && m.wParam==VK_DELETE && !(m.lParam&(1ll<<30))) {
+    if(m.hwnd==impl->item(3,AssetList)){impl->command(DeleteAsset,BN_CLICKED);return true;}
+    if(m.hwnd==impl->owner||m.hwnd==impl->item(9,ObjectList)){impl->command(DeleteObjects,BN_CLICKED);return true;}
+  }
+  if(impl->hwnd && own && m.message==WM_KEYDOWN && m.wParam==VK_F4 && !(m.lParam&(1ll<<30))){impl->command(TogglePlay,BN_CLICKED);return true;}
   if (impl->hwnd && own && m.message == WM_KEYDOWN &&
       (GetKeyState(VK_CONTROL) & 0x8000) && !(m.lParam & (1ll << 30))) {
     if (m.wParam == 'S') {
@@ -1745,6 +1851,18 @@ void Window::projectInformation(const std::string &file, bool dirty) {
            (dirty ? " *" : ""));
   if (impl->suite)
     set(impl->suite, title);
+}
+void Window::gameplay(const std::string& character,const std::string& assembly,const std::array<int,3>& clips){
+  set(impl->item(0,CharacterPath),wide(character));set(impl->item(0,GameplayAssembly),wide(assembly));
+  for(unsigned i=0;i<3;++i)set(impl->item(0,IdleClip+i),std::to_wstring(clips[i]));
+}
+void Window::exportBusy(bool busy){impl->exportRunning=busy;impl->exportAvailability();for(auto id:{ExportTarget,ExportOutput,BrowseExport,ExportName,ExportArchive})EnableWindow(impl->item(7,id),!busy);}
+void Window::playState(bool playing){
+  impl->playing=playing;
+  EnableWindow(impl->item(3,DeleteAsset),!playing);EnableWindow(impl->item(3,DeleteAssetInstances),!playing);EnableWindow(impl->item(9,DeleteObjects),!playing);
+  if(impl->suite){auto menu=GetMenu(impl->suite);for(auto id:{DeleteObjects,NewProject})EnableMenuItem(menu,id,MF_BYCOMMAND|(playing?MF_GRAYED:MF_ENABLED));DrawMenuBar(impl->suite);}
+  set(impl->item(0,TogglePlay),playing?L"停止并恢复编辑 (F4)":L"开始游玩 (F4)");
+  for(auto id:{CharacterPath,GameplayAssembly,IdleClip,WalkClip,RunClip,ApplyGameplay,BrowseCharacter,BrowseGameplay})EnableWindow(impl->item(0,id),!playing);
 }
 void Window::projectSaved(const std::string &file) {
   projectInformation(file, false);

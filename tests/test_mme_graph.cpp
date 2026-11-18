@@ -4,6 +4,7 @@
 #include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <fstream>
 using namespace rme;
 using namespace rme::rhi;
 void require(bool ok, const std::string &text)
@@ -175,6 +176,39 @@ int main(int argc, char **argv)
             require(owner != ownerBase, "OffscreenOwner controller not bound");
             auto cleared = render(false);
             require(cleared == pixels, "offscreen hidden frame retained old geometry");
+        }
+        // A controlled constant-depth occluder isolates reception on the MMD surface.
+        // The HDR image is copied to RGBA8 for the public readback contract.
+        {
+            mmd::Model receiver((dir / "triangle.pmx").string());
+            mmd::Renderer renderer(*d,receiver,RME_RHI_SHADER_DIR,Format::RGBA16Float);
+            rs::Lighting light;light.ambient=.1f;light.lights[0].direction=receiver.vertices()[0].normal*-1.f;
+            renderer.setLighting(light);
+            auto hdr=d->createTexture({width,height,1,1,Format::RGBA16Float,TextureUsage::Color|TextureUsage::Sampled,"MMD HDR receiver"});
+            auto depth=d->createTexture({width,height,1,1,Format::Depth32,TextureUsage::Depth,"MMD receiver depth"});
+            auto out=d->createTexture({width,height,1,1,Format::RGBA8,TextureUsage::Color|TextureUsage::CopySource,"MMD receiver readback"});
+            auto sun=d->createTexture({2,2,1,1,Format::Depth32,TextureUsage::Depth|TextureUsage::Sampled,"controlled sun depth"});
+            std::array<float,20> sunData{};sunData[0]=sunData[5]=.1f;sunData[14]=.5f;sunData[15]=1;sunData[16]=2;sunData[17]=.0007f;sunData[18]=1;sunData[19]=0;
+            auto uniform=d->createBuffer({sizeof(sunData),BufferUsage::Uniform,Memory::DeviceLocal,"controlled sun projection"},bytes(sunData));
+            auto shader=[&](const char*stage){std::ifstream file(std::filesystem::path(RME_RHI_SHADER_DIR)/(std::string("fullscreen.")+stage+(d->backend()==Backend::Vulkan?".vk":".dx")),std::ios::binary);require(bool(file),"missing copy shader");return std::vector<uint8_t>{std::istreambuf_iterator<char>(file),{}};};
+            PipelineDesc copy;copy.vertex=shader("vs");copy.pixel=shader("ps");copy.colors={Format::RGBA8};copy.depthTest=copy.depthWrite=false;copy.bindings={{0,BindingType::Texture},{8,BindingType::Sampler}};
+            auto pipeline=d->createPipeline(copy);Binding binding{0,hdr};auto group=d->createBindings(pipeline,std::span(&binding,1));
+            Camera camera({0,.5f,-3},{0,.5f,0},{0,1,0},.78539816f,1,.02f,100);float vp[16];camera.viewProj(vp);
+            auto render=[&](float occluder,bool enabled){
+                renderer.setSunShadow(enabled?sun:Texture{},enabled?uniform:Buffer{});
+                auto cmd=d->createCommands();cmd->reset();renderer.prepare(*cmd);cmd->transition(uniform,BufferState::UniformRead);
+                FrameGraph graph;auto h=graph.importTexture("MMD HDR",hdr),z=graph.importTexture("MMD depth",depth),s=graph.importTexture("sun",sun),o=graph.importTexture("readback",out);
+                graph.addPass("constant occluder",{FrameGraph::write(s,ResourceState::DepthWrite)},[&](CommandList&){Rendering r;r.depth=sun;r.clearDepth=occluder;cmd->beginRendering(r);cmd->endRendering();});
+                renderer.addPasses(graph,h,hdr,z,depth,vp,{0,.5f,-3},true,false,enabled?std::optional<FrameGraph::Resource>(s):std::nullopt);
+                graph.addPass("HDR to RGBA8",{FrameGraph::read(h),FrameGraph::write(o)},[&](CommandList&){Rendering r;r.colors={{out}};cmd->beginRendering(r);cmd->setPipeline(pipeline);cmd->setBindings(group);cmd->draw(3);cmd->endRendering();});graph.exportTexture(o,ResourceState::CopySource);
+                std::string error;require(graph.compile(error),error);graph.execute(*cmd);cmd->close();auto ticket=d->graphicsQueue().submit(*cmd);renderer.submitted(ticket);d->graphicsQueue().fence().wait(ticket);return d->readTexture(out);
+            };
+            auto visible=render(1,true),blocked=render(0,true),disabled=render(0,false);
+            uint64_t lit=0,dark=0;for(size_t i=0;i<visible.size();++i)if(i%4!=3){lit+=visible[i];dark+=blocked[i];}
+            require(lit>dark+1000,"MMD HDR receiver did not darken under the controlled sun occluder");
+            require(visible==disabled,"disabled MMD sun must match unobstructed directional lighting");
+            d->graphicsQueue().waitIdle();d->destroy(group);d->destroy(pipeline);d->destroy(hdr);d->destroy(depth);d->destroy(out);d->destroy(sun);d->destroy(uniform);
+            std::cout<<"MMD shared HDR sun reception, disabled fallback and graph dependencies: PASS\n";
         }
         d->destroy(source);
         d->graphicsQueue().waitIdle();

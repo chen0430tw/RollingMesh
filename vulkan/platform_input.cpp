@@ -15,7 +15,7 @@ void createInput()
     bindings = {};
     previous = {};
     const int codes[] = {'W',   'S',     'A', 'D', 'E', 'Q',      VK_LEFT, VK_RIGHT,
-                         VK_UP, VK_DOWN, 'F', 'V', 'K', VK_SPACE, VK_SHIFT};
+                         VK_UP, VK_DOWN, 'F', 'V', 'K', VK_SPACE, VK_SHIFT, VK_ESCAPE,VK_F9,VK_F10,VK_F12};
     for (size_t i = 0; i < size_t(rme::Key::Count); ++i)
         bindings.bind(rme::Key(i), codes[i]);
     const char *path = std::getenv("RME_INPUT_CONFIG");

@@ -171,6 +171,12 @@ int main(int argc, char **argv)
             flight.push_back(std::move(c));
         }
         d->graphicsQueue().fence().wait(last);
+        skinned.setCollisionMesh({}, {});
+        check(!skinned.collisionSurface(), "deleting a model detaches its particle collision surface");
+        advance(skinned, 1.f / 120);
+        skinned.setCollisionMesh(actor.vertices(), actor.indices());
+        advance(skinned, 1.f / 120);
+        check(skinned.collisionSurface() != nullptr, "particle collisions can attach a new model after deletion");
         check(d->validationErrors() == 0, "in-flight dynamic mesh upload and native validation are clean");
         DestroyWindow(hwnd);
         return 0;

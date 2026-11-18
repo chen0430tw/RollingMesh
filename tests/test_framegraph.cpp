@@ -7,6 +7,8 @@ using S=rhi::ResourceState;
 struct Commands final:rhi::CommandList {
     std::vector<std::string> names;
     std::map<uint64_t,S> states;
+    std::map<uint64_t,rhi::BufferState> bufferStates;
+    void transition(rhi::Buffer b,rhi::BufferState s)override{bufferStates[b.value]=s;++transitions;}
     unsigned transitions=0,ends=0;
     void transition(rhi::Texture t,S s)override{states[t.value]=s;++transitions;}
     void beginPass(std::string_view name)override{names.emplace_back(name);}
@@ -47,5 +49,14 @@ int main(){
     FrameGraph callbacks;callbacks.addPass("throwing",{},[](auto&){throw std::runtime_error("test");},true);callbacks.compile(error);
     Commands failing;try{callbacks.execute(failing);}catch(const std::runtime_error&){}
     check(failing.ends==1,"backend pass marker closes when callback throws");
+    FrameGraph gpu;auto args=gpu.importBuffer("draw arguments",{7});auto bounds=gpu.importBuffer("bounds",{8},true);auto color=gpu.importTexture("color",{7});
+    gpu.addPass("cull",{FrameGraph::readBuffer(bounds),FrameGraph::writeBuffer(args)},{});
+    gpu.addPass("draw",{FrameGraph::readBuffer(args,rhi::BufferState::Indirect),FrameGraph::write(color)},{});
+    gpu.exportTexture(color,S::Present);check(gpu.compile(error),"compute to indirect dependencies compile with separate texture/buffer namespaces");
+    Commands gpuCommands;gpu.execute(gpuCommands);check(gpuCommands.names==std::vector<std::string>{"cull","draw"}&&gpuCommands.bufferStates[7]==rhi::BufferState::Indirect,"compute writes become indirect reads before draw");
+    FrameGraph bufferOnly;auto result=bufferOnly.importBuffer("result",{1});bufferOnly.addPass("produce",{FrameGraph::writeBuffer(result)},{});bufferOnly.exportBuffer(result,rhi::BufferState::CopySource);check(bufferOnly.compile(error)&&bufferOnly.passOrder().size()==1,"buffer export retains compute producer");
+    FrameGraph invalidBuffer;auto ib=invalidBuffer.importBuffer("uninitialized",{1});invalidBuffer.addPass("draw",{FrameGraph::readBuffer(ib,rhi::BufferState::Indirect)},{},true);check(!invalidBuffer.compile(error),"uninitialized indirect arguments rejected");
+    FrameGraph wrongType;auto wt=wrongType.importBuffer("buffer",{1},true);wrongType.addPass("bad",{FrameGraph::read(wt)},{},true);check(!wrongType.compile(error),"texture declaration cannot name buffer");
+    FrameGraph aliasesBuffer;aliasesBuffer.importBuffer("one",{1},true);aliasesBuffer.importBuffer("two",{1},true);check(!aliasesBuffer.compile(error),"buffer alias imported twice rejected");
     return failed?1:0;
 }

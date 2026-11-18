@@ -11,6 +11,7 @@ class ModularRig;
 }
 namespace rme::script
 {
+struct GameplayApi;
 // Trusted local C# only: Mono is not a security sandbox. Call on the owning thread.
 class MonoHost
 {
@@ -21,6 +22,7 @@ class MonoHost
   public:
     MonoHost(mmd::Model &, const std::string &assembly, const std::string &className = "RigScript");
     MonoHost(animation::ModularRig &, const std::string &assembly, const std::string &className = "RigScript");
+    MonoHost(GameplayApi &, const std::string &assembly, const std::string &className = "GameScript");
     ~MonoHost();
     MonoHost(const MonoHost &) = delete;
     MonoHost &operator=(const MonoHost &) = delete;

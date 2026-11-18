@@ -1,5 +1,20 @@
 # Development and performance verification
 
+## Shared runtime / Studio additions
+
+The current common Vulkan/D3D12 workflow, Play/Stop project settings, generated
+character, independent Bullet build, sample packaging and verification commands
+are documented in [Shared runtime](SHARED_RUNTIME.md). The latest full CTest run
+has **52/52 passing tests**. Real two-backend sample validation has 61 checks;
+native Studio Play/Stop and relocated-package checks have separate reports.
+
+The historical profiling, controls and AO measurements below refer to the
+**legacy Vulkan viewport**, unless a section explicitly names the common RHI
+viewer. They are not claims of identical feature coverage or performance in both
+paths. The shared play clock is 60 Hz; the legacy player remains 120 Hz.
+
+Project EXE/ZIP and dedicated-server export, target checks and official platform references are documented in [Game export](EXPORT.md). `tools/validate_export.py` exercises actual Studio export and relocated players/servers.
+
 ## Build and run
 
 On the configured Windows machine:
@@ -122,7 +137,7 @@ The real render loop now uses the cached FrameGraph and Vulkan RHI texture-state
 backend. See [FrameGraph/RHI implementation and boundaries](FRAMEGRAPH_RHI.md).
 `tools/validate_framegraph.py` covers six graph variants with synchronization validation;
 `test_framegraph` and `test_vulkan_rhi` cover the graph compiler and state handle checks.
-There are now ten registered CTest targets. `RME_SHADOWS=0` selects a no-shadow
+The original graph milestone had ten registered CTest targets; the current full build has 52. `RME_SHADOWS=0` selects a no-shadow
 startup variant; `RME_FRAMEGRAPH_DUMP` exports DOT to an existing directory.
 
 AO: O toggles; `RME_AO=0` disables it; `RME_AO_DEBUG=1/2/3` shows AO / view normals /

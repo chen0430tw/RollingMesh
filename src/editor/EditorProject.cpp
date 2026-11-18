@@ -41,6 +41,7 @@ std::string kind(const fs::path &p) {
   if (e == ".png" || e == ".jpg" || e == ".jpeg" || e == ".dds")
     return "texture";
   if(e==".rmeprefab")return "prefab";
+  if(e==".wav"||e==".flac"||e==".mp3")return "audio";
   if (e == ".cs" || e == ".rmeplugin")
     return "plugin";
   throw std::invalid_argument("不支持的资源格式: " + e);
@@ -218,6 +219,19 @@ Asset Project::import(const std::string &source) {
     << std::quoted(a.source) << '\n';
   write(a.record, s.str());
   return a;
+}
+Asset Project::removeAsset(const std::string &record) {
+  auto requested = fs::absolute(fromUtf8(record)).lexically_normal();
+  auto catalog = fs::weakly_canonical(root_ / "Assets");
+  require(catalog == root_ / "Assets", "资源登记目录不能重定向到其他位置");
+  require(requested.parent_path() == catalog && ext(requested) == ".rmeasset",
+          "只能删除本项目 Assets 目录中的资源登记");
+  require(!fs::is_symlink(fs::symlink_status(requested)), "不能删除符号链接资源登记");
+  for (const auto &asset : assets()) if (fromUtf8(asset.record) == requested) {
+    require(fs::remove(requested), "资源登记不存在或已被删除");
+    return asset;
+  }
+  throw std::invalid_argument("资源列表已变，请刷新后重试");
 }
 std::vector<Asset> Project::assets() const {
   std::vector<Asset> out;

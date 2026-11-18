@@ -21,3 +21,18 @@ namespace Rme {
   }
  }
 }
+
+namespace Rme {
+ public static class SceneNative {
+  // Queued until this update succeeds. Return 1 acknowledges a valid request;
+  // file/device errors are reported by the host and do not undo scene commits.
+  [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.InternalCall)] public static extern int RequestSound(string path,float x,float y,float z,float volume);
+  [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.InternalCall)] public static extern int ObjectCount();
+  [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.InternalCall)] public static extern ulong ObjectAt(int index);
+  [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.InternalCall)] public static extern int TryGetPosition(ulong id,out float x,out float y,out float z);
+  [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.InternalCall)] public static extern int TrySetPosition(ulong id,float x,float y,float z);
+  [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.InternalCall)] public static extern int TryDestroy(ulong id);
+  [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.InternalCall)] public static extern float ActionValue(int action);
+  [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.InternalCall)] public static extern int Raycast(float ax,float ay,float az,float bx,float by,float bz,out ulong id,out float fraction);
+ }
+}

@@ -46,6 +46,8 @@ bool projectFilename(const std::string &name) {
 }
 void ProjectDocument::validate() const {
   streaming.validate();
+  require(character.size() <= 32767 && gameplayAssembly.size() <= 32767, "游玩资源路径过长");
+  for(auto index:locomotionClips)require(index>=0 && index<=4095, "无效移动动作片段编号");
   spectrum.validate();
   lighting.validate();
   medium.validate();
@@ -113,7 +115,8 @@ void saveProject(const std::string &path, const ProjectDocument &doc) {
   doc.validate();
   auto base = fs::weakly_canonical(fs::absolute(fromUtf8(path))).parent_path();
   std::ostringstream f;
-  f << std::setprecision(17) << "RME_PROJECT 3\n"
+  const bool gameplay=!doc.character.empty()||!doc.gameplayAssembly.empty()||doc.locomotionClips!=std::array<int,3>{0,1,2};
+  f << std::setprecision(17) << (gameplay?"RME_PROJECT 4\n":"RME_PROJECT 3\n")
     << std::quoted(relative(doc.root, base)) << ' '
     << std::quoted(relative(doc.scene, base)) << ' '
     << std::quoted(relative(doc.activeMotion, base)) << ' '
@@ -173,6 +176,7 @@ void saveProject(const std::string &path, const ProjectDocument &doc) {
   for (float x : m.absorption)
     f << ' ' << x;
   f << ' ' << m.steps << '\n';
+  if(gameplay){f << std::quoted(relative(doc.character,base)) << ' ' << std::quoted(relative(doc.gameplayAssembly,base));for(auto clip:doc.locomotionClips)f << ' ' << clip;f << '\n';}
   auto payload = f.str();
   require(payload.size() <= 16 * 1024 * 1024, "项目描述文件过大");
   if (!writeTextAtomically(path, payload))
@@ -188,7 +192,7 @@ ProjectDocument readProject(const std::string &path) {
   std::string magic;
   unsigned version = 0;
   require(bool(f >> magic >> version) && magic == "RME_PROJECT" &&
-              (version >= 1 && version <= 3),
+              (version >= 1 && version <= 4),
           "项目格式或版本无效");
   ProjectDocument d;
   auto &c = d.camera;
@@ -268,6 +272,7 @@ ProjectDocument readProject(const std::string &path) {
       require(bool(f >> x), "介质吸收损坏");
     require(bool(f >> m.steps), "介质步数损坏");
   }
+  if(version>=4){require(bool(f >> std::quoted(d.character) >> std::quoted(d.gameplayAssembly)), "游玩资源配置损坏");for(auto&clip:d.locomotionClips)require(bool(f>>clip), "移动动作片段损坏");}
   f >> std::ws;
   require(f.eof(), "项目文件有多余数据");
   auto base = fs::weakly_canonical(fs::absolute(fromUtf8(path))).parent_path();
@@ -275,6 +280,7 @@ ProjectDocument readProject(const std::string &path) {
   d.scene = resolved(d.scene, base);
   d.activeMotion = resolved(d.activeMotion, base);
   d.activePose = resolved(d.activePose, base);
+  d.character=resolved(d.character,base);d.gameplayAssembly=resolved(d.gameplayAssembly,base);
   for (auto &o : d.objects)
     paths(o, base, false);
   d.validate();

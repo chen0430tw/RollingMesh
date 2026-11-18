@@ -31,6 +31,10 @@ void Camera::viewProj(float out16[16]) const {
     std::memcpy(out16, viewProj_, sizeof(float) * 16);
 }
 
+void Camera::inverseViewProj(float out16[16]) const {
+    Matrix vp;std::memcpy(&vp._11,viewProj_,64);auto inverse=vp.Invert();std::memcpy(out16,&inverse._11,64);
+}
+
 Vec3 Camera::project(Vec3 worldPos, int screenW, int screenH) const {
     Matrix vp;
     std::memcpy(&vp._11, viewProj_, sizeof(float) * 16);

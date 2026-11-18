@@ -17,6 +17,8 @@ struct Window::Impl {
   OrbitCamera &camera;
   Options options;
   rme::input::Gamepad gamepad;
+  input::ActionInput actionInput;
+  InputState actions;
   std::string shaders;
   bool hidden = false, gameplay = false;
   int drag = 0;
@@ -38,7 +40,12 @@ struct Window::Impl {
   Impl(RenderDevice &dev, void *primary, OrbitCamera &cam, Options o,
        std::string path, bool hide)
       : d(dev), main(static_cast<HWND>(primary)), camera(cam), options(o),
-        gamepad(o.gamepad), shaders(std::move(path)), hidden(hide) {}
+        gamepad(o.gamepad), shaders(std::move(path)), hidden(hide) {
+    const char* configured=std::getenv("RME_INPUT_CONFIG");
+    std::ifstream bindings(configured?configured:"config/input.cfg");
+    if(!configured&&!bindings)bindings.open("vulkan/config/input.cfg");
+    if(bindings&&!actionInput.load(bindings))std::cerr<<"[input] invalid bindings; defaults retained\n";
+  }
   std::vector<uint8_t> shader(const char *stage) {
     std::ifstream f(shaders + "/preview." + stage +
                         (d.backend() == Backend::Vulkan ? ".vk" : ".dx"),
@@ -352,6 +359,8 @@ void Window::updateKeys(float dt) {
                         (focus == impl->main || IsChild(impl->main, focus))) ||
                        h == impl->hwnd);
   const auto &pad = impl->gamepad.poll(focused);
+  auto down = [](int k) { return (GetAsyncKeyState(k) & 0x8000) != 0; };
+  impl->actions=impl->actionInput.sample(down,pad,focused);
   if (!focused)
     return;
   auto cameraPad = pad;
@@ -364,10 +373,15 @@ void Window::updateKeys(float dt) {
     else
       impl->show();
   }
-  auto down = [](int k) { return (GetAsyncKeyState(k) & 0x8000) ? 1.f : 0.f; };
-  impl->camera.keys(down(VK_RIGHT) - down(VK_LEFT), down(VK_UP) - down(VK_DOWN),
-                    impl->gameplay ? 0.f : down('W') - down('S'), dt);
+  // Gamepad camera response remains analog; keyboard uses the same bindings
+  // as gameplay, without applying the stick a second time.
+  input::GamepadState noPad;
+  auto keys=impl->actionInput;auto keyboard=keys.sample(down,noPad,true);
+  impl->camera.keys(keyboard.axis(Key::LookLeft,Key::LookRight),
+                    keyboard.axis(Key::LookDown,Key::LookUp),
+                    impl->gameplay ? 0.f : keyboard.axis(Key::Back,Key::Forward),dt);
 }
+const InputState& Window::actions() const { return impl->actions; }
 void Window::objectDrag(bool enabled) { impl->objectDragging = enabled; }
 void Window::editorTools(bool enabled, bool place) {
   impl->editor = enabled;

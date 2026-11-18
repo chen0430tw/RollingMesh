@@ -52,7 +52,15 @@ enum class ActionType {
   CloseEditor,
   ApplySpectrum,
   EditLight,
-  ApplyMedium
+  ApplyMedium,
+  ConfigureGameplay,
+  TogglePlay,
+  ExportProject,
+  CheckExportTarget,
+  DeleteAsset,
+  DeleteObjects,
+  NewProject,
+  ShowScriptEditor
 };
 struct Action {
   ActionType type;
@@ -60,6 +68,7 @@ struct Action {
   std::string text;
   std::vector<double> values;
   std::string extra;
+  std::vector<std::string> arguments;
 };
 struct Content {
   std::string root;
@@ -113,6 +122,9 @@ public:
   void medium(const rs::Medium &);
   void projectInformation(const std::string &, bool dirty);
   void projectSaved(const std::string &);
+  void gameplay(const std::string& character,const std::string& assembly,const std::array<int,3>& clips);
+  void playState(bool playing);
+  void exportBusy(bool busy);
   std::string projectDialog(bool save);
   void placementMode(bool enabled, float plane, float snap);
   std::vector<Action> takeActions();
@@ -159,6 +171,8 @@ enum Control : unsigned {
   ImportAsset = 603,
   LoadAsset = 604,
   RefreshAssets = 605,
+  DeleteAsset = 606,
+  DeleteAssetInstances = 607,
   MaterialPath = 700,
   BrowseMaterial = 701,
   ImportMaterial = 702,
@@ -238,11 +252,35 @@ enum Control : unsigned {
   SavePrefab = 1222,
   LoadPrefab = 1223,
   PlacementStatus = 1224,
+  DeleteObjects = 1225,
   SaveProject = 1300,
   SaveProjectAs = 1301,
   OpenProject = 1302,
   RegisterProject = 1303,
   ProjectFile = 1304,
+  NewProject = 1305,
+  MenuExport = 2100,
+  MenuExit = 2101,
+  MenuScript = 2102,
+  MenuAbout = 2103,
+  MenuImport = 2104,
+  ExportTarget = 2000,
+  ExportOutput = 2001,
+  BrowseExport = 2002,
+  ExportName = 2003,
+  ExportArchive = 2004,
+  ExportGame = 2005,
+  CheckExport = 2006,
+  ExportStatus = 2007,
+  CharacterPath = 1800,
+  GameplayAssembly = 1801,
+  IdleClip = 1802,
+  WalkClip = 1803,
+  RunClip = 1804,
+  ApplyGameplay = 1805,
+  TogglePlay = 1806,
+  BrowseCharacter = 1807,
+  BrowseGameplay = 1808,
   SpectrumTab = 111,
   SpectrumMode = 1400,
   SpectrumEnabled = 1401,

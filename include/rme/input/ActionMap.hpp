@@ -8,7 +8,7 @@ namespace rme {
 class ActionMap {
     std::array<std::vector<int>, size_t(Key::Count)> buttons_{};
 public:
-    inline static constexpr const char* names[]={"Forward","Back","StrafeLeft","StrafeRight","Up","Down","LookLeft","LookRight","LookUp","LookDown","ToggleFly","ToggleView","NextAnimation","Interact","Sprint"};
+    inline static constexpr const char* names[]={"Forward","Back","StrafeLeft","StrafeRight","Up","Down","LookLeft","LookRight","LookUp","LookDown","ToggleFly","ToggleView","NextAnimation","Interact","Sprint","Pause","SaveGame","LoadGame","Quit"};
     void bind(Key action,int button) { buttons_[size_t(action)].push_back(button); }
     // Transactional config load. Each action's entries replace its defaults.
     // Format: action-name integer-button-code (platform defines button codes).

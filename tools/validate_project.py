@@ -1,7 +1,7 @@
 """Real desktop input, source-scene selection, project save/open and CLI reopen."""
 from pathlib import Path
 import ctypes as C,ctypes.wintypes as W
-import subprocess,tempfile,time,json,math
+import subprocess,tempfile,time,json,math,re
 from PIL import Image
 from validate_suite import u,item,text,write,click,find,pages,wait,extent,screenshot,ROOT
 OUT=ROOT/'out/profiling/project';OUT.mkdir(parents=True,exist_ok=True)
@@ -80,7 +80,7 @@ try:
   # Positional filename is the same launch contract used by Windows association.
   p,log=launch(backend,workspace,file=project,tag='reopen');shell=None
   try:
-   shell,gui,view,panels=controls(p);q=panels['placement'];wait(p,lambda:'[project] opened=' in log.read_text(encoding='utf-8',errors='replace'),'positional project filename opens');wait(p,lambda:u.SendMessageW(item(q,1200),0x18B,0,0)==2,'restored actors after restart');click(gui,110);wait(p,lambda:abs(float(text(item(q,1203)))-3)<.0001,'positions survive restart');close(p,shell);assert p.returncode==0;assert 'validationErrors=0' in log.read_text(encoding='utf-8',errors='replace')
+   shell,gui,view,panels=controls(p);q=panels['placement'];wait(p,lambda:'[project] opened=' in log.read_text(encoding='utf-8',errors='replace'),'positional project filename opens');wait(p,lambda:u.SendMessageW(item(q,1200),0x18B,0,0)==2,'restored actors after restart');click(gui,110);wait(p,lambda:abs(float(text(item(q,1203)))-3)<.0001,'positions survive restart');close(p,shell);payload=log.read_text(encoding='utf-8',errors='replace');assert p.returncode==0,payload;assert 'validationErrors=0' in payload,payload;assert int(re.search(r'\[RHI\] frames=(\d+)',payload)[1])>=1,'closing a capture request before its first frame must still render a frame';Image.open(OUT/f'{backend}_reopen.ppm').verify()
   finally:
    if shell:close(p,shell)
    elif p.poll() is None:p.terminate();p.wait(5)

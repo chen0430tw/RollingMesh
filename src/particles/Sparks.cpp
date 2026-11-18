@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <filesystem>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -32,7 +33,7 @@ uint32_t integer(const std::string &s)
 }
 std::vector<uint8_t> shader(const std::string &folder, const char *name, const char *stage, rhi::Backend backend)
 {
-    std::ifstream f(folder + "/" + name + "." + stage + (backend == rhi::Backend::Vulkan ? ".vk" : ".dx"),
+    std::ifstream f(std::filesystem::u8path(folder + "/" + name + "." + stage + (backend == rhi::Backend::Vulkan ? ".vk" : ".dx")),
                     std::ios::binary);
     if (!f)
         throw std::runtime_error("missing sparks shader");
@@ -404,7 +405,9 @@ void Sparks::setCollisionMesh(std::span<const Vertex> vertices, std::span<const 
     auto &p = *impl;
     if (!p.cfg.meshCollision)
         return;
-    auto candidate = std::make_unique<physics::tmamts::TriangleSurface>(vertices, indices);
+    std::unique_ptr<physics::tmamts::TriangleSurface> candidate;
+    if (!vertices.empty() || !indices.empty())
+        candidate = std::make_unique<physics::tmamts::TriangleSurface>(vertices, indices);
     p.d.graphicsQueue().waitIdle();
     for (auto &slot : p.slots)
     {
@@ -420,6 +423,7 @@ void Sparks::setCollisionMesh(std::span<const Vertex> vertices, std::span<const 
     p.meshSlot = 0;
     p.meshActive = false;
     p.meshDuration = 0;
+    if (!p.mesh) return;
     auto triBytes = p.mesh->gpuTriangles().size() * sizeof(physics::tmamts::MotionTriangle),
          nodeBytes = p.mesh->gpuNodes().size() * sizeof(physics::tmamts::BvhNode);
     for (auto &slot : p.slots)

@@ -275,7 +275,7 @@ void mergeGameplay(InputState &in, const GamepadState &pad)
         {PadButton::LeftShoulder, Key::Down}, {PadButton::RightShoulder, Key::Up}, {PadButton::Back, Key::ToggleFly},
         {PadButton::Y, Key::ToggleView},      {PadButton::X, Key::NextAnimation},  {PadButton::A, Key::Interact},
         {PadButton::LeftThumb, Key::Sprint},  {PadButton::Up, Key::Forward},       {PadButton::Down, Key::Back},
-        {PadButton::Left, Key::StrafeLeft},   {PadButton::Right, Key::StrafeRight}};
+        {PadButton::Left, Key::StrafeLeft},   {PadButton::Right, Key::StrafeRight}, {PadButton::Start,Key::Pause}};
     for (auto [b, k] : map)
         if (pad.down(b))
             in.set(k, true);

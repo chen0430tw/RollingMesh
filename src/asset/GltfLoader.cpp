@@ -8,10 +8,14 @@
 #include <cmath>
 #include <vector>
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <limits>
 
 #define CGLTF_IMPLEMENTATION
 #include "../../third_party/cgltf/cgltf.h"
 
+#define STBI_WINDOWS_UTF8
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
@@ -21,6 +25,28 @@
 
 namespace rme {
 namespace {
+
+// cgltf file callbacks use UTF-8 on all platforms, including external .bin files.
+cgltf_result readGltfFile(const cgltf_memory_options* memory, const cgltf_file_options*,
+                         const char* path, cgltf_size* size, void** data) {
+    try {
+        std::ifstream file(std::filesystem::u8path(path), std::ios::binary | std::ios::ate);
+        if (!file) return cgltf_result_file_not_found;
+        auto end=file.tellg();
+        if(end<0) return cgltf_result_io_error;
+        auto count=size&&*size?*size:cgltf_size(end);
+        if(count>cgltf_size(end)||count>cgltf_size((std::numeric_limits<std::streamsize>::max)()))return cgltf_result_io_error;
+        auto allocate=memory->alloc_func?memory->alloc_func:cgltf_default_alloc;
+        auto release=memory->free_func?memory->free_func:cgltf_default_free;
+        auto bytes=allocate(memory->user_data,count?count:1);
+        if(!bytes)return cgltf_result_out_of_memory;
+        file.seekg(0);file.read(static_cast<char*>(bytes),std::streamsize(count));
+        if(!file){release(memory->user_data,bytes);return cgltf_result_io_error;}
+        if(size)*size=count;
+        if(data)*data=bytes;else release(memory->user_data,bytes);
+        return cgltf_result_success;
+    }catch(...){return cgltf_result_io_error;}
+}
 
 // ---- column-major 4x4 helpers ---------------------------------------------
 void mat4Identity(float* m) { std::memset(m, 0, 64); m[0] = m[5] = m[10] = m[15] = 1.0f; }
@@ -60,6 +86,7 @@ const cgltf_attribute* findAttr(const cgltf_primitive* p, cgltf_attribute_type t
 GltfModel loadGltf(const std::string& path) {
     GltfModel model;
     cgltf_options opt{};
+    opt.file.read=readGltfFile;
     cgltf_data* data = nullptr;
     if (cgltf_parse_file(&opt, path.c_str(), &data) != cgltf_result_success) {
         std::printf("[gltf] parse failed: %s\n", path.c_str()); return model;
@@ -68,6 +95,7 @@ GltfModel loadGltf(const std::string& path) {
         std::printf("[gltf] load_buffers failed: %s\n", path.c_str()); cgltf_free(data); return model;
     }
 
+    if(cgltf_validate(data)!=cgltf_result_success){std::printf("[gltf] invalid asset: %s\n",path.c_str());cgltf_free(data);return model;}
     const std::string baseDir = path.substr(0, path.find_last_of("/\\") + 1);
 
     // Find a node that has both a mesh and a skin (the skinned character).
@@ -88,6 +116,8 @@ GltfModel loadGltf(const std::string& path) {
         const cgltf_attribute* aWgt = findAttr(prim, cgltf_attribute_type_weights);
         if (!aPos || !aJnt || !aWgt) continue;                  // not a skinned primitive
 
+        if(prim->type!=cgltf_primitive_type_triangles)continue;
+        uint32_t first=uint32_t(model.indices.size());
         uint32_t base = uint32_t(model.vertices.size());
         cgltf_size vcount = aPos->data->count;
         for (cgltf_size v = 0; v < vcount; ++v) {
@@ -99,6 +129,8 @@ GltfModel loadGltf(const std::string& path) {
             cgltf_uint ji[4] = {0,0,0,0};
             cgltf_accessor_read_uint(aJnt->data, v, ji, 4);
             gv.j[0]=ji[0]; gv.j[1]=ji[1]; gv.j[2]=ji[2]; gv.j[3]=ji[3];
+            float totalWeight=0;bool valid=true;for(unsigned j=0;j<4;++j){valid=valid&&std::isfinite(gv.w[j])&&gv.w[j]>=0&&(gv.w[j]==0||gv.j[j]<skin->joints_count);totalWeight+=gv.w[j];}for(float p:gv.pos)valid=valid&&std::isfinite(p);
+            if(!valid||totalWeight<1e-8f){std::printf("[gltf] invalid skin weights/indices\n");cgltf_free(data);return {};}
             model.vertices.push_back(gv);
         }
         if (prim->indices) {
@@ -107,6 +139,7 @@ GltfModel loadGltf(const std::string& path) {
         } else {
             for (uint32_t i = 0; i < vcount; ++i) model.indices.push_back(base + i);
         }
+        model.primitives.push_back({first,uint32_t(model.indices.size())-first,prim->material?uint32_t(prim->material-data->materials):uint32_t(data->materials_count)});
     }
     if (model.vertices.empty()) { std::printf("[gltf] no skinned primitive in %s\n", path.c_str()); cgltf_free(data); return model; }
 
@@ -158,7 +191,21 @@ GltfModel loadGltf(const std::string& path) {
         }
         model.animDuration = dur;
     }
-    // Decode the base-color texture from the first material that has one.
+    // Preserve material boundaries and per-material base-color images.
+    model.materials.resize(data->materials_count+1);
+    for(cgltf_size i=0;i<data->materials_count;++i){
+        const auto&source=data->materials[i];auto&target=model.materials[i];
+        target.alphaMask=source.alpha_mode==cgltf_alpha_mode_mask;target.alphaCutoff=source.alpha_cutoff;target.doubleSided=source.double_sided!=0;
+        if(!source.has_pbr_metallic_roughness)continue;
+        auto&pbr=source.pbr_metallic_roughness;std::copy_n(pbr.base_color_factor,4,target.color);target.metallic=pbr.metallic_factor;target.roughness=pbr.roughness_factor;
+        auto tex=pbr.base_color_texture.texture;if(!tex||!tex->image)continue;auto im=tex->image;
+        int w=0,h=0,c=0;unsigned char*px=nullptr;
+        if(im->buffer_view&&im->buffer_view->buffer&&im->buffer_view->buffer->data){auto start=static_cast<const unsigned char*>(im->buffer_view->buffer->data)+im->buffer_view->offset;px=stbi_load_from_memory(start,int(im->buffer_view->size),&w,&h,&c,4);}
+        else if(im->uri&&std::strncmp(im->uri,"data:",5)!=0)px=stbi_load((baseDir+im->uri).c_str(),&w,&h,&c,4);
+        if(px){target.width=w;target.height=h;target.rgba.assign(px,px+size_t(w)*h*4);stbi_image_free(px);}
+    }
+    for(cgltf_size i=0;i<data->animations_count;++i){auto&a=data->animations[i];model.animationNames.push_back(a.name?a.name:std::to_string(i));float duration=0;for(cgltf_size j=0;j<a.samplers_count;++j){auto input=a.samplers[j].input;if(input&&input->count){float t=0;cgltf_accessor_read_float(input,input->count-1,&t,1);duration=std::max(duration,t);}}model.animationDurations.push_back(duration);}
+    // Legacy single-atlas compatibility for the old Vulkan viewport.
     for (cgltf_size pi = 0; pi < mesh->primitives_count; ++pi) {
         const cgltf_primitive* prim = &mesh->primitives[pi];
         if (!prim->material || !prim->material->has_pbr_metallic_roughness) continue;

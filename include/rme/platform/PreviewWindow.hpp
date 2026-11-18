@@ -1,5 +1,6 @@
 #pragma once
 #include "rme/platform/OrbitCamera.hpp"
+#include "rme/input/ActionInput.hpp"
 #include "rme/rhi/RenderDevice.hpp"
 #include <array>
 #include <optional>
@@ -23,6 +24,7 @@ public:
   Window(const Window &) = delete;
   Window &operator=(const Window &) = delete;
   void updateKeys(float dt);
+  const InputState& actions() const;
   void editorTools(bool enabled, bool place = false);
   void objectDrag(bool enabled);
   std::vector<SelectionEvent> takeSelections();

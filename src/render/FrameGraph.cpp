@@ -4,6 +4,8 @@
 #include <stdexcept>
 namespace rme {
 FrameGraph::Resource FrameGraph::importTexture(std::string name,rhi::Texture texture,bool initialized){compiled_=false;resources_.push_back({std::move(name),texture,initialized});return Resource(resources_.size()-1);}
+FrameGraph::Resource FrameGraph::importBuffer(std::string name,rhi::Buffer buffer,bool initialized){compiled_=false;resources_.push_back({std::move(name),{},initialized,buffer});return Resource(resources_.size()-1);}
+void FrameGraph::exportBuffer(Resource resource,rhi::BufferState state){compiled_=false;bufferExports_.push_back({resource,state});}
 FrameGraph::Pass FrameGraph::addPass(std::string name,std::vector<Use> uses,std::function<void(rhi::CommandList&)> record,bool sideEffect){compiled_=false;nodes_.push_back({std::move(name),std::move(uses),std::move(record),sideEffect});return Pass(nodes_.size()-1);}
 void FrameGraph::dependsOn(Pass pass,Pass prerequisite){compiled_=false;explicitEdges_.push_back({prerequisite,pass});}
 void FrameGraph::exportTexture(Resource resource,rhi::ResourceState state){compiled_=false;exports_.push_back({resource,state});}
@@ -11,8 +13,9 @@ bool FrameGraph::compile(std::string& error) {
     compiled_=false;order_.clear();edges_.clear();lifetimes_.assign(resources_.size(),{});error.clear();
     auto fail=[&](std::string message){error=std::move(message);return false;};
     for(size_t i=0;i<resources_.size();++i) {
-        if(!resources_[i].texture)return fail("null imported texture: "+resources_[i].name);
-        for(size_t j=0;j<i;++j)if(resources_[i].texture==resources_[j].texture)return fail("texture alias imported twice: "+resources_[i].name);
+        auto& resource=resources_[i];
+        if(!resource.texture&&!resource.buffer)return fail("null imported resource: "+resource.name);
+        for(size_t j=0;j<i;++j)if((resource.texture&&resource.texture==resources_[j].texture)||(resource.buffer&&resource.buffer==resources_[j].buffer))return fail("resource alias imported twice: "+resource.name);
     }
     auto edge=[&](Pass a,Pass b){if(a!=b && std::find(edges_.begin(),edges_.end(),std::pair<Pass,Pass>{a,b})==edges_.end())edges_.push_back({a,b});};
     std::vector<int> writer(resources_.size(),-1);
@@ -23,7 +26,9 @@ bool FrameGraph::compile(std::string& error) {
             if(use.resource>=resources_.size())return fail("invalid resource in "+nodes_[p].name);
             if(std::find(seen.begin(),seen.end(),use.resource)!=seen.end())return fail("resource used twice in one pass: "+nodes_[p].name);
             seen.push_back(use.resource);
-            if(use.state==rhi::ResourceState::Undefined||use.state==rhi::ResourceState::Present||use.write!=rhi::isWrite(use.state))return fail("invalid access/state in "+nodes_[p].name);
+            if(resources_[use.resource].buffer) {
+                if(use.state!=rhi::ResourceState::Undefined||use.bufferState==rhi::BufferState::Undefined||use.write!=rhi::isWrite(use.bufferState))return fail("invalid buffer access/state in "+nodes_[p].name);
+            }else if(use.bufferState!=rhi::BufferState::Undefined||use.state==rhi::ResourceState::Undefined||use.state==rhi::ResourceState::Present||use.write!=rhi::isWrite(use.state))return fail("invalid texture access/state in "+nodes_[p].name);
             auto id=use.resource;
             if(!use.write) {
                 if(writer[id]<0&&!resources_[id].initialized)return fail("read before first write: "+resources_[id].name+" in "+nodes_[p].name);
@@ -44,9 +49,14 @@ bool FrameGraph::compile(std::string& error) {
     std::vector<Pass> stack;
     for(Pass p=0;p<nodes_.size();++p)if(nodes_[p].sideEffect)stack.push_back(p);
     for(auto [id,state]:exports_) {
-        if(id>=resources_.size()||state==rhi::ResourceState::Undefined)return fail("invalid exported resource");
+        if(id>=resources_.size()||!resources_[id].texture||state==rhi::ResourceState::Undefined)return fail("invalid exported texture");
         if(writer[id]>=0)stack.push_back(Pass(writer[id]));
         else if(!resources_[id].initialized)return fail("uninitialized exported resource: "+resources_[id].name);
+    }
+    for(auto [id,state]:bufferExports_) {
+        if(id>=resources_.size()||!resources_[id].buffer||state==rhi::BufferState::Undefined)return fail("invalid exported buffer");
+        if(writer[id]>=0)stack.push_back(Pass(writer[id]));
+        else if(!resources_[id].initialized)return fail("uninitialized exported buffer: "+resources_[id].name);
     }
     while(!stack.empty()) {
         Pass p=stack.back();stack.pop_back();if(live[p])continue;live[p]=true;
@@ -73,12 +83,13 @@ void FrameGraph::execute(rhi::CommandList& commands)const {
     if(!compiled_)throw std::logic_error("execute requires a compiled frame graph");
     for(Pass p:order_) {
         const auto& node=nodes_[p];
-        for(auto use:node.uses)commands.transition(resources_[use.resource].texture,use.state);
+        for(auto use:node.uses){auto&r=resources_[use.resource];if(r.buffer)commands.transition(r.buffer,use.bufferState);else commands.transition(r.texture,use.state);}
         commands.beginPass(node.name);
         try {if(node.record)node.record(commands);}catch(...){commands.endPass();throw;}
         commands.endPass();
     }
     for(auto [id,state]:exports_)commands.transition(resources_[id].texture,state);
+    for(auto [id,state]:bufferExports_)commands.transition(resources_[id].buffer,state);
 }
 std::vector<std::string> FrameGraph::passOrder()const {std::vector<std::string> names;for(auto p:order_)names.push_back(nodes_[p].name);return names;}
 std::string FrameGraph::dot()const {
@@ -94,7 +105,7 @@ std::string FrameGraph::dot()const {
         if(r<lifetimes_.size())out<<" ["<<lifetimes_[r].first<<","<<lifetimes_[r].last<<"]";
         out<<"\"];\n";
         for(Pass p=0;p<nodes_.size();++p)for(auto use:nodes_[p].uses)if(use.resource==r) {
-            out<<"  "<<(use.write?"p":"r")<<(use.write?p:r)<<" -> "<<(use.write?"r":"p")<<(use.write?r:p)<<" [style=dotted,label=\""<<rhi::stateName(use.state)<<"\"];\n";
+            out<<"  "<<(use.write?"p":"r")<<(use.write?p:r)<<" -> "<<(use.write?"r":"p")<<(use.write?r:p)<<" [style=dotted,label=\""<<(resources_[r].buffer?rhi::stateName(use.bufferState):rhi::stateName(use.state))<<"\"];\n";
         }
     }
     return out.str()+"}\n";

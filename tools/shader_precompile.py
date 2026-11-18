@@ -131,9 +131,9 @@ def precompile(jobs,cache,budget,report=None):
 
 def engine_jobs(source_dir,output_dir,dxc,vkdxc):
     jobs=[]
-    for name in ('scene','fullscreen','tonemap','compute','live2d','blend','mmd','sparks','sparks_sim','preview','editor_overlay','spectrum','scene_lit','mmd_lit','spectrum_field','spectrum_volume'):
+    for name in ('scene','fullscreen','tonemap','compute','live2d','blend','mmd','sparks','sparks_sim','preview','editor_overlay','spectrum','scene_lit','mmd_lit','spectrum_field','spectrum_volume','skin','scene_cull','scene_ao','scene_ao_blur','scene_ao_composite','scene_shadow','scene_shadow_lit','skin_depth','mmd_depth','mmd_hdr'):
         source='fullscreen'if name=='tonemap'else name
-        stages=['cs']if name in ('compute','sparks_sim','spectrum_field')else ['vs','ps']
+        stages=['cs']if name in ('compute','sparks_sim','spectrum_field','scene_cull')else ['vs','ps']
         for stage in stages:
             for backend,compiler in (('vk',vkdxc),('dx',dxc)):
                 jobs.append(dict(name=f'{name}.{stage}.{backend}',source=str((Path(source_dir)/(source+'.hlsl')).resolve()),output=str((Path(output_dir)/f'{name}.{stage}.{backend}').resolve()),compiler=str(Path(compiler).resolve()),stage=stage,entry={'vs':'VSMain','ps':'PSMain','cs':'CSMain'}[stage],backend=backend,defines=['TONEMAP=1']if name=='tonemap'else[]))

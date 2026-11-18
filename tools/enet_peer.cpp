@@ -1,6 +1,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "rme/net/Network.hpp"
+#include "rme/runtime/LaunchConfig.hpp"
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <iostream>
@@ -10,6 +12,8 @@
 using namespace rme::net;
 namespace
 {
+std::atomic_bool stopped=false;
+BOOL WINAPI stopServer(DWORD event){if(event==CTRL_C_EVENT||event==CTRL_BREAK_EVENT||event==CTRL_CLOSE_EVENT||event==CTRL_SHUTDOWN_EVENT){stopped=true;return TRUE;}return FALSE;}
 double number(const std::string &s)
 {
     size_t used = 0;
@@ -40,6 +44,10 @@ int wmain(int argc, wchar_t **argv)
     std::cout << std::unitbuf;
     try
     {
+        wchar_t executable[32768]{};auto length=GetModuleFileNameW(nullptr,executable,32768);if(!length||length>=32768)throw std::runtime_error("cannot locate network executable");
+        auto path=std::filesystem::path(executable);if(std::filesystem::is_regular_file(path.parent_path()/L"manifest.json")&&!std::filesystem::is_regular_file(path.parent_path()/(path.stem().wstring()+L".rmerun")))throw std::runtime_error("packaged network runtime requires its .rmerun configuration");std::vector<std::wstring> storage{argv[0]};std::vector<wchar_t*> pointers;
+        for(auto&argument:rme::runtime::readLaunch(path.parent_path()/(path.stem().wstring()+L".rmerun")))storage.push_back(std::filesystem::u8path(argument).wstring());
+        for(int i=1;i<argc;++i)storage.emplace_back(argv[i]);for(auto&argument:storage)pointers.push_back(argument.data());argc=int(pointers.size());argv=pointers.data();
         Address endpoint;
         rme::time::Options clockOptions;
         double seconds = 8;
@@ -84,8 +92,12 @@ int wmain(int argc, wchar_t **argv)
             else
                 throw std::invalid_argument("unknown argument: " + a);
         }
-        if (seconds < .1 || seconds > 86400)
-            throw std::invalid_argument("seconds must be .1..86400");
+#ifdef RME_ENET_SERVER
+        if(seconds!=0&&(seconds<.1||seconds>86400))throw std::invalid_argument("server seconds must be 0 (until Ctrl+C) or .1..86400");
+        if(!SetConsoleCtrlHandler(stopServer,TRUE))throw std::runtime_error("cannot install server shutdown handler");
+#else
+        if (seconds < .1 || seconds > 86400)throw std::invalid_argument("client seconds must be .1..86400");
+#endif
         auto world = loadWorld(scene);
 #ifdef RME_ENET_SERVER
         Server server(endpoint, world, capacity, clockOptions);
@@ -147,7 +159,7 @@ int wmain(int argc, wchar_t **argv)
 #endif
                 reportAt = elapsed + .5;
             }
-            if (elapsed >= seconds)
+            if (stopped || seconds>0&&elapsed >= seconds)
                 break;
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }

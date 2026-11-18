@@ -13,6 +13,7 @@ enum class Key {
     Forward, Back, StrafeLeft, StrafeRight, Up, Down,
     LookLeft, LookRight, LookUp, LookDown,
     ToggleFly, ToggleView, NextAnimation, Interact, Sprint,
+    Pause, SaveGame, LoadGame, Quit,
     Count
 };
 

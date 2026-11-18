@@ -1,4 +1,5 @@
 #include "rme/script/MonoHost.hpp"
+#include "rme/script/GameplayApi.hpp"
 #include "rme/animation/RigModules.hpp"
 #include "rme/mmd/MmdModel.hpp"
 #include <cmath>
@@ -12,6 +13,10 @@
 #include <mono/metadata/object.h>
 #include <stdexcept>
 #include <thread>
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <iostream>
 namespace rme::script
 {
 namespace
@@ -23,11 +28,15 @@ struct Context
     std::string *log = nullptr;
     std::map<int, std::array<float, 4>> bones;
     std::map<int, float> morphs;
+    GameplayApi* gameplay=nullptr;
+    std::vector<uint64_t> ids;
+    std::vector<SceneCommand> commands;
+    std::vector<SoundRequest> sounds;
 };
 thread_local Context *active = nullptr;
 int boneCount()
 {
-    return active ? (active->model ? int(active->model->statistics().bones) : int(active->rig->size())) : 0;
+    return active ? (active->model ? int(active->model->statistics().bones) : active->rig?int(active->rig->size()):0) : 0;
 }
 int morphCount()
 {
@@ -35,7 +44,7 @@ int morphCount()
 }
 int findBone(MonoString *text)
 {
-    if (!active || !text)
+    if (!active || !text || (!active->model&&!active->rig))
         return -1;
     char *name = mono_string_to_utf8(text);
     int i = active->model ? active->model->findBone(name) : active->rig->find(name);
@@ -123,17 +132,44 @@ int setMorph(int i, float v)
     }
     return 1;
 }
+int sceneSound(MonoString*name,float x,float y,float z,float volume){try{
+    if(!active||!active->gameplay||!active->gameplay->playSound||!name||mono_string_length(name)<1||mono_string_length(name)>32767||active->sounds.size()>=64||!std::isfinite(volume)||volume<0||volume>1||!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(z)||std::abs(x)>=1e6f||std::abs(y)>=1e6f||std::abs(z)>=1e6f)return 0;
+    auto chars=mono_string_chars(name);for(int i=0;i<mono_string_length(name);++i)if(!chars[i])return 0;
+    std::unique_ptr<char,decltype(&mono_free)> raw(mono_string_to_utf8(name),mono_free);if(!raw)return 0;std::string path=raw.get();if(path.size()>32767)return 0;
+    active->sounds.push_back({std::move(path),{x,y,z},volume});return 1;
+}catch(...){return 0;}}
+int sceneObjectCount(){return active?int(active->ids.size()):0;}
+uint64_t sceneObjectAt(int index){return active&&index>=0&&size_t(index)<active->ids.size()?active->ids[index]:0;}
+int scenePosition(uint64_t id,float*x,float*y,float*z){try{if(!active||!active->gameplay||!active->gameplay->position||!x||!y||!z)return 0;auto p=active->gameplay->position(id);if(!p)return 0;*x=p->x;*y=p->y;*z=p->z;return 1;}catch(...){return 0;}}
+int sceneSetPosition(uint64_t id,float x,float y,float z){try{if(!active||!active->gameplay||!active->gameplay->apply||!active->gameplay->position||!active->gameplay->position(id)||active->commands.size()>=4096||!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(z)||std::abs(x)>=1e6f||std::abs(y)>=1e6f||std::abs(z)>=1e6f)return 0;active->commands.push_back({SceneCommand::Kind::Position,id,{x,y,z}});return 1;}catch(...){return 0;}}
+int sceneDestroy(uint64_t id){try{if(!active||!active->gameplay||!active->gameplay->apply||!active->gameplay->position||!active->gameplay->position(id)||active->commands.size()>=4096)return 0;active->commands.push_back({SceneCommand::Kind::Destroy,id});return 1;}catch(...){return 0;}}
+float sceneAction(int index){return active&&active->gameplay&&index>=0&&index<int(Key::Count)?active->gameplay->input.value(Key(index)):0;}
+int sceneRaycast(float ax,float ay,float az,float bx,float by,float bz,uint64_t*id,float*fraction){try{if(!active||!active->gameplay||!active->gameplay->raycast||!id||!fraction)return 0;auto hit=active->gameplay->raycast({ax,ay,az},{bx,by,bz});if(!hit)return 0;*id=hit->id;*fraction=hit->fraction;return 1;}catch(...){return 0;}}
 struct Runtime
 {
     MonoDomain *domain = nullptr;
     std::thread::id owner = std::this_thread::get_id();
     Runtime()
     {
-        mono_set_dirs(RME_MONO_ROOT "/lib", RME_MONO_ROOT "/etc");
+        auto root=std::filesystem::path(RME_MONO_ROOT);wchar_t executable[32768]{};auto length=GetModuleFileNameW(nullptr,executable,32768);
+        if(!length||length>=32768)throw std::runtime_error("cannot locate Mono host executable");
+        auto folder=std::filesystem::path(executable).parent_path();auto bundled=folder/L"mono";
+        if(std::filesystem::is_directory(bundled/L"lib/mono/4.5"))root=bundled;
+        else if(std::filesystem::is_regular_file(folder/L"manifest.json"))throw std::runtime_error("packaged gameplay script requires the bundled Mono framework");
+        auto toUtf8=[](const std::filesystem::path&p){auto value=p.generic_u8string();return std::string(reinterpret_cast<const char*>(value.data()),value.size());};
+        auto lib=toUtf8(root/L"lib"),etc=toUtf8(root/L"etc");mono_set_dirs(lib.c_str(),etc.c_str());std::cout<<"[mono] runtime_root="<<toUtf8(root)<<std::endl;
         mono_config_parse(nullptr);
         domain = mono_jit_init_version("RME", "v4.0.30319");
         if (!domain)
             throw std::runtime_error("Mono initialization failed");
+        mono_add_internal_call("Rme.SceneNative::RequestSound",reinterpret_cast<const void*>(sceneSound));
+        mono_add_internal_call("Rme.SceneNative::ObjectCount",reinterpret_cast<const void*>(sceneObjectCount));
+        mono_add_internal_call("Rme.SceneNative::ObjectAt",reinterpret_cast<const void*>(sceneObjectAt));
+        mono_add_internal_call("Rme.SceneNative::TryGetPosition",reinterpret_cast<const void*>(scenePosition));
+        mono_add_internal_call("Rme.SceneNative::TrySetPosition",reinterpret_cast<const void*>(sceneSetPosition));
+        mono_add_internal_call("Rme.SceneNative::TryDestroy",reinterpret_cast<const void*>(sceneDestroy));
+        mono_add_internal_call("Rme.SceneNative::ActionValue",reinterpret_cast<const void*>(sceneAction));
+        mono_add_internal_call("Rme.SceneNative::Raycast",reinterpret_cast<const void*>(sceneRaycast));
         mono_add_internal_call("Rme.Native::BoneCount", reinterpret_cast<const void *>(boneCount));
         mono_add_internal_call("Rme.Native::MorphCount", reinterpret_cast<const void *>(morphCount));
         mono_add_internal_call("Rme.Native::FindBone", reinterpret_cast<const void *>(findBone));
@@ -162,6 +198,7 @@ struct MonoHost::Impl
 {
     mmd::Model *model = nullptr;
     animation::ModularRig *rig = nullptr;
+    GameplayApi* gameplay=nullptr;
     MonoMethod *update = nullptr;
     MonoDomain *domain = nullptr;
     std::map<uint32_t, std::optional<std::array<float, 4>>> previousBones;
@@ -189,6 +226,7 @@ MonoHost::MonoHost(animation::ModularRig &rig, const std::string &assembly, cons
     impl->rig = &rig;
     load(assembly, name);
 }
+MonoHost::MonoHost(GameplayApi&api,const std::string&assembly,const std::string&name):impl(std::make_unique<Impl>()){impl->gameplay=&api;load(assembly,name);}
 void MonoHost::load(const std::string &assembly, const std::string &name)
 {
     auto &rt = runtime();
@@ -253,6 +291,7 @@ void MonoHost::update(float time, float dt)
         }
     } restore{rt.domain};
     Context context{impl->model, impl->rig, &impl->log};
+    context.gameplay=impl->gameplay;if(context.gameplay&&context.gameplay->objects)context.ids=context.gameplay->objects();
     active = &context;
     struct Reset
     {
@@ -277,6 +316,8 @@ void MonoHost::update(float time, float dt)
         }
         throw std::runtime_error(message);
     }
+    if(context.gameplay&&context.gameplay->apply&&!context.commands.empty())context.gameplay->apply(context.commands);
+    if(context.gameplay&&context.gameplay->playSound)for(auto&request:context.sounds){bool played=false;try{played=context.gameplay->playSound(request);}catch(...){}if(!played&&impl->log.size()<65536)impl->log+="Audio request could not be played: "+request.path+"\n";}
     for (auto &[i, q] : context.bones)
         if (impl->model)
         {

@@ -13,7 +13,17 @@ struct GltfVertex { float pos[3]; float nrm[3]; float uv[2]; float w[4]; uint32_
 // A loaded glTF skinned model. `impl` keeps the parsed cgltf data + skin alive
 // so the animation can be sampled per-frame. Matrices are column-major (glTF/
 // GLSL convention) — upload directly, no transpose.
+struct GltfMaterial {
+    float color[4]{1,1,1,1};float metallic=1,roughness=1,alphaCutoff=.5f;
+    bool alphaMask=false,doubleSided=false;
+    std::vector<uint8_t> rgba;int width=0,height=0;
+};
+struct GltfPrimitive {uint32_t first=0,count=0,material=0;};
 struct GltfModel {
+    std::vector<GltfMaterial> materials;
+    std::vector<GltfPrimitive> primitives;
+    std::vector<std::string> animationNames;
+    std::vector<float> animationDurations;
     std::vector<GltfVertex> vertices;
     std::vector<uint32_t>   indices;
     int    numJoints   = 0;
@@ -27,7 +37,7 @@ struct GltfModel {
     bool   valid() const { return !vertices.empty() && impl; }
 };
 
-// Load a .gltf/.glb skinned model (first skinned primitive). Returns an empty
+// Load a .gltf/.glb skinned model (all primitives of first skinned mesh). Returns an empty
 // model on failure. Call gltfFree() when done.
 GltfModel loadGltf(const std::string& path);
 void      gltfFree(GltfModel& m);

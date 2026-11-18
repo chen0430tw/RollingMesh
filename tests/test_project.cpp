@@ -138,6 +138,11 @@ int main() {
     check(data.find("../") != std::string::npos &&
               data.find("中文工作区") != std::string::npos,
           "project stores portable relative references with Chinese text");
+    auto playable=doc;playable.character=workspace.path("Assets/机器人.glb");playable.gameplayAssembly=workspace.path("Scripts/Gameplay.dll");playable.locomotionClips={2,0,1};
+    auto playFile=utf8(dir/"Saved"/fromUtf8("游玩项目.rmeproj"));saveProject(playFile,playable);auto playLoaded=readProject(playFile);
+    check(playLoaded.character==playable.character&&playLoaded.gameplayAssembly==playable.gameplayAssembly&&playLoaded.locomotionClips==playable.locomotionClips,"version-four gameplay references and clip mapping round-trip through UTF-8 relative paths");
+    playable.locomotionClips[1]=-1;rejects([&]{saveProject(playFile,playable);},"invalid locomotion mapping preserves saved project");
+    check(readProject(playFile).locomotionClips[1]==0,"rejected gameplay save leaves previous mapping intact");
     doc.clip.duration = -1;
     rejects([&] { saveProject(file, doc); },
             "invalid project cannot overwrite saved version");

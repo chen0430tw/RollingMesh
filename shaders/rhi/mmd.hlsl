@@ -27,5 +27,9 @@ float4 PSMain(Output v,bool front:SV_IsFrontFace):SV_Target {
  float3 base=saturate(pc.diffuse.rgb+pc.ambient.rgb)*factors(t.rgb,pc.textureMul,pc.textureAdd);
  color*=illuminate(1.xxx,N,V,v.world,0,.65,true);
 #endif
+#ifdef RME_HDR
+ return float4(max(color,0),alpha);
+#else
  return float4(saturate(color),alpha);
+#endif
 }

@@ -1,9 +1,22 @@
 cmake_minimum_required(VERSION 3.20)
 project(RME_Refactored_Core_v0_1 LANGUAGES CXX)
+# Localized /showIncludes bytes can silently yield zero Ninja dependencies.
+# Read MSVC's language-independent JSON and emit one stable prefix instead.
+if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
+    set(CMAKE_CL_SHOWINCLUDES_PREFIX "Note: including file: ")
+    set(CMAKE_CXX_CL_SHOWINCLUDES_PREFIX "Note: including file: ")
+    set(CMAKE_C_CL_SHOWINCLUDES_PREFIX "Note: including file: ")
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    list(PREPEND CMAKE_CXX_COMPILER_LAUNCHER "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/msvc_compile.py")
+    list(PREPEND CMAKE_C_COMPILER_LAUNCHER "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/msvc_compile.py")
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja" AND WIN32)
+    add_test(NAME test_build_dependencies COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/validate_build_dependencies.py" --build "${CMAKE_BINARY_DIR}" --ninja "${CMAKE_MAKE_PROGRAM}")
+endif()
 
 # --------------------------------------------------------------------------
 # Third-party: DirectXMath (header-only) + DirectXTK::SimpleMath (3 files).
@@ -33,10 +46,13 @@ add_library(rme_core
     src/debug/BitmapFont.cpp
     src/geometry/ProceduralMesh.cpp
     src/geometry/Meshlet.cpp
+    src/geometry/GeometryLod.cpp
     src/geometry/ObjLoader.cpp
     src/asset/AssetImport.cpp
     src/asset/GltfLoader.cpp
     src/runtime/DPA.cpp
+    src/runtime/RuntimeWorld.cpp
+    src/runtime/SessionState.cpp
     src/math/Camera.cpp
     src/scene/Scene.cpp
     src/scene/SceneFile.cpp
@@ -89,6 +105,15 @@ add_executable(test_level tests/test_level.cpp)
 target_link_libraries(test_level PRIVATE rme_core)
 
 enable_testing()
+add_executable(test_session_state tests/test_session_state.cpp)
+target_link_libraries(test_session_state PRIVATE rme_core)
+add_test(NAME test_session_state COMMAND test_session_state)
+add_executable(test_geometry_lod tests/test_geometry_lod.cpp)
+target_link_libraries(test_geometry_lod PRIVATE rme_core)
+add_test(NAME test_geometry_lod COMMAND test_geometry_lod)
+add_executable(test_runtime_world tests/test_runtime_world.cpp)
+target_link_libraries(test_runtime_world PRIVATE rme_core)
+add_test(NAME test_runtime_world COMMAND test_runtime_world)
 add_executable(test_runtime tests/test_runtime.cpp)
 target_link_libraries(test_runtime PRIVATE rme_core)
 add_executable(test_animation tests/test_animation.cpp)
@@ -206,15 +231,56 @@ if(WIN32 AND Vulkan_FOUND)
 endif()
 
 if(WIN32 AND Vulkan_FOUND)
-    add_executable(rhi_viewer examples/rhi_viewer.cpp)
+    enable_language(RC)
+    add_executable(rhi_viewer examples/rhi_viewer.cpp resources/windows/studio.rc)
+    target_include_directories(rhi_viewer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/resources/windows")
     target_link_libraries(rhi_viewer PRIVATE rme_rhi rme_core)
     target_compile_definitions(rhi_viewer PRIVATE RME_RHI_SHADER_DIR="${RME_RHI_SHADER_DIR}" RME_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     add_dependencies(rhi_viewer rme_rhi_shaders)
 endif()
 
+if(TARGET rhi_viewer AND Python3_Interpreter_FOUND)
+    set(RME_SAMPLE_CONTENT "${CMAKE_BINARY_DIR}/sample_content")
+    set(RME_SAMPLE_CHARACTER "${RME_SAMPLE_CONTENT}/assets/robot.glb")
+    file(MAKE_DIRECTORY "${RME_SAMPLE_CONTENT}/scenes")
+    configure_file(examples/scenes/playground.rmscene "${RME_SAMPLE_CONTENT}/scenes/mini.rmscene" COPYONLY)
+    add_custom_command(OUTPUT "${RME_SAMPLE_CHARACTER}"
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/build_sample_character.py" --output "${RME_SAMPLE_CHARACTER}"
+      DEPENDS tools/build_sample_character.py VERBATIM)
+    add_custom_target(rme_sample_game ALL DEPENDS "${RME_SAMPLE_CHARACTER}")
+    add_dependencies(rhi_viewer rme_sample_game)
+    target_compile_definitions(rhi_viewer PRIVATE RME_SAMPLE_CHARACTER="${RME_SAMPLE_CHARACTER}")
+endif()
+
 include(cmake/Live2D.cmake)
 
+include(cmake/Bullet.cmake)
 include(cmake/MMD.cmake)
+if(RME_PHYSICS AND TARGET BulletDynamics)
+    add_library(rme_physics STATIC src/physics/PhysicsWorld.cpp)
+    target_include_directories(rme_physics PUBLIC include PRIVATE third_party/bullet/src)
+    target_link_libraries(rme_physics PUBLIC rme_core PRIVATE BulletDynamics BulletCollision LinearMath)
+    add_executable(test_physics_world tests/test_physics_world.cpp)
+    target_link_libraries(test_physics_world PRIVATE rme_physics)
+    add_test(NAME test_physics_world COMMAND test_physics_world)
+    if(TARGET rhi_viewer)
+        target_link_libraries(rhi_viewer PRIVATE rme_physics)
+        target_compile_definitions(rhi_viewer PRIVATE RME_HAS_PHYSICS=1)
+    endif()
+endif()
+if(TARGET rme_rhi_shaders)
+    add_library(rme_skin STATIC src/render/SkinnedRenderer.cpp src/render/GpuSceneCulling.cpp src/render/ScenePostProcess.cpp)
+    add_executable(test_gpu_scene_culling tests/test_gpu_scene_culling.cpp)
+    target_link_libraries(test_gpu_scene_culling PRIVATE rme_skin)
+    target_compile_definitions(test_gpu_scene_culling PRIVATE RME_RHI_SHADER_DIR="${RME_RHI_SHADER_DIR}")
+    add_dependencies(test_gpu_scene_culling rme_rhi_shaders)
+    add_test(NAME test_scene_culling_vulkan COMMAND test_gpu_scene_culling vulkan)
+    add_test(NAME test_scene_culling_d3d12 COMMAND test_gpu_scene_culling d3d12)
+    set_tests_properties(test_scene_culling_vulkan test_scene_culling_d3d12 PROPERTIES RESOURCE_LOCK gpu LABELS gpu)
+    target_include_directories(rme_skin PUBLIC include)
+    target_link_libraries(rme_skin PUBLIC rme_rhi rme_core)
+    target_link_libraries(rhi_viewer PRIVATE rme_skin)
+endif()
 
 include(cmake/Skeleton.cmake)
 
@@ -420,7 +486,7 @@ add_test(NAME test_world_clock COMMAND test_world_clock)
 set_tests_properties(test_world_clock PROPERTIES TIMEOUT 15 LABELS "clock;cpu")
 
 if(WIN32)
- add_library(rme_gui STATIC src/platform/ControlGui.cpp src/editor/EditorProject.cpp src/editor/EditorAssets.cpp src/editor/Placement.cpp src/editor/ProjectDocument.cpp src/render/ParticleField.cpp)
+ add_library(rme_gui STATIC src/editor/StudioProject.cpp src/platform/ControlGui.cpp src/editor/EditorProject.cpp src/editor/EditorAssets.cpp src/editor/Placement.cpp src/editor/ProjectDocument.cpp src/render/ParticleField.cpp)
  target_include_directories(rme_gui PUBLIC include)
  target_link_libraries(rme_gui PRIVATE rme_rhi rme_surface rme_stream user32 gdi32 comctl32 comdlg32 advapi32 shell32)
  if(MSVC)
@@ -473,4 +539,44 @@ if(WIN32)
  endif()
  add_test(NAME test_project COMMAND test_project)
  set_tests_properties(test_project PROPERTIES TIMEOUT 20 LABELS editor)
+endif()
+
+# Native project export; mobile/console targets report their real missing adapters.
+if(WIN32 AND TARGET rme_gui AND TARGET rhi_viewer)
+ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/runtime_features.rme" CONTENT "RME_FEATURES 1\nphysics $<TARGET_EXISTS:rme_physics>\nmmd $<TARGET_EXISTS:rme_mmd_model>\nmono $<TARGET_EXISTS:rme_mono>\n")
+ add_library(rme_exporting STATIC src/editor/GameExport.cpp)
+ target_include_directories(rme_exporting PUBLIC include PRIVATE third_party/cgltf)
+ target_link_libraries(rme_exporting PUBLIC rme_gui rme_network PRIVATE bcrypt)
+ target_compile_options(rme_exporting PRIVATE /utf-8 /W4)
+ if(TARGET rme_mmd_model)
+  target_link_libraries(rme_exporting PRIVATE rme_mmd_model)
+  target_compile_definitions(rme_exporting PRIVATE RME_EXPORT_MMD=1)
+ endif()
+ add_executable(rme_export tools/export_game.cpp)
+ target_link_libraries(rme_export PRIVATE rme_exporting)
+ target_compile_options(rme_export PRIVATE /utf-8)
+ target_compile_definitions(rme_export PRIVATE RME_SOURCE_DIR="${PROJECT_SOURCE_DIR}" RME_EXPORT_BUILD="${CMAKE_BINARY_DIR}" RME_EXPORT_MONO="${RME_MONO_ROOT}")
+ add_dependencies(rhi_viewer rme_export)
+ add_executable(test_game_export tests/test_game_export.cpp)
+ target_link_libraries(test_game_export PRIVATE rme_exporting)
+ target_compile_options(test_game_export PRIVATE /utf-8)
+ target_compile_definitions(test_game_export PRIVATE RME_SOURCE_DIR="${PROJECT_SOURCE_DIR}" RME_EXPORT_BUILD="${CMAKE_BINARY_DIR}")
+ add_test(NAME test_game_export COMMAND test_game_export)
+ set_tests_properties(test_game_export PROPERTIES TIMEOUT 90 LABELS "export;cpu")
+endif()
+
+# Dedicated GUI entry, sharing the complete feature set with the common viewer.
+if(WIN32 AND TARGET rhi_viewer AND TARGET rme_gui)
+ add_executable(rme_studio WIN32 examples/rhi_viewer.cpp resources/windows/studio.rc)
+ target_link_libraries(rme_studio PRIVATE $<TARGET_PROPERTY:rhi_viewer,LINK_LIBRARIES>)
+ target_include_directories(rme_studio PRIVATE $<TARGET_PROPERTY:rhi_viewer,INCLUDE_DIRECTORIES>)
+ target_compile_definitions(rme_studio PRIVATE $<TARGET_PROPERTY:rhi_viewer,COMPILE_DEFINITIONS> RME_STUDIO=1)
+ target_compile_options(rme_studio PRIVATE $<TARGET_PROPERTY:rhi_viewer,COMPILE_OPTIONS>)
+ if(MSVC)
+  target_link_options(rme_studio PRIVATE /ENTRY:wmainCRTStartup)
+ endif()
+ get_target_property(RME_STUDIO_DEPENDENCIES rhi_viewer MANUALLY_ADDED_DEPENDENCIES)
+ if(RME_STUDIO_DEPENDENCIES)
+  add_dependencies(rme_studio ${RME_STUDIO_DEPENDENCIES})
+ endif()
 endif()

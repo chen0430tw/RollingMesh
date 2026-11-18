@@ -80,3 +80,9 @@ out/editor_project/
 
 # Local editor project documents
 *.rmeproj
+
+# Local runtime builds, sample packages and platform export artifacts
+out/build_runtime/
+out/game/
+out/exports/
+out/*.rmegame

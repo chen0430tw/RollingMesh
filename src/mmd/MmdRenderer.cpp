@@ -22,9 +22,9 @@ struct Constants
         toonAdd, eye;
 };
 static_assert(sizeof(Constants) == 240);
-std::vector<uint8_t> shader(const std::string &dir, const char *stage, Backend b)
+std::vector<uint8_t> shader(const std::string &dir, const char *stage, Backend b,const char*name="mmd_lit")
 {
-    std::ifstream f(dir + "/mmd_lit." + stage + (b == Backend::Vulkan ? ".vk" : ".dx"), std::ios::binary);
+    std::ifstream f(std::filesystem::u8path(dir + "/"+name+"." + stage + (b == Backend::Vulkan ? ".vk" : ".dx")), std::ios::binary);
     if (!f)
         throw std::runtime_error("missing MMD shader");
     return {std::istreambuf_iterator<char>(f), {}};
@@ -37,14 +37,15 @@ struct Renderer::Impl
     Model &model;
     UploadRing ring;
     UploadRing::Allocation vertices{};
-    Buffer indices{},lightBuffer{};
+    Buffer indices{},lightBuffer{},fallbackSun{},sunBuffer{};Texture sunTexture{};
     rs::LightData lightData{};
-    Pipeline pipelines[2][2]{}, edge{};
+    Pipeline pipelines[2][2]{}, edge{},shadow{};
+    Format target;
     Texture white{}, black{}, toon{};
     std::map<std::string, Texture> textures;
     std::map<std::pair<uint64_t, uint32_t>, BindingGroup> groups;
-    Impl(RenderDevice &dev, Model &m, const std::string &dir)
-        : d(dev), model(m), ring(dev, m.vertices().size() * sizeof(Vertex))
+    Impl(RenderDevice &dev, Model &m, const std::string &dir,Format color)
+        : d(dev), model(m), ring(dev, m.vertices().size() * sizeof(Vertex)),target(color)
     {
         indices = d.createBuffer({m.indices().size() * 4, BufferUsage::Index, Memory::DeviceLocal, "MMD indices"},
                                  bytes(m.indices()));
@@ -59,11 +60,12 @@ struct Renderer::Impl
                 ramp[i * 4] = ramp[i * 4 + 1] = ramp[i * 4 + 2] = 180;
         toon = d.createTexture({1, 64, 1, 1, Format::RGBA8, TextureUsage::Sampled, "fallback toon"}, bytes(ramp));
         lightData=rs::Lighting{}.data();lightBuffer=d.createBuffer({sizeof(lightData),BufferUsage::Uniform,Memory::DeviceLocal,"MMD lights"},bytes(lightData));
+        if(color==Format::RGBA16Float){std::array<float,20> disabled{};disabled[19]=-1;fallbackSun=d.createBuffer({sizeof(disabled),BufferUsage::Uniform,Memory::DeviceLocal,"disabled MMD sun"},bytes(disabled));}
         PipelineDesc p;
         p.vertex = shader(dir, "vs", d.backend());
-        p.pixel = shader(dir, "ps", d.backend());
+        p.pixel = shader(dir, "ps", d.backend(),color==Format::RGBA16Float?"mmd_hdr":"mmd_lit");
         p.constants = sizeof(Constants);
-        p.colors = {Format::RGBA8};
+        p.colors = {color};
         p.depth = Format::Depth32;
         p.stride = sizeof(Vertex);
         p.blend = true;
@@ -74,6 +76,7 @@ struct Renderer::Impl
                       {1, BindingType::Texture},
                       {2, BindingType::Texture},
                       {8, BindingType::Sampler, {Filter::Linear, Address::Repeat}}};
+        if(color==Format::RGBA16Float){p.bindings.push_back({5,BindingType::Texture});p.bindings.push_back({6,BindingType::UniformBuffer});p.bindings.push_back({7,BindingType::Sampler,{Filter::Nearest,Address::Clamp}});}
         for (int alpha = 0; alpha < 2; ++alpha)
             for (int both = 0; both < 2; ++both)
             {
@@ -84,6 +87,7 @@ struct Renderer::Impl
         p.cull = Cull::Front;
         p.depthWrite = false;
         edge = d.createPipeline(p);
+        p.colors.clear();p.cull=Cull::None;p.blend=false;p.depthWrite=true;p.pixel=shader(dir,"ps",d.backend(),"mmd_depth");shadow=d.createPipeline(p);
         for (auto &material : model.materials())
         {
             load(material.texture, white);
@@ -99,14 +103,14 @@ struct Renderer::Impl
         for (auto &a : pipelines)
             for (auto p : a)
                 d.destroy(p);
-        d.destroy(edge);
+        d.destroy(edge);d.destroy(shadow);
         for (auto &[path, t] : textures)
             d.destroy(t);
         d.destroy(white);
         d.destroy(black);
         d.destroy(toon);
         d.destroy(indices);
-        d.destroy(lightBuffer);
+        d.destroy(lightBuffer);if(fallbackSun)d.destroy(fallbackSun);
     }
     Texture load(const std::string &path, Texture fallback)
     {
@@ -161,9 +165,10 @@ struct Renderer::Impl
         if (it != groups.end())
             return it->second;
         auto &m = model.materials()[index];
-        Binding b[4]{{4,{},lightBuffer,0,sizeof(lightData)},{0, load(m.texture, white)},
+        std::vector<Binding> b{{4,{},lightBuffer,0,sizeof(lightData)},{0, load(m.texture, white)},
                      {1, load(m.toon, m.toon.empty() ? white : toon)},
                      {2, load(m.sphere, m.sphereMode == 2 ? black : white)}};
+        if(target==Format::RGBA16Float){bool receive=p!=shadow&&sunTexture;b.push_back({5,receive?sunTexture:white});b.push_back({6,{},receive?sunBuffer:fallbackSun,0,80});}
         auto g = d.createBindings(p, b);
         groups[key] = g;
         return g;
@@ -206,10 +211,18 @@ struct Renderer::Impl
         c.drawIndexed(surface.indexCount, 1, surface.firstIndex);
     }
 };
-Renderer::Renderer(RenderDevice &d, Model &m, const std::string &dir) : impl(std::make_unique<Impl>(d, m, dir))
+Renderer::Renderer(RenderDevice&d,Model&m,const std::string&dir):Renderer(d,m,dir,Format::RGBA8){}
+Renderer::Renderer(RenderDevice &d, Model &m, const std::string &dir,Format color) : impl(std::make_unique<Impl>(d, m, dir,color))
 {
 }
 Renderer::~Renderer() = default;
+void Renderer::drawShadow(GraphicsCommandList&c,const float*vp){for(auto&s:impl->model.surfaces()){auto&m=impl->model.materials()[s.material];if(m.diffuse[3]<=0||!s.indexCount)continue;Constants pc{};std::copy_n(vp,16,pc.mvp);pc.diffuse=m.diffuse;c.setPipeline(impl->shadow);c.setBindings(impl->bindings(impl->shadow,s.material));c.setConstants(bytes(pc));c.setVertexBuffer(impl->vertices.buffer,sizeof(Vertex),impl->vertices.offset);c.setIndexBuffer(impl->indices);c.drawIndexed(s.indexCount,1,s.firstIndex);}}
+void Renderer::setSunShadow(Texture texture,Buffer buffer){
+    if(bool(texture)!=bool(buffer))throw std::invalid_argument("MMD sun requires both depth and projection resources");
+    if(texture&&impl->target!=Format::RGBA16Float)throw std::invalid_argument("shared sun reception requires the MMD HDR pipeline");
+    if(texture==impl->sunTexture&&buffer==impl->sunBuffer)return;
+    for(auto [key,group]:impl->groups)impl->d.destroy(group);impl->groups.clear();impl->sunTexture=texture;impl->sunBuffer=buffer;
+}
 void Renderer::setLighting(const rs::Lighting &s){auto next=s.data();if(std::memcmp(&next,&impl->lightData,sizeof(next))){impl->d.writeBuffer(impl->lightBuffer,bytes(next));impl->lightData=next;}}
 void Renderer::setEffect(Effect *e)
 {
@@ -220,6 +233,8 @@ void Renderer::setEffect(Effect *e)
 void Renderer::prepare(GraphicsCommandList &c)
 {
     c.transition(impl->lightBuffer,BufferState::UniformRead);
+    if(impl->fallbackSun)c.transition(impl->fallbackSun,BufferState::UniformRead);
+    if(impl->sunBuffer)c.transition(impl->sunBuffer,BufferState::UniformRead);
     impl->ring.begin();
     impl->vertices = impl->ring.upload(bytes(impl->model.vertices()));
     c.transition(impl->vertices.buffer, BufferState::Vertex);
@@ -230,7 +245,7 @@ void Renderer::drawGeometry(GraphicsCommandList &c, const float *vp, Vec3 eye, E
 {
     if (!impl->vertices.buffer)
         throw std::logic_error("MMD geometry must be prepared before offscreen drawing");
-    if (!effect && !colors.empty() && (colors.size() != 1 || colors[0] != Format::RGBA8))
+    if (!effect && !colors.empty() && (colors.size() != 1 || colors[0] != impl->target))
         throw std::invalid_argument(
             "native MMD drawing requires one RGBA8 target; map an object effect for other offscreen layouts");
     for (int alpha = 0; alpha < 2; ++alpha)
@@ -239,11 +254,13 @@ void Renderer::drawGeometry(GraphicsCommandList &c, const float *vp, Vec3 eye, E
                 impl->draw(c, surface, vp, eye, false, effect, colors, pass);
 }
 void Renderer::addPasses(FrameGraph &graph, FrameGraph::Resource color, Texture target, FrameGraph::Resource depth,
-                         Texture z, const float *vp, Vec3 eye, bool clear, bool outlines)
+                         Texture z, const float *vp, Vec3 eye, bool clear, bool outlines,std::optional<FrameGraph::Resource> sun)
 {
     std::array<float, 16> matrix;
     std::copy(vp, vp + 16, matrix.data());
-    graph.addPass("MMD character", {FrameGraph::write(color), FrameGraph::write(depth, ResourceState::DepthWrite)},
+    std::vector<FrameGraph::Use> uses{FrameGraph::write(color),FrameGraph::write(depth,ResourceState::DepthWrite)};
+    if(impl->sunTexture){if(!sun)throw std::invalid_argument("MMD sun receiver needs its FrameGraph shadow resource");uses.push_back(FrameGraph::read(*sun,ResourceState::DepthRead));}
+    graph.addPass("MMD character", std::move(uses),
                   [this, target, z, matrix, eye, clear, outlines](CommandList &base) {
                       auto &c = static_cast<GraphicsCommandList &>(base);
                       Rendering r;
@@ -254,7 +271,7 @@ void Renderer::addPasses(FrameGraph &graph, FrameGraph::Resource color, Texture 
                       for (int alpha = 0; alpha < 2; ++alpha)
                           for (auto &surface : impl->model.surfaces())
                               if ((impl->model.materials()[surface.material].diffuse[3] < .999f) == bool(alpha))
-                                  impl->draw(c, surface, matrix.data(), eye, false);
+                                  impl->draw(c, surface, matrix.data(), eye, false,nullptr,std::array<Format,1>{impl->target});
                       if (outlines)
                           for (auto &surface : impl->model.surfaces())
                               impl->draw(c, surface, matrix.data(), eye, true);

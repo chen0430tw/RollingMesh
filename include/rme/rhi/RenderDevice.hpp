@@ -18,7 +18,6 @@ namespace rme::rhi
             return value != 0;                                                                                         \
         }                                                                                                              \
     };
-RME_RHI_HANDLE(Buffer)
 RME_RHI_HANDLE(Pipeline)
 RME_RHI_HANDLE(BindingGroup)
 #undef RME_RHI_HANDLE
@@ -76,18 +75,6 @@ template <class T> bool has(T value, T bit)
 {
     return (uint32_t(value) & uint32_t(bit)) != 0;
 }
-enum class BufferState
-{
-    Undefined,
-    Vertex,
-    Index,
-    UniformRead,
-    ShaderRead,
-    StorageReadWrite,
-    CopySource,
-    CopyDestination,
-    Indirect
-};
 enum class BindingType
 {
     Texture,
@@ -211,7 +198,7 @@ class GraphicsCommandList : public CommandList
   public:
     virtual void reset() = 0;
     virtual void close() = 0;
-    virtual void transition(Buffer, BufferState) = 0;
+    virtual void transition(Buffer, BufferState) override = 0;
     using CommandList::transition;
     virtual void beginRendering(const Rendering &) = 0;
     virtual void endRendering() = 0;

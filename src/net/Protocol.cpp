@@ -388,6 +388,7 @@ World loadWorld(const std::string &path)
         throw std::runtime_error("cannot read network scene: " + path);
     World w;
     w.floor = doc.floorY;
+    if(doc.hasBounds){w.minX=doc.bounds[0];w.maxX=doc.bounds[1];w.minZ=doc.bounds[2];w.maxZ=doc.bounds[3];}
     w.spawn = {doc.spawn.x, doc.floorY, doc.spawn.y};
     for (auto &item : doc.items)
         if (item.type == SceneItemType::Box && item.solid)

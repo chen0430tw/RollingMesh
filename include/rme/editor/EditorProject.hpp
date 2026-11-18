@@ -47,6 +47,7 @@ public:
   std::string root() const;
   Asset import(const std::string &source);
   std::vector<Asset> assets() const;
+  Asset removeAsset(const std::string &record);
   std::vector<File> files() const;
   std::vector<Plugin> plugins() const;
   std::string path(const std::string &) const;

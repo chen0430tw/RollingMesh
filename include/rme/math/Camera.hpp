@@ -30,6 +30,7 @@ public:
     // a GLSL column-major mat4 expects with column vectors, so this can be
     // memcpy'd straight into a push constant / UBO and used as `mvp * vec4(p,1)`.
     void viewProj(float out16[16]) const;
+    void inverseViewProj(float out16[16]) const;
 
     Vec3 eye()    const { return eye_; }
     Vec3 target() const { return target_; }
