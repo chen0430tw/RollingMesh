@@ -12,7 +12,7 @@ u.GetParent.argtypes=[W.HWND];u.GetParent.restype=W.HWND
 u.GetClientRect.argtypes=[W.HWND,C.POINTER(W.RECT)]
 u.GetWindowRect.argtypes=[W.HWND,C.POINTER(W.RECT)]
 u.SetThreadDpiAwarenessContext.argtypes=[C.c_void_p];u.SetThreadDpiAwarenessContext.restype=C.c_void_p
-u.SetThreadDpiAwarenessContext(C.c_void_p(-1))
+u.SetThreadDpiAwarenessContext(C.c_void_p(-4))
 callback=C.WINFUNCTYPE(W.BOOL,W.HWND,W.LPARAM)
 def text(h):
  n=u.SendMessageW(h,14,0,0)+1;b=C.create_unicode_buffer(n);u.SendMessageW(h,13,n,C.cast(b,C.c_void_p).value);return b.value
@@ -95,7 +95,7 @@ def main():
    screenshot(shell,OUT/f'{backend}_marquee.png');message(view,0x202,w-4,h-4)
    wait(p,lambda:'[editor-selection] mouse selected=4' in read(),'mouse rectangle selection')
    # Snap the group to a precisely projected ground point.
-   write(q,1210,.5);write(q,1211,0);u.SendMessageW(item(q,1209),0xF1,1,0);click(q,1209)
+   write(q,1210,.5);write(q,1211,0);u.SendMessageW(item(q,1209),0xF1,1,0);click(q,1209);time.sleep(.25)
    x,y=project(view,1.5,0,2);message(view,0x201,x,y,1);message(view,0x202,x,y)
    wait(p,lambda:'[editor-placement] click=1.5,0,2' in read(),'mouse placement uses ray/plane target with snap')
    screenshot(shell,OUT/f'{backend}_suite.png')

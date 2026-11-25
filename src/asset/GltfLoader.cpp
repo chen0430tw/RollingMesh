@@ -8,6 +8,9 @@
 #include <cmath>
 #include <vector>
 #include <algorithm>
+#include <array>
+#include <map>
+#include <utility>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -64,7 +67,6 @@ void mat4Mul(const float* a, const float* b, float* out) {     // out = a * b
 // Everything we keep alive to sample the animation each frame.
 struct GltfImpl {
     cgltf_data*               data = nullptr;
-    cgltf_skin*               skin = nullptr;
     std::vector<cgltf_node*>  jointNodes;     // skin joints, in JOINTS_0 index order
     std::vector<float>        invBind;         // 16 * numJoints, column-major
     struct Pose { float t[3], q[4], s[3]; };
@@ -98,23 +100,38 @@ GltfModel loadGltf(const std::string& path) {
     if(cgltf_validate(data)!=cgltf_result_success){std::printf("[gltf] invalid asset: %s\n",path.c_str());cgltf_free(data);return model;}
     const std::string baseDir = path.substr(0, path.find_last_of("/\\") + 1);
 
-    // Find a node that has both a mesh and a skin (the skinned character).
-    cgltf_node* meshNode = nullptr;
-    for (cgltf_size i = 0; i < data->nodes_count; ++i)
-        if (data->nodes[i].mesh && data->nodes[i].skin) { meshNode = &data->nodes[i]; break; }
-    if (!meshNode) { std::printf("[gltf] no skinned mesh node in %s\n", path.c_str()); cgltf_free(data); return model; }
-    cgltf_mesh* mesh = meshNode->mesh;
-    cgltf_skin* skin = meshNode->skin;
+    // Every mesh node takes part: skinned meshes share one joint table, and unskinned
+    // meshes become rigid parts that follow their node.
+    std::vector<cgltf_node*> jointNodes;std::vector<std::array<float,16>> inverseBind;
+    std::map<std::pair<cgltf_node*,std::array<float,16>>,uint32_t> jointIds;
+    auto jointOf=[&](cgltf_node* node,const std::array<float,16>& inverse){
+        auto [it,inserted]=jointIds.try_emplace({node,inverse},uint32_t(jointNodes.size()));
+        if(inserted){jointNodes.push_back(node);inverseBind.push_back(inverse);}
+        return it->second;
+    };
+    cgltf_size meshNodes=0;cgltf_mesh* mesh=nullptr;
+    for(cgltf_size ni=0;ni<data->nodes_count;++ni){
+    cgltf_node* meshNode=&data->nodes[ni];
+    if(!meshNode->mesh)continue;
+    ++meshNodes;cgltf_skin* skin=meshNode->skin;
+    if(!mesh||(skin&&!model.composed)){mesh=meshNode->mesh;model.composed=skin!=nullptr;}
+    cgltf_mesh* part=meshNode->mesh;
+    std::vector<uint32_t> remap;
+    std::array<float,16> identity{};mat4Identity(identity.data());
+    if(skin)for(cgltf_size k=0;k<skin->joints_count;++k){
+        auto inverse=identity;if(skin->inverse_bind_matrices)cgltf_accessor_read_float(skin->inverse_bind_matrices,k,inverse.data(),16);
+        remap.push_back(jointOf(skin->joints[k],inverse));
+    }else remap.push_back(jointOf(meshNode,identity));
 
     // Merge all skinned primitives of the mesh into one buffer.
-    for (cgltf_size pi = 0; pi < mesh->primitives_count; ++pi) {
-        const cgltf_primitive* prim = &mesh->primitives[pi];
+    for (cgltf_size pi = 0; pi < part->primitives_count; ++pi) {
+        const cgltf_primitive* prim = &part->primitives[pi];
         const cgltf_attribute* aPos = findAttr(prim, cgltf_attribute_type_position);
         const cgltf_attribute* aNrm = findAttr(prim, cgltf_attribute_type_normal);
         const cgltf_attribute* aUv  = findAttr(prim, cgltf_attribute_type_texcoord);
         const cgltf_attribute* aJnt = findAttr(prim, cgltf_attribute_type_joints);
         const cgltf_attribute* aWgt = findAttr(prim, cgltf_attribute_type_weights);
-        if (!aPos || !aJnt || !aWgt) continue;                  // not a skinned primitive
+        if (!aPos || (skin && (!aJnt || !aWgt))) continue;
 
         if(prim->type!=cgltf_primitive_type_triangles)continue;
         uint32_t first=uint32_t(model.indices.size());
@@ -125,12 +142,15 @@ GltfModel loadGltf(const std::string& path) {
             cgltf_accessor_read_float(aPos->data, v, gv.pos, 3);
             if (aNrm) cgltf_accessor_read_float(aNrm->data, v, gv.nrm, 3); else { gv.nrm[1] = 1.0f; }
             if (aUv)  cgltf_accessor_read_float(aUv->data, v, gv.uv, 2);
-            cgltf_accessor_read_float(aWgt->data, v, gv.w, 4);
             cgltf_uint ji[4] = {0,0,0,0};
-            cgltf_accessor_read_uint(aJnt->data, v, ji, 4);
+            if(skin){
+                cgltf_accessor_read_float(aWgt->data, v, gv.w, 4);
+                cgltf_accessor_read_uint(aJnt->data, v, ji, 4);
+            }else gv.w[0]=1;
             gv.j[0]=ji[0]; gv.j[1]=ji[1]; gv.j[2]=ji[2]; gv.j[3]=ji[3];
-            float totalWeight=0;bool valid=true;for(unsigned j=0;j<4;++j){valid=valid&&std::isfinite(gv.w[j])&&gv.w[j]>=0&&(gv.w[j]==0||gv.j[j]<skin->joints_count);totalWeight+=gv.w[j];}for(float p:gv.pos)valid=valid&&std::isfinite(p);
+            float totalWeight=0;bool valid=true;for(unsigned j=0;j<4;++j){valid=valid&&std::isfinite(gv.w[j])&&gv.w[j]>=0&&(gv.w[j]==0||gv.j[j]<remap.size());totalWeight+=gv.w[j];}for(float p:gv.pos)valid=valid&&std::isfinite(p);
             if(!valid||totalWeight<1e-8f){std::printf("[gltf] invalid skin weights/indices\n");cgltf_free(data);return {};}
+            for(unsigned j=0;j<4;++j)gv.j[j]=gv.w[j]>0?remap[gv.j[j]]:0;
             model.vertices.push_back(gv);
         }
         if (prim->indices) {
@@ -141,11 +161,13 @@ GltfModel loadGltf(const std::string& path) {
         }
         model.primitives.push_back({first,uint32_t(model.indices.size())-first,prim->material?uint32_t(prim->material-data->materials):uint32_t(data->materials_count)});
     }
-    if (model.vertices.empty()) { std::printf("[gltf] no skinned primitive in %s\n", path.c_str()); cgltf_free(data); return model; }
+    }
+    model.composed=meshNodes>1||(mesh&&!model.composed);
+    if (model.vertices.empty()) { std::printf("[gltf] no triangle mesh in %s\n", path.c_str()); cgltf_free(data); return model; }
 
     // Skin: joints + inverse bind matrices (column-major).
     GltfImpl* impl = new GltfImpl();
-    impl->data = data; impl->skin = skin;
+    impl->data = data;
     impl->bindPose.resize(data->nodes_count);
     for (cgltf_size i = 0; i < data->nodes_count; ++i) {
         auto& p = impl->bindPose[i]; const auto& n = data->nodes[i];
@@ -155,21 +177,20 @@ GltfModel loadGltf(const std::string& path) {
     for(size_t i=0;i<joints.size();++i){auto& n=data->nodes[i];auto& j=joints[i];j.name=std::to_string(i)+":"+(n.name?n.name:"");j.parent=n.parent?int(n.parent-data->nodes):-1;std::copy_n(n.translation,3,j.rest.translation.begin());std::copy_n(n.rotation,4,j.rest.rotation.begin());std::copy_n(n.scale,3,j.rest.scale.begin());impl->matrixNodes=impl->matrixNodes || (n.has_matrix!=0);}
     try{impl->skeleton=std::make_unique<animation::Skeleton>(joints);}catch(const std::exception& e){std::printf("[gltf] invalid/unsupported rig: %s\n",e.what());cgltf_free(data);delete impl;return {};}
     impl->localPose.resize(joints.size());impl->localMatrices.resize(joints.size());impl->worldMatrices.resize(joints.size());
-    int nj = int(skin->joints_count);
+    int nj = int(jointNodes.size());
     model.numJoints = nj;
     impl->jointNodes.resize(nj);
     impl->invBind.assign(size_t(nj) * 16, 0.0f);
     for (int j = 0; j < nj; ++j) {
-        impl->jointNodes[j] = skin->joints[j];
-        if (skin->inverse_bind_matrices)
-            cgltf_accessor_read_float(skin->inverse_bind_matrices, j, &impl->invBind[size_t(j)*16], 16);
-        else
-            mat4Identity(&impl->invBind[size_t(j)*16]);
+        impl->jointNodes[j] = jointNodes[j];
+        std::copy_n(inverseBind[j].data(),16,&impl->invBind[size_t(j)*16]);
     }
 
     // Bind-pose bounds (for fit/floor placement).
     float mnx=1e9f,mny=1e9f,mnz=1e9f,mxx=-1e9f,mxy=-1e9f,mxz=-1e9f;
-    for (const auto& v : model.vertices) {
+    model.impl=impl;std::vector<float> bind(size_t(nj)*16);if(model.composed)gltfPose(model,0,-1,bind.data(),1,0,0,0);
+    for (auto v : model.vertices) {
+        if(model.composed)gltfSkinVertex(v,bind.data());
         mnx=std::min(mnx,v.pos[0]); mxx=std::max(mxx,v.pos[0]);
         mny=std::min(mny,v.pos[1]); mxy=std::max(mxy,v.pos[1]);
         mnz=std::min(mnz,v.pos[2]); mxz=std::max(mxz,v.pos[2]);
@@ -232,6 +253,14 @@ GltfModel loadGltf(const std::string& path) {
     std::printf("[gltf] %s: %zu verts, %zu idx, %d joints, %d anims, dur %.2fs\n",
                 path.c_str(), model.vertices.size(), model.indices.size(), nj, model.animCount, model.animDuration);
     return model;
+}
+
+void gltfSkinVertex(GltfVertex& v,const float* joints){
+    float p[3]{},n[3]{};
+    for(int k=0;k<4;++k)if(v.w[k]>0){const float* m=joints+size_t(v.j[k])*16;
+        for(int r=0;r<3;++r){p[r]+=v.w[k]*(m[r]*v.pos[0]+m[4+r]*v.pos[1]+m[8+r]*v.pos[2]+m[12+r]);n[r]+=v.w[k]*(m[r]*v.nrm[0]+m[4+r]*v.nrm[1]+m[8+r]*v.nrm[2]);}}
+    float total=v.w[0]+v.w[1]+v.w[2]+v.w[3],size=std::sqrt(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]);
+    for(int r=0;r<3;++r){v.pos[r]=p[r]/total;if(size>1e-12f)v.nrm[r]=n[r]/size;}
 }
 
 void gltfFree(GltfModel& m) {

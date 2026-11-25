@@ -32,7 +32,7 @@ std::string ext(const fs::path &p) {
 std::string kind(const fs::path &p) {
   auto e = ext(p);
   if (e == ".obj" || e == ".dff" || e == ".ini" || e == ".pmx" || e == ".pmd" ||
-      e == ".gltf" || e == ".glb")
+      e == ".gltf" || e == ".glb" || e == ".vrm")
     return "model";
   if (e == ".mtl" || e == ".rmemat")
     return "material";

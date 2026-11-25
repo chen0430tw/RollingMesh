@@ -9,6 +9,8 @@
 // clang-format on
 #include "rme/platform/ControlGui.hpp"
 #include "rme/platform/WindowsIcon.hpp"
+#include "rme/editor/EditorAssets.hpp"
+#include "rme/editor/Primitives.hpp"
 #include "rme/editor/ProjectDocument.hpp"
 #include <algorithm>
 #include <array>
@@ -121,7 +123,13 @@ struct Window::Impl {
   std::array<HWND, 13> tabs{};
   HWND suite = nullptr;
   bool integrated = true, playing = false;
-  HFONT font = nullptr;
+  HFONT font = nullptr, boldFont = nullptr, titleFont = nullptr;
+  HWND title = nullptr;
+  std::vector<HWND> navHeadings;
+  std::vector<std::string> treeFiles;
+  std::vector<uint64_t> observedSelection;
+  std::string undoLabel, redoLabel;
+  unsigned dpi = 96;
   Status status;
   std::vector<Action> actions;
   unsigned selected = 0;
@@ -152,6 +160,15 @@ struct Window::Impl {
     }
     if (p)
       try {
+        LRESULT result = 0;
+        if (p->themed(h, m, w, l, result))
+          return result;
+        if ((m == WM_VSCROLL || m == WM_MOUSEWHEEL) && p->panelScroll(h, m, w))
+          return 0;
+        if (m == WM_DPICHANGED && h == p->hwnd) {
+          p->dpiChanged(h, HIWORD(w), *reinterpret_cast<RECT *>(l));
+          return 0;
+        }
         if (m == WM_HSCROLL &&
             p->spectrumScroll(reinterpret_cast<HWND>(l), LOWORD(w)))
           return 0;
@@ -194,7 +211,9 @@ struct Window::Impl {
             TVITEMW v{};
             v.mask = TVIF_PARAM;
             v.hItem = selected;
-            if (selected && TreeView_GetItem(tree, &v) && v.lParam > 0 &&
+            if (selected &&
+                SendMessageW(tree, TVM_GETITEMW, 0,
+                             reinterpret_cast<LPARAM>(&v)) && v.lParam > 0 &&
                 size_t(v.lParam) <= p->content.files.size()) {
               auto &f = p->content.files[size_t(v.lParam) - 1];
               if (!f.directory) {
@@ -230,7 +249,7 @@ struct Window::Impl {
         }
         if (m == WM_GETMINMAXINFO && h == p->hwnd) {
           auto info = reinterpret_cast<MINMAXINFO *>(l);
-          info->ptMinTrackSize = {900, 800};
+          info->ptMinTrackSize = {p->px(480), p->px(520)};
           return 0;
         }
         if (m == WM_NCDESTROY) {
@@ -261,8 +280,7 @@ struct Window::Impl {
       RemoveWindowSubclass(owner, closeOwner, reinterpret_cast<UINT_PTR>(this));
       if (hwnd)
         DestroyWindow(hwnd);
-      if (font)
-        DeleteObject(font);
+      releaseGraphics();
       throw;
     }
   }
@@ -273,8 +291,14 @@ struct Window::Impl {
       DestroyWindow(suite);
     if (hwnd && IsWindow(hwnd))
       DestroyWindow(hwnd);
-    if (font)
-      DeleteObject(font);
+    releaseGraphics();
+  }
+  void releaseGraphics() {
+    for (auto f : {font, boldFont, titleFont})
+      if (f)
+        DeleteObject(f);
+    DeleteObject(pageBrush);
+    DeleteObject(frameBrush);
   }
   HWND control(HWND parent, const wchar_t *cls, const wchar_t *label,
                unsigned id, int x, int y, int width, int height,
@@ -317,11 +341,9 @@ struct Window::Impl {
       if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
         throw std::runtime_error("GUI frame registration failed");
     });
+    dpi = std::max(96u, GetDpiForWindow(owner));
     if (!font)
-      font =
-          CreateFontW(-16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                      CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+      makeFonts();
     RECT rect{};
     GetWindowRect(owner, &rect);
     MONITORINFO monitor{sizeof(monitor)};
@@ -329,26 +351,25 @@ struct Window::Impl {
                     &monitor);
     int x = std::clamp(
         int(rect.right) + 8, int(monitor.rcWork.left),
-        std::max(int(monitor.rcWork.left), int(monitor.rcWork.right) - 980));
+        std::max(int(monitor.rcWork.left), int(monitor.rcWork.right) - px(640)));
     int y = std::clamp(
         int(rect.top), int(monitor.rcWork.top),
-        std::max(int(monitor.rcWork.top), int(monitor.rcWork.bottom) - 740));
+        std::max(int(monitor.rcWork.top), int(monitor.rcWork.bottom) - px(820)));
     hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_CONTROLPARENT, L"RME_Gui",
                            L"RME Editor — 项目工作台", WS_OVERLAPPEDWINDOW, x,
-                           y, 980, 820, owner, nullptr,
+                           y, px(640), px(820), owner, nullptr,
                            GetModuleHandleW(nullptr), this);
     if (!hwnd)
       throw std::runtime_error("cannot create GUI window");
     rme::platform::setWindowIcon(hwnd);
-    const wchar_t *labels[]{
-        L"世界时间",    L"流式资源",          L"联机",
-        L"Assets 资产", L"模型 / 材质",       L"动作编辑",
-        L"粒子效果",    L"项目文件树",        L"Plugins 插件",
-        L"选择 / 套装", L"渲染光谱 / 调色盘", L"光源 / 照明",
-        L"DPFMS / 光学"};
     for (unsigned i = 0; i < panels.size(); ++i)
-      tabs[i] = control(hwnd, L"BUTTON", labels[i], WorldTab + i,
-                        12 + int(i) * 124, 12, 116, 30, WS_TABSTOP);
+      tabs[i] = control(hwnd, L"BUTTON", pageName(i), WorldTab + i, 0, 0, 10,
+                        10, WS_TABSTOP | BS_OWNERDRAW);
+    for (auto group : {L"场景", L"资产", L"画面", L"项目"})
+      navHeadings.push_back(
+          control(hwnd, L"STATIC", group, 0, 0, 0, 10, 10));
+    title = control(hwnd, L"STATIC", L"", 0, 0, 0, 10, 10);
+    SendMessageW(title, WM_SETFONT, reinterpret_cast<WPARAM>(titleFont), TRUE);
     summary = control(hwnd, L"STATIC", L"引擎准备中…", 0, 14, 52, 360, 42);
     control(hwnd, L"EDIT", L"", ProjectFile, 12, 58, 380, 28,
             WS_TABSTOP | ES_AUTOHSCROLL);
@@ -361,68 +382,20 @@ struct Window::Impl {
             WS_TABSTOP);
     control(hwnd, L"BUTTON", L"另存为…", SaveProjectAs, 615, 58, 110, 29,
             WS_TABSTOP);
-    control(hwnd, L"BUTTON", L"关联副档名", RegisterProject, 738, 58, 145, 29,
+    control(hwnd, L"BUTTON", L"关联扩展名", RegisterProject, 738, 58, 145, 29,
             WS_TABSTOP);
     feedbackLabel = control(hwnd, L"STATIC", L"F8 显示／隐藏面板", Feedback, 14,
                             560, 360, 48);
     for (auto &p : panels) {
       p.hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, L"RME_GuiFrame",
-                               wide(p.name).c_str(), WS_CHILD | WS_CLIPSIBLINGS,
+                               wide(p.name).c_str(), WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN |
+                                   WS_VSCROLL,
                                12, 104, 370, 440, hwnd, nullptr,
                                GetModuleHandleW(nullptr), this);
       if (!p.hwnd)
         throw std::runtime_error("cannot create named GUI frame");
     }
-    auto h = panels[0].hwnd;
-    control(h, L"STATIC", L"世界时间", WorldStatus, 4, 8, 358, 155);
-    control(h, L"STATIC", L"时间倍率（0–8）", 0, 4, 175, 180, 24);
-    control(h, L"EDIT", L"1", ScaleEdit, 4, 203, 118, 28,
-            WS_TABSTOP | ES_AUTOHSCROLL);
-    control(h, L"BUTTON", L"应用倍率", ScaleApply, 134, 203, 130, 28,
-            WS_TABSTOP);
-    control(h, L"BUTTON", L"暂停世界", Pause, 4, 245, 260, 32, WS_TABSTOP);
-    control(h, L"BUTTON", L"重置相机", CameraReset, 4, 298, 126, 30,
-            WS_TABSTOP);
-    control(h, L"BUTTON", L"切换预览", Preview, 142, 298, 126, 30, WS_TABSTOP);
-    control(h, L"STATIC",
-            L"联机客户端的时间由服务器控制。\n相机与资源加载不随世界暂停。", 0,
-            4, 348, 354, 58);
-    control(h,L"STATIC",L"游玩角色 glTF / GLB",0,370,8,310,24);
-    control(h,L"EDIT",L"",CharacterPath,370,38,240,28,WS_TABSTOP|ES_AUTOHSCROLL);
-    control(h,L"BUTTON",L"浏览…",BrowseCharacter,620,38,65,28,WS_TABSTOP);
-    control(h,L"STATIC",L"Gameplay 程序集 DLL（可留空）",0,370,80,310,24);
-    control(h,L"EDIT",L"",GameplayAssembly,370,110,240,28,WS_TABSTOP|ES_AUTOHSCROLL);
-    control(h,L"BUTTON",L"浏览…",BrowseGameplay,620,110,65,28,WS_TABSTOP);
-    for(unsigned i=0;i<3;++i){const wchar_t* names[]{L"Idle",L"Walk",L"Run"};control(h,L"STATIC",names[i],0,370+int(i)*105,152,85,24);control(h,L"EDIT",std::to_wstring(i).c_str(),IdleClip+i,370+int(i)*105,180,85,28,WS_TABSTOP|ES_AUTOHSCROLL);}
-    control(h,L"BUTTON",L"应用游玩设置",ApplyGameplay,370,230,310,30,WS_TABSTOP);
-    control(h,L"BUTTON",L"开始游玩 (F4)",TogglePlay,370,274,310,30,WS_TABSTOP);
-    control(h,L"STATIC",L"角色留空使用示例机器人。\n停止游玩后恢复对象、相机与时间。\n应用设置后可保存到项目。",0,370,320,310,90);
-    h = panels[1].hwnd;
-    control(h, L"STATIC", L"资源加载状态", StreamStatus, 4, 8, 358, 178);
-    control(h, L"STATIC", L"加载半径", 0, 4, 198, 150, 24);
-    control(h, L"EDIT", L"25", LoadRadius, 4, 227, 130, 28,
-            WS_TABSTOP | ES_AUTOHSCROLL);
-    control(h, L"STATIC", L"卸载半径", 0, 172, 198, 150, 24);
-    control(h, L"EDIT", L"35", UnloadRadius, 172, 227, 130, 28,
-            WS_TABSTOP | ES_AUTOHSCROLL);
-    control(h, L"BUTTON", L"应用加载范围", RangeApply, 4, 274, 298, 32,
-            WS_TABSTOP);
-    control(h, L"STATIC",
-            L"使用 --stream 启用资产流送。\n大资源仍可能需要一次完整上传。", 0,
-            4, 334, 354, 60);
-    h = panels[2].hwnd;
-    control(h, L"STATIC", L"网络状态", NetworkStatus, 4, 8, 358, 166);
-    control(h, L"STATIC", L"服务器地址（host:port）", 0, 4, 188, 300, 24);
-    control(h, L"EDIT", L"127.0.0.1:7777", Address, 4, 219, 350, 28,
-            WS_TABSTOP | ES_AUTOHSCROLL);
-    control(h, L"BUTTON", L"加入服务器", Join, 4, 267, 164, 32, WS_TABSTOP);
-    control(h, L"BUTTON", L"本机开房", Host, 182, 267, 164, 32, WS_TABSTOP);
-    control(h, L"BUTTON", L"断开／关闭房间", Leave, 4, 316, 342, 32,
-            WS_TABSTOP);
-    control(h, L"STATIC",
-            L"开房默认为本机地址；局域网请填写\n主机监听地址。TCP "
-            L"示例与此处不混用。",
-            0, 4, 368, 354, 58);
+    createWorldPages();
     createEditorPages();
     createPlacementPage();
     createSpectrumPage();
@@ -443,13 +416,63 @@ struct Window::Impl {
       p->suite = h;
     }
     if (p) {
-      if (m == WM_COMMAND) { p->command(LOWORD(w), HIWORD(w)); return 0; }
+      LRESULT result = 0;
+      if (p->themed(h, m, w, l, result))
+        return result;
+      if (m == WM_COMMAND) {
+        auto source = reinterpret_cast<HWND>(l);
+        try {
+          if (!p->suiteCommand(LOWORD(w), HIWORD(w), source))
+            p->command(LOWORD(w), HIWORD(w));
+        } catch (...) {
+          p->error = std::current_exception();
+        }
+        // Toolbar clicks must leave viewport shortcuts working.
+        if (source && ofClass(source, L"Button") && GetFocus() == source)
+          SetFocus(p->owner);
+        return 0;
+      }
+      if (m == WM_PAINT) {
+        p->paintSuite();
+        return 0;
+      }
+      if (m == WM_DPICHANGED) {
+        p->dpiChanged(h, HIWORD(w), *reinterpret_cast<RECT *>(l));
+        return 0;
+      }
+      if (m == WM_SETCURSOR && reinterpret_cast<HWND>(w) == h &&
+          LOWORD(l) == HTCLIENT) {
+        POINT at{};
+        GetCursorPos(&at);
+        ScreenToClient(h, &at);
+        if (int s = p->splitter(at)) {
+          SetCursor(LoadCursor(nullptr, s == 3 ? IDC_SIZENS : IDC_SIZEWE));
+          return TRUE;
+        }
+      }
+      if (m == WM_LBUTTONDOWN || (m == WM_MOUSEMOVE && p->dragging)) {
+        POINT at{short(LOWORD(l)), short(HIWORD(l))};
+        if (m == WM_LBUTTONDOWN) {
+          p->dragging = p->splitter(at);
+          if (p->dragging)
+            SetCapture(h);
+        } else
+          p->dragSplitter(at);
+        return 0;
+      }
+      if (m == WM_LBUTTONUP && p->dragging) {
+        ReleaseCapture();
+        return 0;
+      }
+      if (m == WM_CAPTURECHANGED)
+        p->dragging = 0;
       if (m == WM_SIZE) {
         p->layoutSuite();
         return 0;
       }
       if (m == WM_GETMINMAXINFO) {
-        reinterpret_cast<MINMAXINFO *>(l)->ptMinTrackSize = {1320, 800};
+        reinterpret_cast<MINMAXINFO *>(l)->ptMinTrackSize = {
+            p->px(1230), p->px(620)};
         return 0;
       }
       if (m == WM_CLOSE) {
@@ -463,18 +486,998 @@ struct Window::Impl {
     }
     return DefWindowProcW(h, m, w, l);
   }
-  void layoutSuite() {
-    if (!suite || !IsWindow(owner))
+  // ---- Adaptive page layout -------------------------------------------------
+  // Pages are described as rows of weighted cells in 96-dpi units. layoutPanel
+  // turns them into pixels for the current width and DPI, and scrolls the page
+  // when it is taller than the dock.
+  struct Cell {
+    HWND window = nullptr;
+    int fixed = 0; // > 0 takes that many units of width; otherwise shares.
+  };
+  struct Row {
+    int height = 0;
+    std::vector<Cell> cells;
+    bool grow = false, wrap = false;
+    int gap = 6;
+  };
+  std::array<std::vector<Row>, 13> rows;
+  std::array<int, 13> scroll{}, contentHeight{};
+  int px(int units) const { return MulDiv(units, int(dpi), 96); }
+  HWND make(unsigned page, const wchar_t *cls, const wchar_t *label,
+            unsigned id, DWORD style = 0) {
+    return control(panels[page].hwnd, cls, label, id, 0, 0, 10, 10, style);
+  }
+  HWND caption(unsigned page, const wchar_t *label) {
+    return make(page, L"STATIC", label, 0, SS_ENDELLIPSIS | SS_CENTERIMAGE);
+  }
+  HWND edit(unsigned page, const wchar_t *value, unsigned id) {
+    return make(page, L"EDIT", value, id, WS_TABSTOP | ES_AUTOHSCROLL);
+  }
+  HWND button(unsigned page, const wchar_t *label, unsigned id) {
+    return make(page, L"BUTTON", label, id, WS_TABSTOP);
+  }
+  HWND checkbox(unsigned page, const wchar_t *label, unsigned id) {
+    return make(page, L"BUTTON", label, id, WS_TABSTOP | BS_AUTOCHECKBOX);
+  }
+  HWND listbox(unsigned page, unsigned id, DWORD style = 0) {
+    return make(page, L"LISTBOX", L"", id,
+                WS_BORDER | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY |
+                    LBS_NOINTEGRALHEIGHT | style);
+  }
+  HWND combobox(unsigned page, unsigned id) {
+    return make(page, L"COMBOBOX", L"", id,
+                WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
+  }
+  void row(unsigned page, int height, std::vector<Cell> cells,
+           bool grow = false, int gap = 6) {
+    rows[page].push_back({height, std::move(cells), grow, false, gap});
+  }
+  void buttons(unsigned page, std::initializer_list<HWND> list) {
+    std::vector<Cell> cells;
+    for (auto h : list)
+      cells.push_back({h});
+    row(page, 28, std::move(cells));
+  }
+  void pathRow(unsigned page, const wchar_t *value, unsigned id,
+               unsigned browseId) {
+    auto field = edit(page, value, id);
+    row(page, 26, {{field}, {button(page, L"浏览…", browseId), 72}});
+  }
+  void heading(unsigned page, const wchar_t *label) {
+    auto h = caption(page, label);
+    headings.push_back(h);
+    SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(boldFont), TRUE);
+    if (!rows[page].empty())
+      rows[page].back().gap = 14;
+    row(page, 20, {{h}});
+  }
+  void note(unsigned page, const wchar_t *label) {
+    auto h = make(page, L"STATIC", label, 0);
+    notes.push_back(h);
+    rows[page].push_back({18, {{h}}, false, true, 8});
+  }
+  struct Field {
+    const wchar_t *label, *value;
+    unsigned id;
+  };
+  void fields(unsigned page, const std::vector<Field> &list, size_t columns) {
+    for (size_t i = 0; i < list.size(); i += columns) {
+      std::vector<Cell> labels, edits;
+      for (size_t j = i; j < i + columns; ++j) {
+        bool used = j < list.size();
+        labels.push_back({used ? caption(page, list[j].label) : nullptr});
+        edits.push_back(
+            {used ? edit(page, list[j].value, list[j].id) : nullptr});
+      }
+      row(page, 18, std::move(labels), false, 2);
+      row(page, 26, std::move(edits), false, 8);
+    }
+  }
+  static bool ofClass(HWND h, const wchar_t *name) {
+    wchar_t cls[64]{};
+    GetClassNameW(h, cls, 64);
+    return lstrcmpiW(cls, name) == 0;
+  }
+  int wrappedHeight(HWND h, int width) {
+    auto dc = GetDC(h);
+    auto old = SelectObject(dc, font);
+    RECT r{0, 0, width, 0};
+    auto s = text(h);
+    DrawTextW(dc, s.c_str(), -1, &r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(dc, old);
+    ReleaseDC(h, dc);
+    return int(r.bottom);
+  }
+  // Rows move past each other while scrolling, so reusing on-screen pixels
+  // would leave pieces of one control inside another.
+  static void relocate(HWND h, int x, int y, int w, int height) {
+    SetWindowPos(h, nullptr, x, y, w, height,
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW);
+  }
+  void layoutPanel(unsigned index) {
+    auto h = panels[index].hwnd;
+    if (!h || rows[index].empty())
       return;
+    const int margin = px(10);
+    RECT r{};
+    GetWindowRect(h, &r);
+    // Reserve the scrollbar width so its appearance never changes the layout.
+    const int full = r.right - r.left, client = r.bottom - r.top;
+    const int width =
+        std::max(px(120), full - 2 * margin - GetSystemMetrics(SM_CXVSCROLL));
+    std::vector<int> heights;
+    int total = margin, growing = 0;
+    for (auto &line : rows[index]) {
+      int height = px(line.height);
+      if (line.wrap)
+        height = std::max(height, wrappedHeight(line.cells[0].window, width));
+      heights.push_back(height);
+      growing += line.grow;
+      total += height + px(line.gap);
+    }
+    int extra = growing && client > total ? (client - total) / growing : 0;
+    if (extra)
+      total = client;
+    contentHeight[index] = total;
+    scroll[index] = std::clamp(scroll[index], 0, std::max(0, total - client));
+    SCROLLINFO info{};
+    info.cbSize = sizeof(info);
+    info.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+    info.nMax = std::max(0, total - 1);
+    info.nPage = UINT(std::max(1, client));
+    info.nPos = scroll[index];
+    SetScrollInfo(h, SB_VERT, &info, TRUE);
+    int y = margin - scroll[index];
+    for (size_t i = 0; i < rows[index].size(); ++i) {
+      auto &line = rows[index][i];
+      int height = heights[i] + (line.grow ? extra : 0), gap = px(6);
+      int available = width - gap * int(line.cells.size() - 1), shares = 0;
+      for (auto &c : line.cells) {
+        if (c.fixed)
+          available -= px(c.fixed);
+        else
+          ++shares;
+      }
+      int x = margin, used = 0, seen = 0;
+      for (auto &c : line.cells) {
+        int w = px(c.fixed);
+        if (!c.fixed) {
+          int end = std::max(0, available) * ++seen / shares;
+          w = end - used;
+          used = end;
+        }
+        // Single-line edits draw at the top, so keep them snug to the text.
+        int h2 = ofClass(c.window, L"ComboBox") ? px(260)
+                 : ofClass(c.window, L"Edit")   ? std::min(height, px(23))
+                                                : height;
+        if (c.window)
+          relocate(c.window, x, y + std::max(0, height - h2) / 2, w, h2);
+        x += w + gap;
+      }
+      y += height + px(line.gap);
+    }
+    RedrawWindow(h, nullptr, nullptr,
+                 RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+  }
+  void scrollPanel(unsigned index, int position) {
+    RECT r{};
+    GetClientRect(panels[index].hwnd, &r);
+    position = std::clamp(position, 0,
+                          std::max(0, contentHeight[index] - int(r.bottom)));
+    if (position == scroll[index])
+      return;
+    scroll[index] = position;
+    layoutPanel(index);
+    UpdateWindow(panels[index].hwnd);
+  }
+  bool panelScroll(HWND h, UINT m, WPARAM w) {
+    for (unsigned i = 0; i < panels.size(); ++i)
+      if (panels[i].hwnd == h) {
+        RECT r{};
+        GetClientRect(h, &r);
+        int p = scroll[i];
+        if (m == WM_MOUSEWHEEL) {
+          scrollPanel(i, p - GET_WHEEL_DELTA_WPARAM(w) * px(60) / WHEEL_DELTA);
+          return true;
+        }
+        SCROLLINFO info{};
+        info.cbSize = sizeof(info);
+        info.fMask = SIF_ALL;
+        GetScrollInfo(h, SB_VERT, &info);
+        switch (LOWORD(w)) {
+        case SB_LINEUP: p -= px(24); break;
+        case SB_LINEDOWN: p += px(24); break;
+        case SB_PAGEUP: p -= int(r.bottom); break;
+        case SB_PAGEDOWN: p += int(r.bottom); break;
+        case SB_THUMBTRACK:
+        case SB_THUMBPOSITION: p = info.nTrackPos; break;
+        case SB_TOP: p = 0; break;
+        case SB_BOTTOM: p = contentHeight[i]; break;
+        }
+        scrollPanel(i, p);
+        return true;
+      }
+    return false;
+  }
+  // Keyboard navigation must not move focus to a clipped control.
+  void revealFocus() {
+    auto focus = GetFocus(), panel = panels[selected].hwnd;
+    if (!focus || !panel || GetParent(focus) != panel)
+      return;
+    RECT f{}, r{};
+    GetWindowRect(focus, &f);
+    MapWindowPoints(nullptr, panel, reinterpret_cast<POINT *>(&f), 2);
+    GetClientRect(panel, &r);
+    if (f.top < 0)
+      scrollPanel(selected, scroll[selected] + f.top - px(8));
+    else if (f.bottom > r.bottom && f.bottom - f.top < r.bottom)
+      scrollPanel(selected, scroll[selected] + f.bottom - r.bottom + px(8));
+  }
+
+  // ---- Fonts and colours ----------------------------------------------------
+  static constexpr COLORREF pageColor = RGB(250, 250, 251),
+                            frameColor = RGB(232, 234, 238),
+                            lineColor = RGB(205, 209, 216),
+                            accent = RGB(0, 103, 192),
+                            mutedText = RGB(96, 102, 112);
+  HBRUSH pageBrush = CreateSolidBrush(pageColor),
+         frameBrush = CreateSolidBrush(frameColor);
+  std::vector<HWND> headings, notes;
+  void makeFonts() {
+    auto f = [&](int size, int weight) {
+      return CreateFontW(-px(size), 0, 0, 0, weight, FALSE, FALSE, FALSE,
+                         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                         CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH,
+                         L"Microsoft YaHei UI");
+    };
+    font = f(13, FW_NORMAL);
+    boldFont = f(13, FW_SEMIBOLD);
+    titleFont = f(17, FW_SEMIBOLD);
+  }
+  static BOOL CALLBACK applyFont(HWND h, LPARAM data) {
+    auto p = reinterpret_cast<Impl *>(data);
+    if (h == p->owner || IsChild(p->owner, h))
+      return TRUE;
+    bool bold = std::find(p->headings.begin(), p->headings.end(), h) !=
+                p->headings.end();
+    auto f = h == p->title ? p->titleFont : bold ? p->boldFont : p->font;
+    SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(f), TRUE);
+    return TRUE;
+  }
+  void applyFonts() {
+    if (hwnd)
+      EnumChildWindows(hwnd, applyFont, reinterpret_cast<LPARAM>(this));
+    if (suite)
+      EnumChildWindows(suite, applyFont, reinterpret_cast<LPARAM>(this));
+  }
+  void dpiChanged(HWND h, unsigned value, RECT r) {
+    dpi = value;
+    HFONT old[]{font, boldFont, titleFont};
+    makeFonts();
+    applyFonts();
+    for (auto f : old)
+      DeleteObject(f);
+    if (auto list = suiteItem(DockAssetList))
+      SendMessageW(list, LB_SETCOLUMNWIDTH, px(220), 0);
+    SetWindowPos(h, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    layoutSuite();
+    layout();
+  }
+  bool themed(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT &result) {
+    if (m == WM_CTLCOLORSTATIC || m == WM_CTLCOLORBTN) {
+      auto dc = reinterpret_cast<HDC>(w);
+      auto child = reinterpret_cast<HWND>(l);
+      if (ofClass(child, L"Edit"))
+        return false;
+      auto in = [&](const std::vector<HWND> &v) {
+        return std::find(v.begin(), v.end(), child) != v.end();
+      };
+      bool frame = h == suite || h == hwnd;
+      bool failed = feedbackError && (child == feedbackLabel ||
+                                      child == suiteItem(StatusText));
+      SetTextColor(dc, failed ? RGB(196, 43, 28)
+                       : in(notes) || in(navHeadings) ? mutedText
+                                                      : RGB(28, 30, 34));
+      SetBkColor(dc, frame ? frameColor : pageColor);
+      result = reinterpret_cast<LRESULT>(frame ? frameBrush : pageBrush);
+      return true;
+    }
+    if (m == WM_ERASEBKGND) {
+      RECT r{};
+      GetClientRect(h, &r);
+      FillRect(reinterpret_cast<HDC>(w), &r,
+               h == suite || h == hwnd ? frameBrush : pageBrush);
+      result = 1;
+      return true;
+    }
+    if (m == WM_DRAWITEM && w == DockPreview) {
+      drawThumbnail(*reinterpret_cast<DRAWITEMSTRUCT *>(l));
+      result = TRUE;
+      return true;
+    }
+    if (m == WM_DRAWITEM && ((w >= WorldTab && w <= MediumTab) ||
+                             w == DockAssets || w == DockOutput)) {
+      drawTab(*reinterpret_cast<DRAWITEMSTRUCT *>(l));
+      result = TRUE;
+      return true;
+    }
+    return false;
+  }
+  void drawTab(const DRAWITEMSTRUCT &d) {
+    bool dock = d.CtlID == DockAssets || d.CtlID == DockOutput;
+    bool active = dock ? (d.CtlID == DockOutput) == showOutput
+                       : d.CtlID - WorldTab == selected;
+    auto r = d.rcItem;
+    FillRect(d.hDC, &r, active ? pageBrush : frameBrush);
+    if (active) {
+      auto brush = CreateSolidBrush(accent);
+      RECT bar = r;
+      if (dock)
+        bar.bottom = bar.top + px(2);
+      else
+        bar.right = bar.left + px(3);
+      FillRect(d.hDC, &bar, brush);
+      DeleteObject(brush);
+    }
+    auto label = text(d.hwndItem);
+    auto old = SelectObject(d.hDC, active ? boldFont : font);
+    SetBkMode(d.hDC, TRANSPARENT);
+    SetTextColor(d.hDC, active ? accent : RGB(45, 48, 54));
+    if (!dock)
+      r.left += px(12);
+    DrawTextW(d.hDC, label.c_str(), -1, &r,
+              (dock ? DT_CENTER : DT_LEFT) | DT_VCENTER | DT_SINGLELINE |
+                  DT_NOPREFIX);
+    SelectObject(d.hDC, old);
+    if ((d.itemState & ODS_FOCUS) && !(d.itemState & ODS_NOFOCUSRECT)) {
+      auto focus = d.rcItem;
+      InflateRect(&focus, -px(2), -px(2));
+      DrawFocusRect(d.hDC, &focus);
+    }
+  }
+
+  // ---- Integrated workspace -------------------------------------------------
+  // Sizes are 96-dpi units; the user drags the gaps between docks.
+  int leftWidth = 220, rightWidth = 470, bottomHeight = 190;
+  int dragging = 0;
+  bool showOutput = false, syncingDock = false, feedbackError = false;
+  std::wstring outputText;
+  struct SuiteAreas {
+    RECT toolbar{}, left{}, view{}, bottom{}, right{}, status{};
+    bool docks = false;
+  };
+  SuiteAreas areas() const {
+    SuiteAreas a;
     RECT r{};
     GetClientRect(suite, &r);
-    int right = hwnd && IsWindowVisible(hwnd) ? 900 : 0;
-    right = std::min(right, std::max(0, int(r.right) - 320));
-    MoveWindow(owner, 0, 0, std::max(1, int(r.right) - right),
-               std::max(1, int(r.bottom)), TRUE);
-    if (hwnd && right)
-      MoveWindow(hwnd, int(r.right) - right, 0, right,
-                 std::max(1, int(r.bottom)), TRUE);
+    int w = r.right, h = r.bottom, bar = px(40), gap = px(5);
+    a.docks = hwnd && (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_VISIBLE);
+    a.toolbar = {0, 0, w, bar};
+    int bottom = std::max(bar + 1, h - px(26));
+    a.status = {0, bottom, w, h};
+    if (!a.docks) {
+      a.view = {0, bar, w, bottom};
+      return a;
+    }
+    // Docks give way before the viewport becomes unusable.
+    int right = std::clamp(px(rightWidth), px(360),
+                           std::max(px(360), w - px(480) - 2 * gap));
+    int left = std::clamp(px(leftWidth), px(140),
+                          std::max(px(140), w - right - px(320) - 2 * gap));
+    int low = std::clamp(px(bottomHeight), px(110),
+                         std::max(px(110), bottom - bar - px(200) - gap));
+    a.right = {w - right, bar, w, bottom};
+    a.bottom = {0, bottom - low, w - right - gap, bottom};
+    a.left = {0, bar, left, bottom - low - gap};
+    a.view = {left + gap, bar, w - right - gap, bottom - low - gap};
+    return a;
+  }
+  HWND suiteItem(unsigned id) const {
+    return suite ? GetDlgItem(suite, int(id)) : nullptr;
+  }
+  void place(unsigned id, int x, int y, int w, int h, bool visible = true) {
+    auto c = suiteItem(id);
+    if (!c)
+      return;
+    SetWindowPos(c, nullptr, x, y, std::max(0, w), std::max(0, h),
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+    ShowWindow(c, visible ? SW_SHOWNA : SW_HIDE);
+  }
+  void layoutSuite() {
+    if (!suite || !IsWindow(owner) || IsIconic(suite))
+      return;
+    auto a = areas();
+    struct Tool {
+      unsigned id;
+      int width, gap;
+    };
+    const Tool tools[]{{OpenProject, 60, 4},  {SaveProject, 60, 16},
+                       {UndoEdit, 70, 4},     {RedoEdit, 70, 16},
+                       {TogglePlay, 110, 4},  {Pause, 82, 16},
+                       {CameraReset, 82, 4},  {Preview, 82, 4},
+                       {MenuScript, 82, 16},  {ToggleDocks, 118, 4}};
+    int x = px(8);
+    for (auto &t : tools) {
+      place(t.id, x, px(6), px(t.width), px(28));
+      x += px(t.width + t.gap);
+    }
+    place(FpsText, x + px(8), px(11), px(216), px(20));
+    x += px(224);
+    int deviceWidth = int(a.toolbar.right) - x - px(18);
+    place(DeviceText, x + px(8), px(11), deviceWidth, px(20),
+          deviceWidth > px(100));
+    place(StatusText, px(10), a.status.top + px(4), a.status.right - px(20),
+          px(18));
+    MoveWindow(owner, a.view.left, a.view.top,
+               std::max(1L, a.view.right - a.view.left),
+               std::max(1L, a.view.bottom - a.view.top), TRUE);
+    if (hwnd && a.docks)
+      MoveWindow(hwnd, a.right.left, a.right.top, a.right.right - a.right.left,
+                 a.right.bottom - a.right.top, TRUE);
+    int lw = a.left.right, lt = a.left.top, lh = a.left.bottom - a.left.top;
+    int lights = std::clamp(lh / 4, px(54), px(120)), head = px(28);
+    place(HierarchyTitle, px(10), lt + px(6), lw - px(84), px(20), a.docks);
+    place(AddObject, lw - px(70), lt + px(2), px(68), px(25), a.docks);
+    place(HierarchyList, 0, lt + head, lw, lh - lights - 2 * head, a.docks);
+    place(LightTitle, px(10), a.left.bottom - lights - head + px(6),
+          lw - px(16), px(20), a.docks);
+    place(DockLights, 0, a.left.bottom - lights, lw, lights, a.docks);
+    int bt = a.bottom.top, bw = a.bottom.right, bh = a.bottom.bottom - bt;
+    bool assets = a.docks && !showOutput;
+    place(DockAssets, 0, bt, px(84), px(30), a.docks);
+    place(DockOutput, px(84), bt, px(84), px(30), a.docks);
+    place(DockImport, px(178), bt + px(2), px(72), px(26), assets);
+    place(LoadAsset, px(254), bt + px(2), px(90), px(26), assets);
+    place(UseAsCharacter, px(348), bt + px(2), px(82), px(26), assets);
+    place(DockDelete, px(434), bt + px(2), px(60), px(26), assets);
+    place(DockFilter, px(502), bt + px(3), std::min(px(220), bw - px(510)),
+          px(24), assets && bw > px(570));
+    bool picture = assets && !thumbnail.empty() && bw > px(420);
+    int side = picture ? std::min(px(300), bw / 3) : 0;
+    place(DockAssetList, 0, bt + px(31), bw - side, bh - px(31), assets);
+    place(DockPreview, bw - side + px(6), bt + px(35), side - px(12),
+          bh - px(62), picture);
+    place(DockPreviewText, bw - side + px(6), bt + bh - px(24), side - px(12),
+          px(20), picture);
+    place(DockLog, 0, bt + px(31), bw, bh - px(31), a.docks && showOutput);
+    InvalidateRect(suite, nullptr, TRUE);
+  }
+  // 1 = left dock, 2 = right dock, 3 = bottom dock.
+  int splitter(POINT p) const {
+    auto a = areas();
+    if (!a.docks)
+      return 0;
+    if (p.y >= a.right.top && p.y < a.right.bottom && p.x >= a.view.right &&
+        p.x < a.right.left)
+      return 2;
+    if (p.x < a.bottom.right && p.y >= a.view.bottom && p.y < a.bottom.top)
+      return 3;
+    if (p.y >= a.left.top && p.y < a.left.bottom && p.x >= a.left.right &&
+        p.x < a.view.left)
+      return 1;
+    return 0;
+  }
+  void dragSplitter(POINT p) {
+    auto a = areas();
+    auto units = [&](int pixels) { return MulDiv(pixels, 96, int(dpi)); };
+    if (dragging == 1)
+      leftWidth = std::clamp(units(p.x), 140, 600);
+    if (dragging == 2)
+      rightWidth = std::clamp(units(a.toolbar.right - p.x), 360, 1000);
+    if (dragging == 3)
+      bottomHeight = std::clamp(units(a.status.top - p.y), 110, 700);
+    layoutSuite();
+    UpdateWindow(suite);
+  }
+  void createSuiteControls() {
+    auto add = [&](const wchar_t *cls, const wchar_t *label, unsigned id,
+                   DWORD style = 0) {
+      return control(suite, cls, label, id, 0, 0, 10, 10, style);
+    };
+    add(L"BUTTON", L"打开", OpenProject);
+    add(L"BUTTON", L"保存", SaveProject);
+    add(L"BUTTON", L"↶ 撤销", UndoEdit);
+    add(L"BUTTON", L"↷ 重做", RedoEdit);
+    updateHistory();
+    add(L"BUTTON", L"▶ 游玩 (F4)", TogglePlay);
+    add(L"BUTTON", L"暂停世界", Pause);
+    add(L"BUTTON", L"重置相机", CameraReset);
+    add(L"BUTTON", L"预览 (F7)", Preview);
+    add(L"BUTTON", L"C# 脚本", MenuScript);
+    add(L"BUTTON", L"收起面板 (F8)", ToggleDocks);
+    headings.push_back(add(L"STATIC", L"FPS —", FpsText, SS_ENDELLIPSIS));
+    add(L"STATIC", L"", DeviceText, SS_RIGHT | SS_ENDELLIPSIS);
+    add(L"STATIC", L"就绪", StatusText, SS_ENDELLIPSIS | SS_NOPREFIX);
+    headings.push_back(
+        add(L"STATIC", L"场景对象", HierarchyTitle, SS_ENDELLIPSIS));
+    headings.push_back(add(L"STATIC", L"光源", LightTitle));
+    add(L"BUTTON", L"＋ 添加", AddObject);
+    const DWORD list = WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT;
+    add(L"LISTBOX", L"", HierarchyList, list | LBS_EXTENDEDSEL);
+    add(L"LISTBOX", L"", DockLights, list);
+    add(L"BUTTON", L"资产", DockAssets, BS_OWNERDRAW);
+    add(L"BUTTON", L"输出", DockOutput, BS_OWNERDRAW);
+    add(L"BUTTON", L"导入…", DockImport);
+    add(L"BUTTON", L"放入场景", LoadAsset);
+    add(L"BUTTON", L"设为人物", UseAsCharacter);
+    add(L"BUTTON", L"移除", DockDelete);
+    auto filter = add(L"EDIT", L"", DockFilter, ES_AUTOHSCROLL);
+    SendMessageW(filter, EM_SETCUEBANNER, TRUE,
+                 reinterpret_cast<LPARAM>(L"筛选资产"));
+    auto assets = add(L"LISTBOX", L"", DockAssetList,
+                      WS_HSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT |
+                          LBS_MULTICOLUMN);
+    SendMessageW(assets, LB_SETCOLUMNWIDTH, px(220), 0);
+    for (auto box : {assets, item(3, AssetList)})
+      SetWindowSubclass(box, assetDragProc, 7,
+                        reinterpret_cast<DWORD_PTR>(this));
+    add(L"STATIC", L"", DockPreview, SS_OWNERDRAW);
+    add(L"STATIC", L"", DockPreviewText, SS_CENTER | SS_ENDELLIPSIS);
+    auto log = add(L"EDIT", L"", DockLog,
+                   ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL);
+    SendMessageW(log, EM_SETLIMITTEXT, 1 << 20, 0);
+    // The toolbar, menu and status bar replace these in the workspace.
+    for (unsigned id : {ProjectFile, OpenProject, SaveProject, SaveProjectAs,
+                        RegisterProject})
+      ShowWindow(GetDlgItem(hwnd, int(id)), SW_HIDE);
+    ShowWindow(summary, SW_HIDE);
+    ShowWindow(feedbackLabel, SW_HIDE);
+    applyFonts();
+    populateDock();
+    populateDockLights();
+  }
+  void populateDock() {
+    auto list = suiteItem(HierarchyList);
+    if (!list)
+      return;
+    syncingDock = true;
+    auto top = SendMessageW(list, LB_GETTOPINDEX, 0, 0);
+    SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    for (size_t i = 0; i < content.objects.size(); ++i) {
+      auto &o = content.objects[i];
+      auto label = wide(" " + o.name + "   [" + o.kind + " #" +
+                        std::to_string(o.id) + "]");
+      SendMessageW(list, LB_ADDSTRING, 0,
+                   reinterpret_cast<LPARAM>(label.c_str()));
+      if (std::find(content.selection.begin(), content.selection.end(), o.id) !=
+          content.selection.end())
+        SendMessageW(list, LB_SETSEL, TRUE, LPARAM(i));
+    }
+    SendMessageW(list, LB_SETTOPINDEX, WPARAM(top), 0);
+    SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(list, nullptr, TRUE);
+    auto caption = L"场景对象  " + std::to_wstring(content.objects.size());
+    if (!content.selection.empty())
+      caption += L" · 已选 " + std::to_wstring(content.selection.size());
+    set(suiteItem(HierarchyTitle), caption);
+    populateDockAssets();
+    showThumbnail();
+    syncingDock = false;
+  }
+  void populateDockAssets() {
+    auto list = suiteItem(DockAssetList);
+    if (!list)
+      return;
+    auto lower = [](std::wstring s) {
+      if (!s.empty())
+        CharLowerBuffW(s.data(), DWORD(s.size()));
+      return s;
+    };
+    auto filter = lower(text(suiteItem(DockFilter)));
+    auto current = SendMessageW(item(3, AssetList), LB_GETCURSEL, 0, 0);
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    // Columns fit the longest name.
+    auto dc = GetDC(list);
+    auto oldFont = SelectObject(dc, font);
+    int column = px(160);
+    for (auto &a : content.assets) {
+      auto label = wide(" [" + a.kind + "] " + a.name);
+      SIZE size{};
+      GetTextExtentPoint32W(dc, label.c_str(), int(label.size()), &size);
+      column = std::max(column, int(size.cx) + px(16));
+    }
+    SelectObject(dc, oldFont);
+    ReleaseDC(list, dc);
+    SendMessageW(list, LB_SETCOLUMNWIDTH, WPARAM(std::min(column, px(480))), 0);
+    for (size_t i = 0; i < content.assets.size(); ++i) {
+      auto &a = content.assets[i];
+      auto label = wide(" [" + a.kind + "] " + a.name);
+      if (!filter.empty() && lower(label).find(filter) == std::wstring::npos)
+        continue;
+      auto index = SendMessageW(list, LB_ADDSTRING, 0,
+                                reinterpret_cast<LPARAM>(label.c_str()));
+      SendMessageW(list, LB_SETITEMDATA, WPARAM(index), LPARAM(i));
+      if (LRESULT(i) == current)
+        SendMessageW(list, LB_SETCURSEL, WPARAM(index), 0);
+    }
+  }
+  void populateDockLights() {
+    auto list = suiteItem(DockLights);
+    if (!list)
+      return;
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    for (size_t i = 0; i < lightState.lights.size(); ++i) {
+      auto &l = lightState.lights[i];
+      auto label = wide(" " + std::to_string(i + 1) +
+                        (l.directional ? " · 方向光" : " · 点光") +
+                        (l.enabled ? "" : "（关闭）"));
+      SendMessageW(list, LB_ADDSTRING, 0,
+                   reinterpret_cast<LPARAM>(label.c_str()));
+    }
+    auto current = SendMessageW(item(11, LightList), LB_GETCURSEL, 0, 0);
+    SendMessageW(list, LB_SETCURSEL, WPARAM(current), 0);
+  }
+  void updateHistory() {
+    bool undo = !playing && !undoLabel.empty(),
+         redo = !playing && !redoLabel.empty();
+    EnableWindow(suiteItem(UndoEdit), undo);
+    EnableWindow(suiteItem(RedoEdit), redo);
+    if (!suite)
+      return;
+    auto entry = [&](unsigned id, bool enabled, const wchar_t *name,
+                     const std::string &label, const wchar_t *key) {
+      auto s = name + (label.empty() ? L"" : L"：" + wide(label)) + key;
+      ModifyMenuW(GetMenu(suite), id,
+                  MF_BYCOMMAND | MF_STRING | (enabled ? MF_ENABLED : MF_GRAYED),
+                  id, s.c_str());
+    };
+    entry(UndoEdit, undo, L"撤销", undoLabel, L"\tCtrl+Z");
+    entry(RedoEdit, redo, L"重做", redoLabel, L"\tCtrl+Y");
+  }
+  void pickAsset(const std::string &source) {
+    for (size_t i = 0; i < content.assets.size(); ++i)
+      if (content.assets[i].source == source) {
+        SendMessageW(item(3, AssetList), LB_SETCURSEL, i, 0);
+        populateDockAssets();
+        return;
+      }
+  }
+  // Clicking an object anywhere also shows which asset it came from.
+  void followSelection() {
+    if (content.selection == observedSelection)
+      return;
+    observedSelection = content.selection;
+    if (!content.selection.empty())
+      for (auto &o : content.objects)
+        if (o.id == content.selection.back())
+          pickAsset(o.source);
+  }
+  // The dock selects in the assets page, so both views act on one asset.
+  bool chooseDockAsset() {
+    auto list = suiteItem(DockAssetList);
+    auto index = SendMessageW(list, LB_GETCURSEL, 0, 0);
+    if (index < 0) {
+      feedback("请先选择资产", true);
+      return false;
+    }
+    auto asset = SendMessageW(list, LB_GETITEMDATA, WPARAM(index), 0);
+    SendMessageW(item(3, AssetList), LB_SETCURSEL, WPARAM(asset), 0);
+    return true;
+  }
+  // No clip numbers: the engine picks them from the new model.
+  void replaceCharacter(const std::string &path) {
+    if (playing) {
+      feedback("请先停止游玩，再替换人物", true);
+      return;
+    }
+    Action a{ActionType::ConfigureGameplay};
+    a.text = path;
+    a.extra = utf8(text(item(0, GameplayAssembly)));
+    queue(std::move(a));
+  }
+  // Thumbnail of the chosen picture: top-down BGRA, at most 512 pixels a side.
+  std::vector<uint32_t> thumbnail;
+  int thumbnailWidth = 0, thumbnailHeight = 0;
+  std::string thumbnailSource;
+  void showThumbnail() {
+    std::string source;
+    auto index = SendMessageW(item(3, AssetList), LB_GETCURSEL, 0, 0);
+    if (index >= 0 && size_t(index) < content.assets.size() &&
+        content.assets[size_t(index)].kind == "texture")
+      source = content.assets[size_t(index)].source;
+    if (source == thumbnailSource)
+      return;
+    thumbnailSource = source;
+    thumbnail.clear();
+    if (!source.empty())
+      try {
+        auto image = editor::loadTexture(source);
+        double scale =
+            std::min(1., 512. / std::max(1, std::max(image.width, image.height)));
+        thumbnailWidth = std::max(1, int(image.width * scale));
+        thumbnailHeight = std::max(1, int(image.height * scale));
+        thumbnail.resize(size_t(thumbnailWidth) * thumbnailHeight);
+        for (int y = 0; y < thumbnailHeight; ++y)
+          for (int x = 0; x < thumbnailWidth; ++x) {
+            // Box filter over the covered source pixels, on a checkerboard.
+            int x0 = int(int64_t(x) * image.width / thumbnailWidth),
+                x1 = std::max(x0 + 1, int(int64_t(x + 1) * image.width / thumbnailWidth)),
+                y0 = int(int64_t(y) * image.height / thumbnailHeight),
+                y1 = std::max(y0 + 1, int(int64_t(y + 1) * image.height / thumbnailHeight));
+            unsigned back = ((x / 8 + y / 8) & 1) ? 205 : 240;
+            uint64_t sum[3]{}, count = 0;
+            for (int sy = y0; sy < y1; ++sy)
+              for (int sx = x0; sx < x1; ++sx, ++count) {
+                auto c = image.rgba.data() + (size_t(sy) * image.width + sx) * 4;
+                for (int k = 0; k < 3; ++k)
+                  sum[k] += (c[k] * c[3] + back * (255 - c[3])) / 255;
+              }
+            thumbnail[size_t(y) * thumbnailWidth + x] =
+                uint32_t(sum[0] / count) << 16 | uint32_t(sum[1] / count) << 8 |
+                uint32_t(sum[2] / count);
+          }
+        set(suiteItem(DockPreviewText), std::to_wstring(image.width) + L" × " +
+                                            std::to_wstring(image.height));
+      } catch (const std::exception &e) {
+        thumbnail.clear();
+        feedback(std::string("无法预览图片：") + e.what(), true);
+      }
+    layoutSuite();
+  }
+  void drawThumbnail(const DRAWITEMSTRUCT &d) {
+    auto r = d.rcItem;
+    FillRect(d.hDC, &r, pageBrush);
+    if (thumbnail.empty())
+      return;
+    double scale = std::min(double(r.right) / thumbnailWidth,
+                            double(r.bottom) / thumbnailHeight);
+    int w = std::max(1, int(thumbnailWidth * scale)),
+        h = std::max(1, int(thumbnailHeight * scale));
+    BITMAPINFO info{};
+    info.bmiHeader = {sizeof(BITMAPINFOHEADER), thumbnailWidth,
+                      -thumbnailHeight, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
+    SetStretchBltMode(d.hDC, HALFTONE);
+    SetBrushOrgEx(d.hDC, 0, 0, nullptr);
+    StretchDIBits(d.hDC, (r.right - w) / 2, (r.bottom - h) / 2, w, h, 0, 0,
+                  thumbnailWidth, thumbnailHeight, thumbnail.data(), &info,
+                  DIB_RGB_COLORS, SRCCOPY);
+  }
+  // Dragging an asset out of either list into the viewport.
+  std::string dragSource;
+  HWND dragList = nullptr;
+  int dragItem = -1;
+  POINT dragStart{};
+  bool dragActive = false;
+  void beginDragCandidate(HWND list, LPARAM l) {
+    dragSource.clear();
+    auto hit = SendMessageW(list, LB_ITEMFROMPOINT, 0, l);
+    if (HIWORD(hit) || playing)
+      return;
+    auto index = LRESULT(LOWORD(hit));
+    if (index >= SendMessageW(list, LB_GETCOUNT, 0, 0))
+      return;
+    dragItem = int(index);
+    if (list == suiteItem(DockAssetList))
+      index = SendMessageW(list, LB_GETITEMDATA, WPARAM(index), 0);
+    if (index < 0 || size_t(index) >= content.assets.size())
+      return;
+    dragSource = content.assets[size_t(index)].source;
+    dragList = list;
+    dragStart = {short(LOWORD(l)), short(HIWORD(l))};
+  }
+  void cancelDrag() {
+    if (dragSource.empty())
+      return;
+    bool active = dragActive;
+    auto list = dragList;
+    dragSource.clear();
+    dragActive = false;
+    if (active) {
+      if (GetCapture() == list)
+        ReleaseCapture();
+      hint("已取消拖放");
+    }
+  }
+  void dragAsset(POINT at, bool drop) {
+    ClientToScreen(dragList, &at);
+    ScreenToClient(owner, &at);
+    RECT r{};
+    GetClientRect(owner, &r);
+    bool inside = PtInRect(&r, at) != FALSE;
+    Action a{drop ? ActionType::DropAsset : ActionType::DragAsset, -1, -1,
+             dragSource};
+    if (inside) {
+      a.value = (at.x + .5) / std::max(1L, r.right);
+      a.second = (at.y + .5) / std::max(1L, r.bottom);
+    }
+    if (!drop) {
+      SetCursor(LoadCursor(nullptr, inside ? IDC_HAND : IDC_NO));
+      if (!inside)
+        hint("拖到视口中松开；Esc 取消");
+    }
+    if (drop && !inside) {
+      hint("已取消拖放");
+      return;
+    }
+    if (!inside)
+      return;
+    if (!actions.empty() && actions.back().type == ActionType::DragAsset)
+      actions.back() = std::move(a);
+    else
+      queue(std::move(a));
+  }
+  static LRESULT CALLBACK assetDragProc(HWND h, UINT m, WPARAM w, LPARAM l,
+                                        UINT_PTR id, DWORD_PTR data) {
+    auto p = reinterpret_cast<Impl *>(data);
+    POINT at{short(LOWORD(l)), short(HIWORD(l))};
+    try {
+      if (m == WM_NCDESTROY)
+        RemoveWindowSubclass(h, assetDragProc, id);
+      else if (m == WM_LBUTTONDOWN) {
+        p->beginDragCandidate(h, l);
+      } else if (m == WM_MOUSEMOVE && h == p->dragList &&
+                 !p->dragSource.empty()) {
+        if (!(w & MK_LBUTTON)) {
+          p->cancelDrag();
+        } else if (p->dragActive) {
+          p->dragAsset(at, false);
+          return 0;
+        } else if (std::abs(at.x - p->dragStart.x) > p->px(6) ||
+                   std::abs(at.y - p->dragStart.y) > p->px(6)) {
+          // Finish the list's own click tracking, then keep the mouse.
+          auto source = p->dragSource;
+          DefSubclassProc(h, WM_LBUTTONUP, 0,
+                          MAKELPARAM(p->dragStart.x, p->dragStart.y));
+          SendMessageW(h, LB_SETCURSEL, WPARAM(p->dragItem), 0);
+          p->dragSource = source;
+          SetCapture(h);
+          p->dragActive = true;
+          p->dragAsset(at, false);
+          return 0;
+        }
+      } else if (m == WM_LBUTTONUP && h == p->dragList && p->dragActive) {
+        p->dragAsset(at, true);
+        p->dragSource.clear();
+        p->dragActive = false;
+        ReleaseCapture();
+        return 0;
+      } else if (m == WM_LBUTTONUP) {
+        p->dragSource.clear();
+      } else if ((m == WM_CAPTURECHANGED || m == WM_RBUTTONDOWN) &&
+                 p->dragActive) {
+        p->cancelDrag();
+        return 0;
+      }
+    } catch (...) {
+      p->error = std::current_exception();
+    }
+    return DefSubclassProc(h, m, w, l);
+  }
+  void hint(const std::string &message) {
+    feedbackError = false;
+    set(suiteItem(StatusText), wide(message));
+  }
+  void announceAsset() {
+    showThumbnail();
+    auto index = SendMessageW(item(3, AssetList), LB_GETCURSEL, 0, 0);
+    if (index < 0 || size_t(index) >= content.assets.size())
+      return;
+    auto &a = content.assets[size_t(index)];
+    feedbackError = false;
+    set(suiteItem(StatusText),
+        wide("已选素材：" + a.name +
+             (a.kind == "texture"
+                  ? "（拖到模型上贴图，拖到空地放图片板）"
+                  : "（拖进视口放置，或双击）")));
+  }
+  bool suiteCommand(unsigned id, unsigned notification, HWND source) {
+    switch (id) {
+    case HierarchyList:
+      if (notification == LBN_SELCHANGE && !syncingDock) {
+        auto count = SendMessageW(source, LB_GETSELCOUNT, 0, 0);
+        std::vector<int> picked(size_t(std::max<LRESULT>(0, count)), 0);
+        SendMessageW(source, LB_GETSELITEMS, picked.size(),
+                     reinterpret_cast<LPARAM>(picked.data()));
+        Action a{ActionType::SelectObjects};
+        for (auto i : picked)
+          if (i >= 0 && size_t(i) < content.objects.size())
+            a.values.push_back(double(content.objects[size_t(i)].id));
+        queue(std::move(a));
+        select(9);
+      }
+      return true;
+    case DockLights:
+      if (notification == LBN_SELCHANGE) {
+        auto index = SendMessageW(source, LB_GETCURSEL, 0, 0);
+        SendMessageW(item(11, LightList), LB_SETCURSEL, WPARAM(index), 0);
+        populateLight();
+        select(11);
+      }
+      return true;
+    case DockAssetList:
+      if (notification == LBN_DBLCLK && chooseDockAsset())
+        command(LoadAsset, BN_CLICKED);
+      if (notification == LBN_SELCHANGE && chooseDockAsset())
+        announceAsset();
+      return true;
+    case DockFilter:
+      if (notification == EN_CHANGE)
+        populateDockAssets();
+      return true;
+    case DockAssets:
+    case DockOutput:
+      showOutput = id == DockOutput;
+      for (unsigned tab : {DockAssets, DockOutput})
+        InvalidateRect(suiteItem(tab), nullptr, TRUE);
+      layoutSuite();
+      return true;
+    case DockImport:
+      set(item(3, ImportPath), L"");
+      browse(3, ImportPath);
+      if (!text(item(3, ImportPath)).empty())
+        command(ImportAsset, BN_CLICKED);
+      return true;
+    case DockDelete:
+      if (chooseDockAsset())
+        command(DeleteAsset, BN_CLICKED);
+      return true;
+    case ToggleDocks:
+      toggleDocks();
+      return true;
+    case UseAsCharacter:
+      if (chooseDockAsset())
+        command(UseAsCharacter, BN_CLICKED);
+      return true;
+    case AddObject: {
+      auto menu = primitiveMenu();
+      RECT r{};
+      GetWindowRect(suiteItem(AddObject), &r);
+      TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_TOPALIGN, r.left, r.bottom, 0,
+                     suite, nullptr);
+      DestroyMenu(menu);
+      return true;
+    }
+    }
+    return id == LoadAsset && source && !chooseDockAsset();
+  }
+  void toggleDocks() {
+    if (hwnd && IsWindowVisible(hwnd))
+      ShowWindow(hwnd, SW_HIDE);
+    else
+      show();
+    layoutSuite();
+    set(suiteItem(ToggleDocks), hwnd && IsWindowVisible(hwnd)
+                                    ? L"收起面板 (F8)"
+                                    : L"展开面板 (F8)");
+  }
+  void paintSuite() {
+    PAINTSTRUCT paint{};
+    auto dc = BeginPaint(suite, &paint);
+    auto a = areas();
+    auto line = CreateSolidBrush(lineColor);
+    RECT r{0, a.toolbar.bottom - 1, a.toolbar.right, a.toolbar.bottom};
+    FillRect(dc, &r, line);
+    r = {0, a.status.top, a.status.right, a.status.top + 1};
+    FillRect(dc, &r, line);
+    DeleteObject(line);
+    EndPaint(suite, &paint);
+  }
+  void logOutput(const std::wstring &message) {
+    SYSTEMTIME t{};
+    GetLocalTime(&t);
+    wchar_t stamp[16];
+    swprintf_s(stamp, L"%02d:%02d:%02d  ", t.wHour, t.wMinute, t.wSecond);
+    outputText += stamp;
+    for (auto c : message) {
+      if (c == L'\r')
+        continue;
+      if (c == L'\n')
+        outputText += L'\r';
+      outputText += c;
+    }
+    outputText += L"\r\n";
+    if (outputText.size() > 65536) {
+      auto end = outputText.find(L'\n', outputText.size() - 49152);
+      outputText.erase(0, end + 1);
+    }
+    if (auto log = suiteItem(DockLog)) {
+      set(log, outputText);
+      SendMessageW(log, EM_SETSEL, outputText.size(),
+                   LPARAM(outputText.size()));
+      SendMessageW(log, EM_SCROLLCARET, 0, 0);
+    }
   }
   void integrate() {
     if (!integrated || hidden || suite || !hwnd)
@@ -492,8 +1495,8 @@ struct Window::Impl {
     GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST),
                     &monitor);
     auto area = monitor.rcWork;
-    int width = std::min(1740, int(area.right - area.left)),
-        height = std::min(900, int(area.bottom - area.top));
+    int width = std::min(px(1740), int(area.right - area.left)),
+        height = std::min(px(980), int(area.bottom - area.top));
     auto root = CreateWindowExW(
         0, wc.lpszClassName, L"RME Studio — 场景与套装编辑器",
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, area.left, area.top, width,
@@ -515,7 +1518,9 @@ struct Window::Impl {
                  SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED);
     SetWindowPos(owner, nullptr, 0, 0, 0, 0,
                  SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED);
-    layoutSuite();
+    createSuiteControls();
+    select(9);
+    layout();
     ShowWindow(root, SW_SHOW);
     SetFocus(owner);
   }
@@ -572,14 +1577,15 @@ struct Window::Impl {
   bool exportRunning=false;
   void exportAvailability(){
     auto index=SendMessageW(item(7,ExportTarget),CB_GETCURSEL,0,0);
-    const wchar_t* notes[]{L"可汇出 EXE 与资源目录；可选 ZIP。名称不含 .exe，输出须为新目录。",L"可汇出客户端和独立 ENet 服务器；最多 32 玩家，默认本机测试。",L"当前缺少 Android 运行时适配，尚不能生成 APK/AAB。",L"当前缺少 Apple 运行时适配，尚不能生成 IPA。",L"当前缺少 Xbox 平台适配与开发工具接入。",L"当前缺少 PlayStation 平台适配与开发工具接入。",L"当前缺少 Nintendo Switch 平台适配与开发工具接入。"};
-    set(item(7,ExportStatus),index>=0&&index<7?notes[index]:L"请选择目标");EnableWindow(item(7,ExportGame),!exportRunning&&index>=0&&index<2);EnableWindow(item(7,CheckExport),!exportRunning);
+    const wchar_t* targetNotes[]{L"可导出 EXE 与资源目录；可选 ZIP。名称不含 .exe，输出须为新目录。",L"可导出客户端和独立 ENet 服务器；最多 32 玩家，默认本机测试。",L"当前缺少 Android 运行时适配，尚不能生成 APK/AAB。",L"当前缺少 Apple 运行时适配，尚不能生成 IPA。",L"当前缺少 Xbox 平台适配与开发工具接入。",L"当前缺少 PlayStation 平台适配与开发工具接入。",L"当前缺少 Nintendo Switch 平台适配与开发工具接入。"};
+    set(item(7,ExportStatus),index>=0&&index<7?targetNotes[index]:L"请选择目标");EnableWindow(item(7,ExportGame),!exportRunning&&index>=0&&index<2);EnableWindow(item(7,CheckExport),!exportRunning);
   }
   bool projectCommand(unsigned id) {
     if(id==BrowseExport){auto comResult=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);struct ComScope{HRESULT result;~ComScope(){if(SUCCEEDED(result))CoUninitialize();}} com{comResult};BROWSEINFOW info{};info.hwndOwner=hwnd;info.lpszTitle=L"选择父目录（将建立以游戏名称命名的新目录）";info.ulFlags=BIF_RETURNONLYFSDIRS|(SUCCEEDED(comResult)?BIF_NEWDIALOGSTYLE:0);auto selection=SHBrowseForFolderW(&info);if(selection){wchar_t folder[32768]{};if(SHGetPathFromIDListW(selection,folder)){auto name=text(item(7,ExportName));if(name.empty())name=L"Game";set(item(7,ExportOutput),(std::filesystem::path(folder)/name).wstring());}CoTaskMemFree(selection);}return true;}
-    if(id==ExportGame||id==CheckExport){auto index=SendMessageW(item(7,ExportTarget),CB_GETCURSEL,0,0);if(index<0||index>=7)throw std::invalid_argument("请选择汇出目标");const char* targets[]{"windows","online-windows","android","ios","xbox","playstation","switch"};Action a{id==ExportGame?ActionType::ExportProject:ActionType::CheckExportTarget};a.text=utf8(text(item(7,ExportOutput)));a.extra=targets[index];a.value=SendMessageW(item(7,ExportArchive),BM_GETCHECK,0,0)==BST_CHECKED;a.arguments={utf8(text(item(7,ExportName))),utf8(text(item(2,Address)))};queue(std::move(a));return true;}
+    if(id==ExportGame||id==CheckExport){auto index=SendMessageW(item(7,ExportTarget),CB_GETCURSEL,0,0);if(index<0||index>=7)throw std::invalid_argument("请选择导出目标");const char* targets[]{"windows","online-windows","android","ios","xbox","playstation","switch"};Action a{id==ExportGame?ActionType::ExportProject:ActionType::CheckExportTarget};a.text=utf8(text(item(7,ExportOutput)));a.extra=targets[index];a.value=SendMessageW(item(7,ExportArchive),BM_GETCHECK,0,0)==BST_CHECKED;a.arguments={utf8(text(item(7,ExportName))),utf8(text(item(2,Address)))};queue(std::move(a));return true;}
 
-    if(id==BrowseCharacter||id==BrowseGameplay){browse(0,id==BrowseCharacter?CharacterPath:GameplayAssembly);return true;}
+    if(id==BrowseCharacter){auto before=text(item(0,CharacterPath));browse(0,CharacterPath);auto after=text(item(0,CharacterPath));if(after!=before&&!after.empty())replaceCharacter(utf8(after));return true;}
+    if(id==BrowseGameplay){browse(0,GameplayAssembly);return true;}
     if(id==ApplyGameplay||id==TogglePlay){
       Action a{id==ApplyGameplay?ActionType::ConfigureGameplay:ActionType::TogglePlay};
       a.text=utf8(text(item(0,CharacterPath)));a.extra=utf8(text(item(0,GameplayAssembly)));
@@ -611,58 +1617,88 @@ struct Window::Impl {
     }
     return false;
   }
+  void createWorldPages() {
+    heading(0, L"游玩");
+    row(0, 30, {{button(0, L"开始游玩 (F4)", TogglePlay)}});
+    row(0, 18, {{caption(0, L"游玩人物 GLB / VRM / PMX / OBJ 等（留空用示例）")}},
+        false, 2);
+    pathRow(0, L"", CharacterPath, BrowseCharacter);
+    row(0, 28, {{button(0, L"恢复默认人物", DefaultCharacter)}});
+    row(0, 18, {{caption(0, L"Gameplay 程序集 DLL（可留空）")}}, false, 2);
+    pathRow(0, L"", GameplayAssembly, BrowseGameplay);
+    fields(0,
+           {{L"Idle 动作", L"0", IdleClip},
+            {L"Walk 动作", L"1", WalkClip},
+            {L"Run 动作", L"2", RunClip}},
+           3);
+    row(0, 28, {{button(0, L"应用游玩设置", ApplyGameplay)}});
+    note(0, L"停止游玩后恢复对象、相机与时间。应用设置后可保存到项目。");
+    heading(0, L"世界时间");
+    row(0, 96, {{make(0, L"STATIC", L"世界时间", WorldStatus)}});
+    row(0, 18, {{caption(0, L"时间倍率（0–8）")}}, false, 2);
+    auto scale = edit(0, L"1", ScaleEdit);
+    auto applyScale = button(0, L"应用倍率", ScaleApply);
+    row(0, 28, {{scale}, {applyScale}, {button(0, L"暂停世界", Pause)}});
+    note(0, L"联机客户端的时间由服务器控制。相机与资源加载不随世界暂停。");
+    heading(0, L"视图");
+    auto camera = button(0, L"重置相机", CameraReset);
+    buttons(0, {camera, button(0, L"切换预览", Preview)});
+
+    heading(1, L"流送状态");
+    row(1, 100, {{make(1, L"STATIC", L"资源加载状态", StreamStatus)}});
+    fields(1,
+           {{L"加载半径", L"25", LoadRadius},
+            {L"卸载半径", L"35", UnloadRadius}},
+           2);
+    row(1, 28, {{button(1, L"应用加载范围", RangeApply)}});
+    note(1, L"使用 --stream 启用资产流送。大资源仍可能需要一次完整上传。");
+
+    heading(2, L"会话状态");
+    row(2, 80, {{make(2, L"STATIC", L"网络状态", NetworkStatus)}});
+    row(2, 18, {{caption(2, L"服务器地址（host:port）")}}, false, 2);
+    row(2, 26, {{edit(2, L"127.0.0.1:7777", Address)}});
+    auto join = button(2, L"加入服务器", Join);
+    buttons(2, {join, button(2, L"本机开房", Host)});
+    row(2, 28, {{button(2, L"断开／关闭房间", Leave)}});
+    note(2, L"开房默认为本机地址；局域网请填写主机监听地址。TCP "
+            L"示例与此处不混用。");
+  }
   void createPlacementPage() {
-    auto h = panels[9].hwnd;
-    control(h, L"STATIC",
-            L"左键点选 / 拖动框选，Shift 增选；仅操作编辑器导入对象。", 0, 4, 4,
-            660, 24);
-    control(h, L"LISTBOX", L"", ObjectList, 4, 34, 650, 92,
-            WS_BORDER | WS_VSCROLL | WS_TABSTOP | LBS_EXTENDEDSEL | LBS_NOTIFY |
-                LBS_NOINTEGRALHEIGHT);
-    control(h, L"BUTTON", L"全选", SelectAll, 4, 133, 100, 28, WS_TABSTOP);
-    control(h, L"BUTTON", L"清除选择", ClearSelection, 116, 133, 120, 28,
-            WS_TABSTOP);
-    control(h,L"BUTTON",L"删除所选对象",DeleteObjects,250,133,170,28,WS_TABSTOP);
-    control(h, L"STATIC", L"位置 X / Y / Z", 0, 4, 170, 360, 22);
-    control(h, L"STATIC", L"朝向(度)", 0, 382, 170, 112, 22);
-    control(h, L"STATIC", L"缩放", 0, 508, 170, 112, 22);
-    unsigned ids[]{PositionX, PositionY, PositionZ, PlacementYaw,
-                   PlacementScale};
-    for (unsigned i = 0; i < 5; ++i)
-      control(h, L"EDIT", i == 4 ? L"1" : L"0", ids[i], 4 + int(i) * 126, 195,
-              112, 26, WS_TABSTOP | ES_AUTOHSCROLL);
-    control(h, L"BUTTON", L"应用到所选", ApplyPlacement, 4, 232, 145, 29,
-            WS_TABSTOP);
-    control(h, L"BUTTON", L"点击地面摆放", PlaceOnClick, 164, 232, 180, 29,
-            WS_TABSTOP | BS_AUTOCHECKBOX);
-    control(h, L"STATIC", L"吸附", 0, 365, 235, 50, 24);
-    control(h, L"EDIT", L"0", SnapStep, 420, 232, 70, 26,
-            WS_TABSTOP | ES_AUTOHSCROLL);
-    control(h, L"STATIC", L"摆放平面 Y", 0, 502, 235, 90, 24);
-    control(h, L"EDIT", L"0", PlaneHeight, 594, 232, 58, 26,
-            WS_TABSTOP | ES_AUTOHSCROLL);
-    control(h, L"STATIC", L"世界选取范围：最小 XYZ / 最大 XYZ", 0, 4, 273, 650,
-            22);
-    for (unsigned i = 0; i < 6; ++i)
-      control(h, L"EDIT", i < 3 ? L"-10" : L"10", RegionMinX + i,
-              4 + int(i % 3) * 160, 300 + int(i / 3) * 35, 145, 26,
-              WS_TABSTOP | ES_AUTOHSCROLL);
-    control(h, L"BUTTON", L"按范围选择", SelectRegion, 500, 300, 150, 28,
-            WS_TABSTOP);
-    control(h, L"BUTTON", L"完全包含", RegionContained, 500, 337, 150, 26,
-            BS_AUTOCHECKBOX | WS_TABSTOP);
-    control(h, L"EDIT", L"Prefabs/Selection.rmeprefab", PrefabPath, 4, 381, 450,
-            26, WS_TABSTOP | ES_AUTOHSCROLL);
-    control(h, L"BUTTON", L"浏览套装", BrowsePrefab, 475, 381, 175, 28,
-            WS_TABSTOP);
-    control(h, L"BUTTON", L"保存选中组合", SavePrefab, 4, 420, 200, 31,
-            WS_TABSTOP);
-    control(h, L"BUTTON", L"在指定坐标实例化", LoadPrefab, 220, 420, 240, 31,
-            WS_TABSTOP);
-    control(h, L"STATIC",
-            L"套装包含相对变换、材质、一个 MMD / 一个 Sparks 发射器。", 0, 4,
-            470, 660, 25);
-    control(h, L"STATIC", L"尚未选择对象", PlacementStatus, 4, 505, 660, 35);
+    heading(9, L"变换");
+    row(9, 20, {{make(9, L"STATIC", L"尚未选择对象", PlacementStatus)}});
+    fields(9,
+           {{L"位置 X", L"0", PositionX},
+            {L"位置 Y", L"0", PositionY},
+            {L"位置 Z", L"0", PositionZ},
+            {L"朝向（度）", L"0", PlacementYaw},
+            {L"缩放", L"1", PlacementScale},
+            {L"吸附步长", L"0", SnapStep}},
+           3);
+    row(9, 28, {{button(9, L"应用到所选", ApplyPlacement)}});
+    heading(9, L"点击摆放");
+    auto click = checkbox(9, L"点击地面摆放", PlaceOnClick);
+    auto plane = caption(9, L"平面高度 Y");
+    row(9, 26, {{click}, {plane, 72}, {edit(9, L"0", PlaneHeight), 70}});
+    heading(9, L"对象与选择");
+    row(9, 96, {{listbox(9, ObjectList, LBS_EXTENDEDSEL)}}, true);
+    auto all = button(9, L"全选", SelectAll);
+    auto clear = button(9, L"清除选择", ClearSelection);
+    buttons(9, {all, clear, button(9, L"删除所选对象", DeleteObjects)});
+    row(9, 18, {{caption(9, L"世界范围：最小 XYZ / 最大 XYZ")}}, false, 2);
+    for (unsigned i = 0; i < 2; ++i) {
+      std::vector<Cell> cells;
+      for (unsigned j = 0; j < 3; ++j)
+        cells.push_back({edit(9, i ? L"10" : L"-10", RegionMinX + i * 3 + j)});
+      row(9, 26, std::move(cells));
+    }
+    auto contained = checkbox(9, L"完全包含", RegionContained);
+    buttons(9, {contained, button(9, L"按范围选择", SelectRegion)});
+    heading(9, L"套装");
+    pathRow(9, L"Prefabs/Selection.rmeprefab", PrefabPath, BrowsePrefab);
+    auto save = button(9, L"保存选中组合", SavePrefab);
+    buttons(9, {save, button(9, L"在坐标处实例化", LoadPrefab)});
+    note(9, L"视口左键点选或拖动框选，Shift 增选；仅操作编辑器导入对象。套装包"
+            L"含相对变换、材质、一个 MMD 和一个 Sparks 发射器。");
   }
   bool placementCommand(unsigned id, unsigned notification) {
     if ((id == SnapStep || id == PlaneHeight) && notification == EN_KILLFOCUS) {
@@ -837,7 +1873,7 @@ struct Window::Impl {
       queueSpectrum(s);
     } catch (const std::exception &e) {
       syncingSpectrum = false;
-      feedback(e.what());
+      feedback(e.what(), true);
     }
     return true;
   }
@@ -955,70 +1991,57 @@ struct Window::Impl {
     return false;
   }
   void createSpectrumPage() {
-    auto h = panels[10].hwnd;
-    auto label = [&](const wchar_t *t, int x, int y, int w = 640) {
-      control(h, L"STATIC", t, 0, x, y, w, 24);
-    };
-    auto button = [&](const wchar_t *t, unsigned id, int x, int y,
-                      int w = 155) {
-      return control(h, L"BUTTON", t, id, x, y, w, 30, WS_TABSTOP);
-    };
-    label(L"Rendering Spectrum · 全画面风格与三段调色盘", 4, 6);
-    button(L"启用 RS", SpectrumEnabled, 4, 38, 140);
-    SetWindowLongPtrW(item(10, SpectrumEnabled), GWL_STYLE,
-                      GetWindowLongPtrW(item(10, SpectrumEnabled), GWL_STYLE) |
-                          BS_AUTOCHECKBOX);
-    auto combo = control(h, L"COMBOBOX", L"", SpectrumMode, 154, 38, 325, 240,
-                         WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
+    heading(10, L"风格");
+    auto enabled = checkbox(10, L"启用 RS", SpectrumEnabled);
+    auto combo = combobox(10, SpectrumMode);
     for (auto t : {L"RS-1 粒子点阵（图像风格）", L"RS-2 赛璐璐（图像量化）",
                    L"RS-3 雕塑（明暗映射）", L"RS-4 拟真（保留原渲染）",
                    L"RS-5 摄影（调色 / 暗角）", L"RS-6 DPFMS（介质面板）"})
       SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(t));
-    button(L"载入风格预设", SpectrumPreset, 490, 38);
-    const wchar_t *names[]{L"原图 → 风格 (0..1)", L"曝光 EV (-5..5)",
-                           L"饱和度 (0..2)",      L"对比度 (0..2)",
-                           L"色阶 (2..16)",       L"图像轮廓 (0..1)",
-                           L"调色盘权重 (0..1)"};
+    row(10, 28, {{enabled, 84}, {combo}});
+    row(10, 28, {{button(10, L"载入风格预设", SpectrumPreset)}});
+    heading(10, L"参数");
+    const wchar_t *names[]{L"原图→风格 0..1", L"曝光 EV -5..5", L"饱和度 0..2",
+                           L"对比度 0..2",    L"色阶 2..16",    L"轮廓 0..1",
+                           L"调色盘 0..1"};
     for (unsigned i = 0; i < 7; ++i) {
-      int x = (i % 3) * 218, y = 86 + (i / 3) * 62;
-      label(names[i], x + 4, y, 212);
-      auto bar = control(h, TRACKBAR_CLASSW, L"", SpectrumBarFirst + i, x + 1,
-                         y + 24, 127, 28, WS_TABSTOP | TBS_HORZ | TBS_NOTICKS);
+      auto label = caption(10, names[i]);
+      auto bar = make(10, TRACKBAR_CLASSW, L"", SpectrumBarFirst + i,
+                      WS_TABSTOP | TBS_HORZ | TBS_NOTICKS);
       auto range = spectrumRange(i);
       SendMessageW(bar, TBM_SETRANGEMIN, FALSE, range.low);
       SendMessageW(bar, TBM_SETRANGEMAX, TRUE, range.high);
       SendMessageW(bar, TBM_SETPAGESIZE, 0,
                    std::max(1, (range.high - range.low) / 10));
-      control(h, L"EDIT", L"", SpectrumBlend + i, x + 132, y + 25, 76, 27,
-              WS_TABSTOP | ES_AUTOHSCROLL);
+      auto value = edit(10, L"", SpectrumBlend + i);
+      row(10, 26, {{label, 100}, {bar}, {value, 64}}, false, 2);
     }
-    label(L"暗部 / 中间调 / 亮部：#RRGGBB（可直接输入或选色）", 4, 278);
+    heading(10, L"三段调色盘 #RRGGBB");
+    const wchar_t *parts[]{L"暗部", L"中间调", L"亮部"};
+    const wchar_t *channel[]{L"R", L"G", L"B"};
     for (unsigned i = 0; i < 3; ++i) {
-      control(h, L"EDIT", L"", PaletteDark + i, 4 + i * 218, 309, 118, 28,
-              WS_TABSTOP | ES_AUTOHSCROLL);
-      auto swatch = button(L"选色…", PickDark + i, 128 + i * 218, 309, 82);
-      SetWindowLongPtrW(swatch, GWL_STYLE,
-                        (GetWindowLongPtrW(swatch, GWL_STYLE) & ~BS_TYPEMASK) |
-                            BS_OWNERDRAW);
-    }
-    for (unsigned i = 0; i < 3; ++i)
+      auto label = caption(10, parts[i]);
+      auto hex = edit(10, L"", PaletteDark + i);
+      auto swatch = make(10, L"BUTTON", L"选色…", PickDark + i,
+                         WS_TABSTOP | BS_OWNERDRAW);
+      row(10, 26, {{label, 50}, {hex}, {swatch, 72}}, false, 2);
+      std::vector<Cell> cells;
       for (unsigned j = 0; j < 3; ++j) {
-        int x = 4 + int(i) * 218, y = 341 + int(j) * 21;
-        const wchar_t *channel[]{L"R", L"G", L"B"};
-        label(channel[j], x, y, 18);
-        auto bar =
-            control(h, TRACKBAR_CLASSW, L"", PaletteBarFirst + i * 3 + j,
-                    x + 18, y, 190, 21, WS_TABSTOP | TBS_HORZ | TBS_NOTICKS);
+        cells.push_back({caption(10, channel[j]), 12});
+        auto bar = make(10, TRACKBAR_CLASSW, L"", PaletteBarFirst + i * 3 + j,
+                        WS_TABSTOP | TBS_HORZ | TBS_NOTICKS);
         SendMessageW(bar, TBM_SETRANGE, TRUE, MAKELPARAM(0, 255));
         SendMessageW(bar, TBM_SETPAGESIZE, 0, 16);
+        cells.push_back({bar});
       }
-    button(L"暖色盘", PaletteWarm, 4, 409);
-    button(L"冷色盘", PaletteCool, 170, 409);
-    button(L"灰阶盘", PaletteMono, 336, 409);
-    button(L"应用到画面", ApplySpectrum, 4, 449, 205);
-    button(L"恢复原画面", ResetSpectrum, 228, 449, 205);
-    label(L"滑条实时预览；输入后按 Enter 或应用。光源与介质在各自面板。", 4,
-          488);
+      row(10, 24, std::move(cells));
+    }
+    auto warm = button(10, L"暖色盘", PaletteWarm);
+    auto cool = button(10, L"冷色盘", PaletteCool);
+    buttons(10, {warm, cool, button(10, L"灰阶盘", PaletteMono)});
+    auto apply = button(10, L"应用到画面", ApplySpectrum);
+    buttons(10, {apply, button(10, L"恢复原画面", ResetSpectrum)});
+    note(10, L"滑条实时预览；输入后按 Enter 或应用。光源与介质在各自面板。");
     setSpectrum(spectrumState);
   }
 
@@ -1056,6 +2079,7 @@ struct Window::Impl {
                  0);
     set(item(11, AmbientLight), decimal(s.ambient));
     populateLight();
+    populateDockLights();
   }
   void setMedium(const rs::Medium &m) {
     m.validate();
@@ -1105,185 +2129,165 @@ struct Window::Impl {
     return false;
   }
   void createOpticalPages() {
-    auto label = [&](HWND h, const wchar_t *t, int x, int y, int width = 640) {
-      control(h, L"STATIC", t, 0, x, y, width, 24);
-    };
-    auto button = [&](HWND h, const wchar_t *t, unsigned id, int x, int y,
-                      int width = 180) {
-      control(h, L"BUTTON", t, id, x, y, width, 30, WS_TABSTOP);
-    };
-    auto h = panels[11].hwnd;
-    label(h, L"场景光源：点光 / 方向光，最多 8 盏，作用于模型与 MMD", 4, 5);
-    control(h, L"LISTBOX", L"", LightList, 4, 36, 640, 105,
-            WS_BORDER | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY);
-    button(h, L"添加点光", AddPointLight, 4, 150);
-    button(h, L"添加方向光", AddSunLight, 196, 150);
-    button(h, L"删除所选灯", RemoveLight, 388, 150);
-    control(h, L"BUTTON", L"启用所选灯", LightEnabled, 4, 187, 240, 28,
-            BS_AUTOCHECKBOX | WS_TABSTOP);
+    heading(11, L"场景光源（最多 8 盏）");
+    row(11, 90, {{listbox(11, LightList)}}, true);
+    auto point = button(11, L"添加点光", AddPointLight);
+    auto sun = button(11, L"添加方向光", AddSunLight);
+    buttons(11, {point, sun, button(11, L"删除所选灯", RemoveLight)});
+    heading(11, L"光源属性");
+    row(11, 24, {{checkbox(11, L"启用所选灯", LightEnabled)}});
     const wchar_t *names[]{
-        L"位置 X",     L"位置 Y",          L"位置 Z",       L"朝向光源 X",
-        L"朝向光源 Y", L"朝向光源 Z",      L"红 (0..1)",    L"绿 (0..1)",
-        L"蓝 (0..1)",  L"强度 (0..10000)", L"点光范围 (m)", L"环境光 (0..2)"};
-    for (unsigned i = 0; i < 12; ++i) {
-      int x = 4 + (i % 3) * 216, y = 220 + (i / 3) * 56;
-      label(h, names[i], x, y, 210);
-      control(h, L"EDIT", L"0", LightX + i, x, y + 23, 195, 27,
-              WS_TABSTOP | ES_AUTOHSCROLL);
-    }
-    button(h, L"应用照明", ApplyLight, 4, 452, 240);
-    label(h, L"点光按距离平方衰减；方向向量指向光源。强度为引擎线性单位。", 4,
-          491);
+        L"位置 X",     L"位置 Y",        L"位置 Z",       L"朝向光源 X",
+        L"朝向光源 Y", L"朝向光源 Z",    L"红 0..1",      L"绿 0..1",
+        L"蓝 0..1",    L"强度 0..10000", L"点光范围 (m)", L"环境光 0..2"};
+    std::vector<Field> light;
+    for (unsigned i = 0; i < 12; ++i)
+      light.push_back({names[i], L"0", LightX + i});
+    fields(11, light, 3);
+    row(11, 28, {{button(11, L"应用照明", ApplyLight)}});
+    note(11, L"作用于模型与 MMD。点光按距离平方衰减；方向向量指向光源。强度为引"
+             L"擎线性单位。");
     setLighting(lightState);
-    h = panels[12].hwnd;
-    label(h, L"DPFMS：所选网格 → 64 个面积采样粒子 → 32³ 密度场", 4, 5);
-    control(h, L"BUTTON", L"将所选网格显示为光学介质", MediumEnabled, 4, 36,
-            600, 28, BS_AUTOCHECKBOX | WS_TABSTOP);
-    const wchar_t *fields[]{
-        L"密度 (0..20)",     L"折射率 (1..2.5)",   L"散射系数 (0..10)",
-        L"相位 g (-.9...9)", L"核半径 / 模型尺寸", L"TM 耦合强度 (0..10)",
-        L"反射模糊 (0..1)",  L"吸收 R (1/m)",      L"吸收 G (1/m)",
-        L"吸收 B (1/m)",     L"积分步数 (16..64)"};
-    for (unsigned i = 0; i < 11; ++i) {
-      int x = 4 + (i % 3) * 216, y = 80 + (i / 3) * 70;
-      label(h, fields[i], x, y, 212);
-      control(h, L"EDIT", L"0", MediumDensity + i, x, y + 26, 195, 28,
-              WS_TABSTOP | ES_AUTOHSCROLL);
-    }
-    button(h, L"应用到所选网格", ApplyMedium, 4, 374, 300);
-    control(h, L"STATIC", L"", MediumStatus, 4, 416, 640, 38);
-    label(h, L"Snell / Fresnel + Beer–Lambert + 单次散射；无焦散或多重散射。",
-          4, 459);
-    label(h, L"蒙皮面积、主应变、邻面二面角实时驱动密度与吸收／散射。", 4, 487);
+
+    heading(12, L"DPFMS 光学介质");
+    row(12, 24, {{checkbox(12, L"将所选网格显示为光学介质", MediumEnabled)}});
+    row(12, 20, {{make(12, L"STATIC", L"", MediumStatus)}});
+    const wchar_t *labels[]{
+        L"密度 0..20",     L"折射率 1..2.5",    L"散射系数 0..10",
+        L"相位 g -.9...9", L"核半径 / 模型尺寸", L"TM 耦合强度 0..10",
+        L"反射模糊 0..1",  L"吸收 R (1/m)",     L"吸收 G (1/m)",
+        L"吸收 B (1/m)",   L"积分步数 16..64"};
+    std::vector<Field> medium;
+    for (unsigned i = 0; i < 11; ++i)
+      medium.push_back({labels[i], L"0", MediumDensity + i});
+    fields(12, medium, 2);
+    row(12, 28, {{button(12, L"应用到所选网格", ApplyMedium)}});
+    note(12, L"所选网格 → 64 个面积采样粒子 → 32³ 密度场。");
+    note(12, L"Snell / Fresnel + Beer–Lambert + 单次散射；无焦散或多重散射。");
+    note(12, L"蒙皮面积、主应变、邻面二面角实时驱动密度与吸收／散射。");
     setMedium(mediumState);
   }
 
   void createEditorPages() {
-    auto label = [&](HWND h, const wchar_t *s, int x, int y, int w = 620) {
-      control(h, L"STATIC", s, 0, x, y, w, 24);
-    };
-    auto edit = [&](HWND h, const wchar_t *s, unsigned id, int x, int y,
-                    int w = 470) {
-      return control(h, L"EDIT", s, id, x, y, w, 28,
-                     WS_TABSTOP | ES_AUTOHSCROLL);
-    };
-    auto button = [&](HWND h, const wchar_t *s, unsigned id, int x, int y,
-                      int w = 130) {
-      return control(h, L"BUTTON", s, id, x, y, w, 32, WS_TABSTOP);
-    };
-    auto h = panels[3].hwnd;
-    label(h, L"Assets / 资源库（引用导入，原文件与依赖保留在原位置）", 4, 6);
-    control(h, L"LISTBOX", L"", AssetList, 4, 40, 650, 230,
-            WS_BORDER | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY |
-                LBS_NOINTEGRALHEIGHT);
-    edit(h, L"", ImportPath, 4, 285, 510);
-    button(h, L"浏览…", BrowseAsset, 530, 285, 120);
-    button(h, L"导入并预览", ImportAsset, 4, 330, 170);
-    button(h, L"打开所选资源", LoadAsset, 188, 330, 170);
-    button(h, L"刷新", RefreshAssets, 375, 330, 100);
-    button(h, L"删除所选资产", DeleteAsset, 490, 330, 160);
-    control(h,L"BUTTON",L"同时移除该资源的场景实例",DeleteAssetInstances,4,365,650,24,WS_TABSTOP|BS_AUTOCHECKBOX);
-    SendMessageW(item(3,DeleteAssetInstances),BM_SETCHECK,BST_CHECKED,0);
-    label(h, L"模型：OBJ / DFF / GIMI INI / PMX / PMD / 绑定 glTF", 4, 390);
-    label(h, L"材质：MTL / RMEMAT；动作：VMD / VPD / RMEANIM", 4, 420);
-    label(h, L"音频：WAV / FLAC / MP3（导入即在所选位置预听）", 4, 450);
-    label(h, L"删除只移除资源登记；勾选时移除场景实例。原始素材文件保留。", 4,
-          485);
-    h = panels[4].hwnd;
-    label(h, L"模型沿用 Assets 导入；以下参数应用到当前所选静态模型。", 4, 6);
-    edit(h, L"", MaterialPath, 4, 42, 455);
-    button(h, L"浏览材质", BrowseMaterial, 475, 42, 160);
-    button(h, L"导入材质", ImportMaterial, 4, 85, 160);
-    label(h, L"底色 RGB（0..1）", 4, 138);
-    edit(h, L"1", ColorR, 4, 170, 100);
-    edit(h, L"1", ColorG, 116, 170, 100);
-    edit(h, L"1", ColorB, 228, 170, 100);
-    label(h, L"金属度", 4, 215, 130);
-    label(h, L"粗糙度", 185, 215, 130);
-    edit(h, L"0", Metallic, 4, 245, 150);
-    edit(h, L"0.6", Roughness, 185, 245, 150);
-    label(h, L"基色纹理 PNG / JPEG / DDS（空白为白纹理）", 4, 288);
-    edit(h, L"", TexturePath, 4, 318, 455);
-    button(h, L"浏览纹理", BrowseTexture, 475, 318, 160);
-    button(h, L"应用到模型", ApplyMaterial, 4, 365, 180);
-    edit(h, L"Materials/Default.rmemat", MaterialOutput, 4, 423, 455);
-    button(h, L"保存材质", SaveMaterial, 475, 423, 160);
-    label(h, L"MTL 读取第一个材质；暂不修改 PMX 内部多材质。", 4, 472);
-    h = panels[5].hwnd;
-    control(h, L"STATIC", L"未加载动画模型", MotionStatus, 4, 6, 650, 45);
-    edit(h, L"", MotionPath, 4, 58, 455);
-    button(h, L"浏览动作", BrowseMotion, 475, 58, 160);
-    button(h, L"导入动作", LoadMotion, 4, 97, 150);
-    button(h, L"暂停动作", PlayMotion, 170, 97, 140);
-    auto slider = control(h, TRACKBAR_CLASSW, L"", MotionTimeline, 4, 141, 645,
-                          32, WS_TABSTOP | TBS_HORZ);
+    heading(3, L"资源库");
+    row(3, 140, {{listbox(3, AssetList)}}, true);
+    auto load = button(3, L"打开所选资源", LoadAsset);
+    auto rescan = button(3, L"刷新", RefreshAssets);
+    buttons(3, {load, rescan, button(3, L"删除所选资产", DeleteAsset)});
+    row(3, 28, {{button(3, L"设为游玩人物", UseAsCharacter)}});
+    row(3, 24,
+        {{checkbox(3, L"同时移除该资源的场景实例", DeleteAssetInstances)}});
+    SendMessageW(item(3, DeleteAssetInstances), BM_SETCHECK, BST_CHECKED, 0);
+    heading(3, L"导入");
+    pathRow(3, L"", ImportPath, BrowseAsset);
+    row(3, 28, {{button(3, L"导入并预览", ImportAsset)}});
+    note(3, L"引用导入，原文件与依赖保留在原位置；删除只移除资源登记，勾选时移"
+            L"除场景实例。");
+    note(3, L"模型：OBJ / DFF / GIMI INI / PMX / PMD / glTF / GLB / VRM\n材质：MTL / "
+            L"RMEMAT；动作：VMD / VPD / RMEANIM\n音频：WAV / FLAC / "
+            L"MP3（导入即在所选位置预听）");
+
+    heading(4, L"导入材质");
+    pathRow(4, L"", MaterialPath, BrowseMaterial);
+    row(4, 28, {{button(4, L"导入材质", ImportMaterial)}});
+    heading(4, L"参数");
+    fields(4,
+           {{L"底色 R 0..1", L"1", ColorR},
+            {L"底色 G 0..1", L"1", ColorG},
+            {L"底色 B 0..1", L"1", ColorB}},
+           3);
+    fields(4,
+           {{L"金属度", L"0", Metallic}, {L"粗糙度", L"0.6", Roughness}}, 2);
+    row(4, 18, {{caption(4, L"基色纹理 PNG / JPEG / DDS（空白为白纹理）")}},
+        false, 2);
+    pathRow(4, L"", TexturePath, BrowseTexture);
+    row(4, 28, {{button(4, L"应用到模型", ApplyMaterial)}});
+    heading(4, L"保存");
+    auto materialOut = edit(4, L"Materials/Default.rmemat", MaterialOutput);
+    row(4, 28, {{materialOut}, {button(4, L"保存材质", SaveMaterial), 84}});
+    note(4, L"参数应用到当前所选静态模型。MTL 读取第一个材质；暂不修改 PMX "
+            L"内部多材质。");
+
+    heading(5, L"动作");
+    row(5, 38, {{make(5, L"STATIC", L"未加载动画模型", MotionStatus)}});
+    pathRow(5, L"", MotionPath, BrowseMotion);
+    auto loadMotion = button(5, L"导入动作", LoadMotion);
+    buttons(5, {loadMotion, button(5, L"暂停动作", PlayMotion)});
+    heading(5, L"时间轴");
+    auto slider = make(5, TRACKBAR_CLASSW, L"", MotionTimeline,
+                       WS_TABSTOP | TBS_HORZ | TBS_NOTICKS);
     SendMessageW(slider, TBM_SETRANGE, TRUE, MAKELPARAM(0, 1000));
-    label(h, L"时间(s)", 4, 180, 110);
-    label(h, L"时长(s)", 270, 180, 110);
-    edit(h, L"0", SeekTime, 4, 207, 110);
-    button(h, L"定位", SeekMotion, 126, 207, 110);
-    edit(h, L"3", MotionDuration, 270, 207, 110);
-    label(h, L"骨骼局部旋转关键帧（度，叠加到动作）", 4, 250);
-    control(h, L"COMBOBOX", L"", BoneList, 4, 279, 300, 240,
-            WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL);
-    edit(h, L"0", RotateX, 316, 279, 100);
-    edit(h, L"0", RotateY, 426, 279, 100);
-    edit(h, L"0", RotateZ, 536, 279, 100);
-    button(h, L"写入关键帧", PutKey, 4, 321, 170);
-    button(h, L"删除此时此骨骼", DeleteKey, 190, 321, 185);
-    control(h, L"LISTBOX", L"", KeyList, 4, 363, 650, 92,
-            WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT);
-    edit(h, L"Motions/Edited.rmeanim", MotionOutput, 4, 469, 455);
-    button(h, L"保存动作", SaveMotion, 475, 469, 160);
-    h = panels[6].hwnd;
-    control(h, L"STATIC", L"GPU Sparks", ParticleStatus, 4, 6, 650, 35);
-    control(h, L"BUTTON", L"启用粒子", ParticleEnabled, 4, 53, 180, 28,
-            BS_AUTOCHECKBOX | WS_TABSTOP);
-    control(h, L"BUTTON", L"烟雾层", ParticleSmoke, 230, 53, 180, 28,
-            BS_AUTOCHECKBOX | WS_TABSTOP);
+    row(5, 28, {{slider}});
+    auto timeLabel = caption(5, L"时间 (s)"), seek = edit(5, L"0", SeekTime);
+    auto go = button(5, L"定位", SeekMotion);
+    auto lengthLabel = caption(5, L"时长 (s)");
+    auto length = edit(5, L"3", MotionDuration);
+    row(5, 28,
+        {{timeLabel, 52}, {seek}, {go, 52}, {lengthLabel, 52}, {length}});
+    heading(5, L"骨骼局部旋转关键帧（度，叠加）");
+    row(5, 28, {{combobox(5, BoneList)}});
+    fields(5,
+           {{L"X", L"0", RotateX}, {L"Y", L"0", RotateY}, {L"Z", L"0", RotateZ}},
+           3);
+    auto put = button(5, L"写入关键帧", PutKey);
+    buttons(5, {put, button(5, L"删除此时此骨骼", DeleteKey)});
+    row(5, 90, {{listbox(5, KeyList)}}, true);
+    auto motionOut = edit(5, L"Motions/Edited.rmeanim", MotionOutput);
+    row(5, 28, {{motionOut}, {button(5, L"保存动作", SaveMotion), 84}});
+
+    heading(6, L"GPU Sparks");
+    row(6, 20, {{make(6, L"STATIC", L"GPU Sparks", ParticleStatus)}});
+    auto particles = checkbox(6, L"启用粒子", ParticleEnabled);
+    buttons(6, {particles, checkbox(6, L"烟雾层", ParticleSmoke)});
     SendMessageW(item(6, ParticleSmoke), BM_SETCHECK, BST_CHECKED, 0);
-    label(h, L"发射率（0..20000 / s）", 4, 108);
-    edit(h, L"900", ParticleRate, 4, 140, 200);
-    label(h, L"重力（-100..100）", 4, 186, 280);
-    label(h, L"反弹（0..1）", 330, 186, 260);
-    edit(h, L"-9.81", ParticleGravity, 4, 218, 200);
-    edit(h, L"0.45", ParticleBounce, 330, 218, 200);
-    label(h, L"发射位置 X / Y / Z", 4, 270);
-    edit(h, L"2", ParticleX, 4, 302, 160);
-    edit(h, L"0.05", ParticleY, 184, 302, 160);
-    edit(h, L"2.5", ParticleZ, 364, 302, 160);
-    button(h, L"应用并重建效果", ApplyParticles, 4, 365, 240);
-    button(h, L"重置模拟", ResetParticles, 265, 365, 190);
-    label(h, L"参数写入 GPU 模拟；重建时保留场景碰撞，重置不改参数。", 4, 435);
-    h = panels[7].hwnd;
-    control(h, L"STATIC", L"项目", ProjectRoot, 4, 6, 650, 45);
-    button(h, L"刷新文件树", RefreshProject, 4, 57, 170);
-    control(h, WC_TREEVIEWW, L"", ProjectTree, 4, 104, 650, 180,
-            WS_BORDER | WS_VSCROLL | WS_TABSTOP | TVS_HASLINES |
-                TVS_HASBUTTONS | TVS_LINESATROOT);
-    label(h,L"汇出游戏 / 平台",4,296);
-    control(h,L"COMBOBOX",L"",ExportTarget,4,323,300,220,CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP);
-    const wchar_t* targets[]{L"Windows EXE",L"联机游戏：客户端＋独立服务器",L"Android APK / AAB",L"iOS IPA",L"Xbox 开发机",L"PlayStation 开发机",L"Nintendo Switch 开发机"};
-    for(auto value:targets)SendMessageW(item(7,ExportTarget),CB_ADDSTRING,0,reinterpret_cast<LPARAM>(value));SendMessageW(item(7,ExportTarget),CB_SETCURSEL,0,0);
-    button(h,L"检查目标支持",CheckExport,320,321,180);
-    control(h,L"STATIC",L"",ExportStatus,4,358,650,42);
-    edit(h,L"Builds/Game",ExportOutput,4,409,510);button(h,L"选择位置…",BrowseExport,530,407,120);
-    edit(h,L"Game",ExportName,4,462,220);
-    control(h,L"BUTTON",L"同时生成 ZIP",ExportArchive,238,462,180,28,BS_AUTOCHECKBOX|WS_TABSTOP);
-    button(h,L"汇出当前游戏",ExportGame,440,459,210);
+    fields(6,
+           {{L"发射率 /s", L"900", ParticleRate},
+            {L"重力 ±100", L"-9.81", ParticleGravity},
+            {L"反弹 0..1", L"0.45", ParticleBounce},
+            {L"发射位置 X", L"2", ParticleX},
+            {L"发射位置 Y", L"0.05", ParticleY},
+            {L"发射位置 Z", L"2.5", ParticleZ}},
+           3);
+    auto applyParticles = button(6, L"应用并重建效果", ApplyParticles);
+    buttons(6, {applyParticles, button(6, L"重置模拟", ResetParticles)});
+    note(6, L"发射率 0..20000。参数写入 GPU "
+            L"模拟；重建时保留场景碰撞，重置不改参数。");
+
+    heading(7, L"项目文件");
+    auto root = make(7, L"STATIC", L"项目", ProjectRoot,
+                     SS_PATHELLIPSIS | SS_NOPREFIX | SS_CENTERIMAGE);
+    row(7, 28, {{root}, {button(7, L"刷新", RefreshProject), 64}});
+    auto tree = make(7, WC_TREEVIEWW, L"", ProjectTree,
+                     WS_BORDER | WS_VSCROLL | WS_TABSTOP | TVS_HASLINES |
+                         TVS_HASBUTTONS | TVS_LINESATROOT | TVS_SHOWSELALWAYS);
+    row(7, 160, {{tree}}, true);
+    heading(7, L"导出游戏");
+    auto target = combobox(7, ExportTarget);
+    for (auto value : {L"Windows EXE", L"联机游戏：客户端＋独立服务器",
+                       L"Android APK / AAB", L"iOS IPA", L"Xbox 开发机",
+                       L"PlayStation 开发机", L"Nintendo Switch 开发机"})
+      SendMessageW(target, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(value));
+    SendMessageW(target, CB_SETCURSEL, 0, 0);
+    row(7, 28, {{target}, {button(7, L"检查支持", CheckExport), 84}});
+    row(7, 36, {{make(7, L"STATIC", L"", ExportStatus)}});
+    row(7, 18, {{caption(7, L"输出目录")}}, false, 2);
+    pathRow(7, L"Builds/Game", ExportOutput, BrowseExport);
+    auto nameLabel = caption(7, L"名称"), name = edit(7, L"Game", ExportName);
+    auto archive = checkbox(7, L"生成 ZIP", ExportArchive);
+    row(7, 26, {{nameLabel, 36}, {name}, {archive, 90}});
+    row(7, 30, {{button(7, L"导出当前游戏", ExportGame)}});
     exportAvailability();
-    h = panels[8].hwnd;
-    label(h, L"Plugins / 内置模块和项目 Mono 插件（由你主动启用）", 4, 6);
-    control(h, L"LISTBOX", L"", PluginList, 4, 42, 650, 180,
-            WS_BORDER | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY |
-                LBS_NOINTEGRALHEIGHT);
-    button(h, L"启用所选", EnablePlugin, 4, 242, 170);
-    button(h, L"停用所选", DisablePlugin, 190, 242, 170);
-    button(h, L"重新扫描", RefreshPlugins, 376, 242, 170);
-    edit(h, L"", PluginPath, 4, 310, 455);
-    button(h, L"浏览插件", BrowsePlugin, 475, 310, 160);
-    button(h, L"安装 C# / 插件清单", InstallPlugin, 4, 357, 260);
-    control(h, L"STATIC", L"未启用脚本插件", PluginStatus, 4, 410, 650, 90);
+
+    heading(8, L"内置模块与 Mono 插件");
+    row(8, 120, {{listbox(8, PluginList)}}, true);
+    auto enable = button(8, L"启用所选", EnablePlugin);
+    auto disable = button(8, L"停用所选", DisablePlugin);
+    buttons(8, {enable, disable, button(8, L"重新扫描", RefreshPlugins)});
+    row(8, 80, {{make(8, L"STATIC", L"未启用脚本插件", PluginStatus)}});
+    heading(8, L"安装");
+    pathRow(8, L"", PluginPath, BrowsePlugin);
+    row(8, 28, {{button(8, L"安装 C# / 插件清单", InstallPlugin)}});
+    note(8, L"插件由你主动启用，发现时不会自动运行。");
   }
   void populate() {
     if (!hwnd)
@@ -1334,7 +2338,16 @@ struct Window::Impl {
       auto w = wide(s.str());
       SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(w.c_str()));
     }
+    followSelection();
+    populateDock();
     set(item(7, ProjectRoot), wide(content.root));
+    // Keep the tree's expansion and selection while the files are unchanged.
+    std::vector<std::string> listed{content.root};
+    for (auto &f : content.files)
+      listed.push_back(f.relative);
+    if (listed == treeFiles)
+      return;
+    treeFiles = std::move(listed);
     auto tree = item(7, ProjectTree);
     TreeView_DeleteAllItems(tree);
     std::map<std::string, HTREEITEM> nodes;
@@ -1352,7 +2365,9 @@ struct Window::Impl {
       ins.item.mask = TVIF_TEXT | TVIF_PARAM;
       ins.item.pszText = w.data();
       ins.item.lParam = LPARAM(i + 1);
-      auto node = TreeView_InsertItem(tree, &ins);
+      // The TreeView macros are ANSI here (UNICODE is not defined).
+      auto node = reinterpret_cast<HTREEITEM>(SendMessageW(
+          tree, TVM_INSERTITEMW, 0, reinterpret_cast<LPARAM>(&ins)));
       nodes[f.relative] = node;
     }
   }
@@ -1364,7 +2379,7 @@ struct Window::Impl {
     dialog.nMaxFile = 32768;
     dialog.lpstrFilter =
         L"资源文件\0*.obj;*.dff;*.ini;*.pmx;*.pmd;*.gltf;*."
-        L"glb;*.mtl;*.rmemat;*.png;*.jpg;*.jpeg;*.dds;*.vmd;*."
+        L"glb;*.vrm;*.mtl;*.rmemat;*.png;*.jpg;*.jpeg;*.dds;*.vmd;*."
         L"vpd;*.rmeanim;*.cs;*.rmeplugin;*.rmeprefab;*.wav;*.flac;*.mp3\0全部文件\0*.*\0";
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (GetOpenFileNameW(&dialog))
@@ -1516,25 +2531,72 @@ struct Window::Impl {
       ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     layoutSuite();
   }
+  static const wchar_t *pageName(unsigned i) {
+    const wchar_t *names[]{L"世界 / 游玩", L"流式资源", L"联机",
+                           L"资产导入",    L"材质",     L"动作",
+                           L"粒子",        L"文件 / 导出", L"插件",
+                           L"对象 / 套装", L"渲染光谱", L"光源",
+                           L"DPFMS 光学"};
+    return names[i];
+  }
   void layout() {
     if (!hwnd)
       return;
     RECT r{};
     GetClientRect(hwnd, &r);
-    int width = std::max(690, int(r.right) - 190),
-        height = std::max(510, int(r.bottom) - 170);
-    for (unsigned i = 0; i < tabs.size(); ++i)
-      if (tabs[i])
-        MoveWindow(tabs[i], 12, 104 + int(i) * 43, 158, 35, TRUE);
-    for (auto &p : panels)
-      if (p.hwnd)
-        MoveWindow(p.hwnd, 182, 104, width, height, TRUE);
-    if (summary)
-      MoveWindow(summary, 14, 8, int(r.right) - 28, 48, TRUE);
-    if (feedbackLabel)
-      MoveWindow(feedbackLabel, 182, int(r.bottom) - 56, width, 48, TRUE);
+    const int nav = px(112);
+    int top = 0, bottom = r.bottom;
+    if (!suite) {
+      // Floating tool window: it carries its own project row and feedback.
+      MoveWindow(summary, px(12), px(6), int(r.right) - px(24), px(40), TRUE);
+      const int widths[]{82, 82, 76, 98};
+      const unsigned ids[]{OpenProject, SaveProject, SaveProjectAs,
+                           RegisterProject};
+      int x = int(r.right) - px(10);
+      for (int i = 3; i >= 0; --i) {
+        x -= px(widths[i]);
+        MoveWindow(GetDlgItem(hwnd, int(ids[i])), x, px(50), px(widths[i]),
+                   px(28), TRUE);
+        x -= px(4);
+      }
+      MoveWindow(GetDlgItem(hwnd, ProjectFile), px(10), px(51),
+                 std::max(px(40), x - px(10)), px(26), TRUE);
+      top = px(86);
+      bottom = std::max(top, bottom - px(44));
+      MoveWindow(feedbackLabel, px(12), bottom + px(4), int(r.right) - px(24),
+                 px(36), TRUE);
+    }
+    const std::vector<unsigned> groups[]{
+        {9, 11, 0}, {3, 4, 5, 6}, {10, 12}, {7, 8, 1, 2}};
+    int y = top + px(4);
+    for (unsigned g = 0; g < 4; ++g) {
+      MoveWindow(navHeadings[g], px(12), y + px(4), nav - px(14), px(18), TRUE);
+      y += px(24);
+      for (auto i : groups[g]) {
+        MoveWindow(tabs[i], 0, y, nav, px(28), TRUE);
+        y += px(28);
+      }
+      y += px(4);
+    }
+    int head = px(34), width = std::max(px(120), int(r.right) - nav);
+    MoveWindow(title, nav + px(10), top + px(6), width - px(20), px(26), TRUE);
+    for (unsigned i = 0; i < panels.size(); ++i)
+      if (panels[i].hwnd) {
+        MoveWindow(panels[i].hwnd, nav, top + head, width,
+                   std::max(1, bottom - top - head), TRUE);
+        layoutPanel(i);
+      }
+    RedrawWindow(hwnd, nullptr, nullptr,
+                 RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
   }
 
+  static HMENU primitiveMenu() {
+    auto menu = CreatePopupMenu();
+    for (unsigned i = 0; i < editor::primitiveNames.size(); ++i)
+      AppendMenuW(menu, MF_STRING, AddPrimitiveFirst + i,
+                  wide(editor::primitiveNames[i].label).c_str());
+    return menu;
+  }
   HMENU studioMenu() {
     auto menu=CreateMenu();
     auto file=CreatePopupMenu();
@@ -1543,16 +2605,21 @@ struct Window::Impl {
     AppendMenuW(file,MF_STRING,SaveProject,L"保存项目\tCtrl+S");
     AppendMenuW(file,MF_STRING,SaveProjectAs,L"另存为…\tCtrl+Shift+S");
     AppendMenuW(file,MF_SEPARATOR,0,nullptr);
-    AppendMenuW(file,MF_STRING,MenuExport,L"汇出游戏…");
+    AppendMenuW(file,MF_STRING,MenuExport,L"导出游戏…");
+    AppendMenuW(file,MF_STRING,RegisterProject,L"关联 .rmeproj 扩展名");
+    AppendMenuW(file,MF_SEPARATOR,0,nullptr);
     AppendMenuW(file,MF_STRING,MenuExit,L"退出");
     AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(file),L"文件");
     auto edit=CreatePopupMenu();
+    AppendMenuW(edit,MF_STRING|MF_GRAYED,UndoEdit,L"撤销\tCtrl+Z");
+    AppendMenuW(edit,MF_STRING|MF_GRAYED,RedoEdit,L"重做\tCtrl+Y");
+    AppendMenuW(edit,MF_SEPARATOR,0,nullptr);
+    AppendMenuW(edit,MF_POPUP,reinterpret_cast<UINT_PTR>(primitiveMenu()),L"添加基本体");
     AppendMenuW(edit,MF_STRING,MenuImport,L"导入资产…");
     AppendMenuW(edit,MF_STRING,DeleteObjects,L"删除场景所选对象\tDel");
     AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(edit),L"编辑");
     auto view=CreatePopupMenu();
-    const wchar_t* labels[]{L"世界时间 / 游玩配置",L"流式资源",L"联机",L"Assets 资产",L"模型 / 材质",L"动作编辑",L"粒子效果",L"项目 / 汇出",L"Plugins 插件",L"选择 / 套装",L"渲染光谱 / 调色盘",L"光源 / 照明",L"DPFMS / 光学"};
-    for(unsigned i=0;i<panels.size();++i)AppendMenuW(view,MF_STRING,WorldTab+i,labels[i]);
+    for(unsigned i=0;i<panels.size();++i)AppendMenuW(view,MF_STRING,WorldTab+i,pageName(i));
     AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(view),L"工具面板");
     auto run=CreatePopupMenu();
     AppendMenuW(run,MF_STRING,TogglePlay,L"开始 / 停止游玩\tF4");
@@ -1564,6 +2631,10 @@ struct Window::Impl {
   }
   void select(unsigned index) {
     selected = index;
+    set(title, pageName(index));
+    for (auto t : tabs)
+      InvalidateRect(t, nullptr, TRUE);
+    set(suiteItem(ToggleDocks), L"收起面板 (F8)");
     if(suite) {ShowWindow(hwnd,SW_SHOW);layoutSuite();for(unsigned i=0;i<panels.size();++i)CheckMenuItem(GetMenu(suite),WorldTab+i,MF_BYCOMMAND|(i==index?MF_CHECKED:MF_UNCHECKED));}
     for (unsigned i = 0; i < panels.size(); ++i)
       if (panels[i].hwnd)
@@ -1573,22 +2644,26 @@ struct Window::Impl {
     actions.push_back(std::move(action));
     ++queued;
   }
-  void feedback(const std::string &message) {
+  void feedback(const std::string &message, bool failed = false) {
     if (!feedbackLabel) return;
-    try { set(feedbackLabel, wide(message)); }
+    std::wstring converted;
+    try { converted = wide(message); }
     catch (const std::invalid_argument &) {
       // Windows filesystem/system exceptions may contain the active ANSI code page.
       int count=MultiByteToWideChar(CP_ACP,0,message.data(),int(message.size()),nullptr,0);
-      std::wstring converted(size_t(count),L'\0');
+      converted.assign(size_t(count),L'\0');
       if(count)MultiByteToWideChar(CP_ACP,0,message.data(),int(message.size()),converted.data(),count);
-      set(feedbackLabel,converted);
     }
+    feedbackError = failed;
+    set(feedbackLabel, converted);
+    set(suiteItem(StatusText), converted.substr(0, converted.find_first_of(L"\r\n")));
+    logOutput(converted);
   }
   void command(unsigned id, unsigned notification) {
     if(id==MenuExit){queue({ActionType::CloseEditor});return;}
     if(id==MenuExport){select(7);return;}
     if(id==MenuScript){queue({ActionType::ShowScriptEditor});return;}
-    if(id==MenuAbout){MessageBoxW(suite?suite:hwnd,L"RME Studio\nRollingMesh Engine\n场景、资产、动画、光照、脚本、游玩与游戏汇出",L"关于 RME Studio",MB_OK);return;}
+    if(id==MenuAbout){MessageBoxW(suite?suite:hwnd,L"RME Studio\nRollingMesh Engine\n场景、资产、动画、光照、脚本、游玩与游戏导出",L"关于 RME Studio",MB_OK);return;}
     if(id==MenuImport){select(3);command(BrowseAsset,BN_CLICKED);return;}
     if(id==NewProject){if(playing){feedback("请先停止游玩，再新建项目");return;}auto path=projectDialog(true);if(!path.empty())queue({ActionType::NewProject,0,0,path});return;}
     if(id==DeleteObjects){if(playing){feedback("请先停止游玩，再删除对象");return;}if(content.selection.empty()){feedback("请先选择场景对象");return;}Action a{ActionType::DeleteObjects};for(auto objectId:content.selection)a.values.push_back(double(objectId));queue(std::move(a));return;}
@@ -1599,14 +2674,14 @@ struct Window::Impl {
       if (notification == BN_CLICKED && projectCommand(id))
         return;
     } catch (const std::exception &e) {
-      feedback(e.what());
+      feedback(e.what(), true);
       return;
     }
     try {
       if (placementCommand(id, notification))
         return;
     } catch (const std::exception &e) {
-      feedback(e.what());
+      feedback(e.what(), true);
       return;
     }
     if (id == LightList && notification == LBN_SELCHANGE) {
@@ -1623,6 +2698,33 @@ struct Window::Impl {
           set(item(5, RotateX + j), decimal(k.euler[j]));
         queue({ActionType::SeekMotion, k.time});
       }
+      return;
+    }
+    if (id == UseAsCharacter) {
+      auto index = SendMessageW(item(3, AssetList), LB_GETCURSEL, 0, 0);
+      if (index < 0 || size_t(index) >= content.assets.size())
+        feedback("请先选择人物模型", true);
+      else if (content.assets[size_t(index)].kind != "model")
+        feedback("请选择模型类素材作为人物", true);
+      else
+        replaceCharacter(content.assets[size_t(index)].source);
+      return;
+    }
+    if (id == DefaultCharacter) {
+      replaceCharacter("");
+      return;
+    }
+    if (id >= AddPrimitiveFirst && id <= AddPrimitiveLast) {
+      queue({ActionType::AddPrimitive, double(id - AddPrimitiveFirst)});
+      return;
+    }
+    if (id == UndoEdit || id == RedoEdit) {
+      queue({id == UndoEdit ? ActionType::Undo : ActionType::Redo});
+      return;
+    }
+    if (id == AssetList && notification == LBN_SELCHANGE) {
+      populateDockAssets();
+      announceAsset();
       return;
     }
     if (id == AssetList && notification == LBN_DBLCLK) {
@@ -1674,7 +2776,7 @@ struct Window::Impl {
       } else if (id == Leave && status.canLeave)
         queue({ActionType::Leave});
     } catch (const std::exception &e) {
-      feedback(e.what());
+      feedback(e.what(), true);
     }
   }
   void refresh(bool force = false) {
@@ -1683,7 +2785,17 @@ struct Window::Impl {
     if (!force && lastRefresh >= 0 && status.real - lastRefresh < .1)
       return;
     lastRefresh = status.real;
-    set(summary, wide("RME / " + status.backend + "\n" + status.device));
+    set(summary, wide("RME / " + status.backend + " · FPS " +
+                      std::to_string(int(std::lround(status.fps))) + "\n" +
+                      status.device));
+    std::wostringstream rate;
+    rate << std::fixed << std::setprecision(0) << L"FPS " << status.fps
+         << std::setprecision(1) << L" · " << status.frameMs << L" ms · 最慢 "
+         << status.worstMs;
+    set(suiteItem(FpsText), rate.str());
+    set(suiteItem(DeviceText), wide(status.backend + " · " + status.device));
+    set(suiteItem(Pause), status.scale == 0 ? L"继续世界" : L"暂停世界");
+    EnableWindow(suiteItem(Pause), status.clockEditable);
     std::wostringstream world;
     world << std::fixed << std::setprecision(3) << L"世界时间  " << status.world
           << L" s\n运行时间  " << status.real << L" s\n逻辑 tick  "
@@ -1767,12 +2879,18 @@ bool Window::message(void *p) {
       return true;
     }
   }
+  if (impl->dragActive && m.message == WM_KEYDOWN && m.wParam == VK_ESCAPE) {
+    impl->cancelDrag();
+    return true;
+  }
   bool own = m.hwnd == impl->owner || m.hwnd == impl->hwnd ||
              m.hwnd == impl->suite ||
-             (impl->hwnd && IsChild(impl->hwnd, m.hwnd));
+             (impl->hwnd && IsChild(impl->hwnd, m.hwnd)) ||
+             (impl->suite && IsChild(impl->suite, m.hwnd));
   if(impl->hwnd && own && m.message==WM_KEYDOWN && m.wParam==VK_DELETE && !(m.lParam&(1ll<<30))) {
     if(m.hwnd==impl->item(3,AssetList)){impl->command(DeleteAsset,BN_CLICKED);return true;}
-    if(m.hwnd==impl->owner||m.hwnd==impl->item(9,ObjectList)){impl->command(DeleteObjects,BN_CLICKED);return true;}
+    if(impl->suite&&m.hwnd==impl->suiteItem(DockAssetList)){if(impl->chooseDockAsset())impl->command(DeleteAsset,BN_CLICKED);return true;}
+    if(m.hwnd==impl->owner||m.hwnd==impl->item(9,ObjectList)||(impl->suite&&m.hwnd==impl->suiteItem(HierarchyList))){impl->command(DeleteObjects,BN_CLICKED);return true;}
   }
   if(impl->hwnd && own && m.message==WM_KEYDOWN && m.wParam==VK_F4 && !(m.lParam&(1ll<<30))){impl->command(TogglePlay,BN_CLICKED);return true;}
   if (impl->hwnd && own && m.message == WM_KEYDOWN &&
@@ -1784,6 +2902,13 @@ bool Window::message(void *p) {
         impl->command((GetKeyState(VK_SHIFT) & 0x8000) ? SaveProjectAs
                                                        : SaveProject,
                       BN_CLICKED);
+      return true;
+    }
+    // Text fields keep their own character-level undo.
+    if ((m.wParam == 'Z' || m.wParam == 'Y') &&
+        !Impl::ofClass(m.hwnd, L"Edit")) {
+      bool redo = m.wParam == 'Y' || (GetKeyState(VK_SHIFT) & 0x8000);
+      impl->command(redo ? RedoEdit : UndoEdit, BN_CLICKED);
       return true;
     }
     if (m.wParam == 'O') {
@@ -1798,9 +2923,14 @@ bool Window::message(void *p) {
     toggle();
     return true;
   }
-  return impl->hwnd && IsWindowVisible(impl->hwnd) &&
-         (m.hwnd == impl->hwnd || IsChild(impl->hwnd, m.hwnd)) &&
-         IsDialogMessageW(impl->hwnd, &m);
+  if (!impl->hwnd || !IsWindowVisible(impl->hwnd) ||
+      (m.hwnd != impl->hwnd && !IsChild(impl->hwnd, m.hwnd)))
+    return false;
+  bool tab = m.message == WM_KEYDOWN && m.wParam == VK_TAB;
+  bool handled = IsDialogMessageW(impl->hwnd, &m);
+  if (tab)
+    impl->revealFocus();
+  return handled;
 }
 void Window::update(const Status &s) {
   if (impl->error) {
@@ -1858,12 +2988,33 @@ void Window::gameplay(const std::string& character,const std::string& assembly,c
 }
 void Window::exportBusy(bool busy){impl->exportRunning=busy;impl->exportAvailability();for(auto id:{ExportTarget,ExportOutput,BrowseExport,ExportName,ExportArchive})EnableWindow(impl->item(7,id),!busy);}
 void Window::playState(bool playing){
+  bool started=playing&&!impl->playing;
   impl->playing=playing;
+  // Every way of starting play hands the keyboard to the viewport.
+  if(started&&impl->hwnd&&IsWindowVisible(impl->owner)){
+    auto root=GetAncestor(impl->owner,GA_ROOT),front=GetForegroundWindow();
+    if(front!=root&&front==impl->hwnd)SetForegroundWindow(root);
+    SetFocus(impl->owner);
+  }
   EnableWindow(impl->item(3,DeleteAsset),!playing);EnableWindow(impl->item(3,DeleteAssetInstances),!playing);EnableWindow(impl->item(9,DeleteObjects),!playing);
   if(impl->suite){auto menu=GetMenu(impl->suite);for(auto id:{DeleteObjects,NewProject})EnableMenuItem(menu,id,MF_BYCOMMAND|(playing?MF_GRAYED:MF_ENABLED));DrawMenuBar(impl->suite);}
+  set(impl->suiteItem(TogglePlay),playing?L"■ 停止 (F4)":L"▶ 游玩 (F4)");
+  EnableWindow(impl->suiteItem(DockDelete),!playing);
+  EnableWindow(impl->suiteItem(AddObject),!playing);
+  EnableWindow(impl->suiteItem(UseAsCharacter),!playing);EnableWindow(impl->item(3,UseAsCharacter),!playing);
+  impl->updateHistory();
   set(impl->item(0,TogglePlay),playing?L"停止并恢复编辑 (F4)":L"开始游玩 (F4)");
-  for(auto id:{CharacterPath,GameplayAssembly,IdleClip,WalkClip,RunClip,ApplyGameplay,BrowseCharacter,BrowseGameplay})EnableWindow(impl->item(0,id),!playing);
+  for(auto id:{CharacterPath,GameplayAssembly,IdleClip,WalkClip,RunClip,ApplyGameplay,BrowseCharacter,BrowseGameplay,DefaultCharacter})EnableWindow(impl->item(0,id),!playing);
 }
+void Window::history(const std::string &undo, const std::string &redo) {
+  if (impl->undoLabel == undo && impl->redoLabel == redo)
+    return;
+  impl->undoLabel = undo;
+  impl->redoLabel = redo;
+  impl->updateHistory();
+}
+void Window::pickAsset(const std::string &source) { impl->pickAsset(source); }
+void Window::hint(const std::string &s) { impl->hint(s); }
 void Window::projectSaved(const std::string &file) {
   projectInformation(file, false);
   if (impl->hwnd)
@@ -1879,14 +3030,10 @@ void Window::placementMode(bool enabled, float plane, float snap) {
   set(impl->item(9, PlaneHeight), decimal(plane));
   set(impl->item(9, SnapStep), decimal(snap));
 }
-void Window::feedback(const std::string &s, bool) { impl->feedback(s); }
-void Window::toggle() {
-  if (impl->hwnd && IsWindowVisible(impl->hwnd))
-    ShowWindow(impl->hwnd, SW_HIDE);
-  else
-    impl->show();
-  impl->layoutSuite();
+void Window::feedback(const std::string &s, bool error) {
+  impl->feedback(s, error);
 }
+void Window::toggle() { impl->toggleDocks(); }
 bool Window::created() const { return impl->registered; }
 void *Window::nativeWindow() const { return impl->hwnd; }
 size_t Window::length() const {

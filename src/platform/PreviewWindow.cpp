@@ -142,6 +142,8 @@ struct Window::Impl {
     return {x, y};
   }
   bool input(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (gameplay && m == WM_LBUTTONDOWN)
+      SetFocus(h); // Clicking the game returns the keyboard to it.
     if (editor && !gameplay && m == WM_LBUTTONDOWN) {
       auto p = uv(h, l);
       if (p[0] < 0 || p[0] > 1 || p[1] < 0 || p[1] > 1)

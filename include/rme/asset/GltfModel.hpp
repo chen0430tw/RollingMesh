@@ -26,8 +26,10 @@ struct GltfModel {
     std::vector<float> animationDurations;
     std::vector<GltfVertex> vertices;
     std::vector<uint32_t>   indices;
+    bool   outline     = true;      // inverted-hull ink lines; off for hard-surface props
     int    numJoints   = 0;
     int    animCount   = 0;
+    bool   composed    = false;     // several or unskinned meshes: vertices need the bind pose
     float  animDuration = 0.0f;     // duration of animation 0 (seconds)
     float  fitScale    = 1.0f;      // suggested uniform scale to ~1.8 units tall
     float  baseOffsetY = 0.0f;      // model-space Y of the lowest vertex (for floor placement)
@@ -41,6 +43,8 @@ struct GltfModel {
 // model on failure. Call gltfFree() when done.
 GltfModel loadGltf(const std::string& path);
 void      gltfFree(GltfModel& m);
+// Apply joint matrices (as written by gltfPose) to one vertex on the CPU.
+void      gltfSkinVertex(GltfVertex& v, const float* joints);
 
 // Sample animation `anim` at time `t` (looped) and write `numJoints` column-major
 // 4x4 joint matrices (16 floats each) into `outJoints`. A uniform `scale` and

@@ -5,6 +5,8 @@
 #include "rme/editor/EditorAssets.hpp"
 #include "rme/editor/Placement.hpp"
 #include "rme/editor/ProjectDocument.hpp"
+#include "rme/editor/EditHistory.hpp"
+#include "rme/editor/Primitives.hpp"
 #include "rme/editor/StudioProject.hpp"
 #include "rme/geometry/ProceduralMesh.hpp"
 #include "rme/io/AtomicFile.hpp"
@@ -43,7 +45,7 @@
 #include "rme/platform/ExportJob.hpp"
 #include "rme/audio/Audio.hpp"
 #include "rme/script/GameplayApi.hpp"
-#include "rme/render/SkinnedRenderer.hpp"
+#include "play_character.hpp"
 #include "rme/render/GpuSceneCulling.hpp"
 #include "rme/render/ScenePostProcess.hpp"
 #include "rme/geometry/GeometryLod.hpp"
@@ -364,6 +366,7 @@ public:
         auto x=a.placement,y=b.placement;if(a.source!=b.source||x.position.x!=y.position.x||x.position.y!=y.position.y||x.position.z!=y.position.z||x.yaw!=y.yaw||x.scale!=y.scale||bool(a.material)!=bool(b.material))return false;
         if(a.material){auto&m=*a.material;auto&n=*b.material;return m.color==n.color&&m.texture==n.texture&&m.metallic==n.metallic&&m.roughness==n.roughness;}return true;
     }
+    void forgetSource(const std::string& path){sources.erase(path);}
     uint64_t importModel(const std::string& path) {
         if(!sources.contains(path))sources[path]=rme::editor::loadModel(path);
         rme::editor::Object object;object.source=path;object.name=rme::editor::utf8(std::filesystem::u8path(path).filename());object.localBounds=rme::meshAABB(sources.at(path).model.mesh);
@@ -599,6 +602,8 @@ int wmain(int argc, wchar_t **argv)
         if(runtimeMode&&playing&&clockOptions.scale==0)clockOptions.scale=1;
         std::filesystem::current_path(packaged?executableRoot/L"content":std::filesystem::path(RME_SOURCE_DIR)/L"vulkan");
         if(packaged)std::cout<<"[runtime] content="<<rme::editor::utf8(std::filesystem::current_path())<<" shaders="<<runtimeShaderDirectory<<std::endl;
+        // Editor windows lay themselves out for the monitor DPI; games keep their size.
+        if(!runtimeMode)SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         WNDCLASSW wc{};
         wc.lpfnWndProc = windowProc;
         wc.hInstance = GetModuleHandleW(nullptr);
@@ -798,11 +803,11 @@ int wmain(int argc, wchar_t **argv)
         targets(1280, 720);
         std::unique_ptr<rme::AudioSystem> runtimeAudio;
         auto audio=[&]()->rme::AudioSystem&{if(!runtimeAudio){auto candidate=std::make_unique<rme::AudioSystem>();if(!candidate->initialize(audioDevice))throw std::runtime_error("音频设备不可用");candidate->setListener({orbit.eye(),orbit.state().target-orbit.eye()});runtimeAudio=std::move(candidate);}return *runtimeAudio;};
-        std::unique_ptr<rme::SkinnedRenderer> character;
+        std::unique_ptr<PlayCharacter> character;
         rme::SceneDocument gameplayScene;if(!rme::readSceneDocument(scene,gameplayScene))throw std::runtime_error("cannot read gameplay scene");
         rme::Vec3 characterPosition{gameplayScene.spawn.x,gameplayScene.floorY+.03f,gameplayScene.spawn.y},locomotionVelocity{};float characterYaw=0;
         if(resumed){characterPosition=resumed->player;characterYaw=resumed->yaw;}
-        if(!characterAsset.empty()&&!networkOptions.enabled){character=std::make_unique<rme::SkinnedRenderer>(*d,characterAsset,runtimeShaderDirectory,characterClips);character->setLodEnabled(lodEnabled);}
+        if(!characterAsset.empty()&&!networkOptions.enabled){character=std::make_unique<PlayCharacter>(*d,characterAsset,runtimeShaderDirectory,characterClips);character->setLodEnabled(lodEnabled);}
 #ifdef RME_HAS_PHYSICS
         std::unique_ptr<rme::physics::World> physics;
         auto makePlayPhysics=[&](const rme::SceneDocument&source,rme::Vec3 feet){auto candidate=std::make_unique<rme::physics::World>();uint64_t id=1;bool floor=false;
@@ -1058,16 +1063,13 @@ int wmain(int argc, wchar_t **argv)
             if(decision==IDCANCEL)return false;if(decision==IDNO)return true;
             auto file=activeProjectFile.empty()?gui->projectDialog(true):activeProjectFile;if(file.empty())return false;saveEditorProject(file);return true;
         };
-        auto openEditorProject=[&](const std::string&file,bool approved=false){
-            auto path=rme::editor::utf8(std::filesystem::absolute(std::filesystem::u8path(file)).lexically_normal());auto doc=rme::editor::readProject(path);
-            if(playing&&frame)throw std::runtime_error("请先停止游玩，再打开项目");
-            if(networkOptions.enabled&&frame)throw std::runtime_error("请先退出联机会话，再打开项目");
-            if(!approved&&!allowProjectChange())return;
+        rme::editor::EditHistory history;uint64_t gesture=1,spectrumGesture=0;double spectrumEdited=-1;
+        auto applyProject=[&](rme::editor::ProjectDocument doc,const std::string&path){
             auto candidateRoot=std::make_unique<rme::editor::Project>(doc.root);
             auto candidateWorld=std::make_unique<Scene>(*d,sunEnabled);candidateWorld->gpuDriven=gpuDriven;candidateWorld->lodEnabled=lodEnabled;candidateWorld->loadProject(doc.scene,doc.objects,doc.selection,doc.streaming,doc.sceneModelsIncluded);
             auto candidateCharacterPath=playing&&frame==0&&doc.character.empty()?characterAsset:doc.character;
-            std::unique_ptr<rme::SkinnedRenderer> candidateCharacter;
-            if(!candidateCharacterPath.empty()&&!networkOptions.enabled){candidateCharacter=std::make_unique<rme::SkinnedRenderer>(*d,candidateCharacterPath,runtimeShaderDirectory,rme::LocomotionClips{doc.locomotionClips[0],doc.locomotionClips[1],doc.locomotionClips[2]});candidateCharacter->setLodEnabled(lodEnabled);}
+            std::unique_ptr<PlayCharacter> candidateCharacter;
+            if(!candidateCharacterPath.empty()&&!networkOptions.enabled){candidateCharacter=std::make_unique<PlayCharacter>(*d,candidateCharacterPath,runtimeShaderDirectory,rme::LocomotionClips{doc.locomotionClips[0],doc.locomotionClips[1],doc.locomotionClips[2]});candidateCharacter->setLodEnabled(lodEnabled);}
             rme::SceneDocument candidateGameplayScene;if(!rme::readSceneDocument(doc.scene,candidateGameplayScene))throw std::runtime_error("无法读取项目游玩场景");
             uint64_t actorId=0,emitterId=0;
             for(auto&o:doc.objects){if(o.kind=="mmd")actorId=o.id;else if(o.kind=="particles")emitterId=o.id;}
@@ -1114,7 +1116,72 @@ int wmain(int argc, wchar_t **argv)
 #endif
             world.setLights(doc.lighting);gui->lighting(doc.lighting);mediumState=doc.medium;gui->medium(mediumState);volumeRenderer.reset();volumeTarget=0;
             spectrumState=doc.spectrum;gui->spectrum(spectrumState);
-            scene=doc.scene;activeMotion=doc.activeMotion;activePose=doc.activePose;streamOptions=doc.streaming;orbit.restore(doc.camera);previousCamera=doc.camera;worldClock.adopt(doc.worldTime);worldClock.setScale(runtimeMode&&doc.timeScale==0?1:doc.timeScale);placeMode=doc.placementMode;placementPlane=doc.plane;placementSnap=doc.snap;gui->placementMode(placeMode,placementPlane,placementSnap);activeProjectFile=path;projectDirty=false;gui->projectInformation(path,false);refreshEditor();std::cout<<"[project] opened="<<path<<" objects="<<doc.objects.size()<<" keys="<<motionClip.keys.size()<<std::endl;
+            scene=doc.scene;activeMotion=doc.activeMotion;activePose=doc.activePose;streamOptions=doc.streaming;orbit.restore(doc.camera);previousCamera=doc.camera;worldClock.adopt(doc.worldTime);worldClock.setScale(runtimeMode&&doc.timeScale==0?1:doc.timeScale);placeMode=doc.placementMode;placementPlane=doc.plane;placementSnap=doc.snap;gui->placementMode(placeMode,placementPlane,placementSnap);activeProjectFile=path;projectDirty=false;gui->projectInformation(path,false);refreshEditor();
+        };
+        auto openEditorProject=[&](const std::string&file,bool approved=false){
+            auto path=rme::editor::utf8(std::filesystem::absolute(std::filesystem::u8path(file)).lexically_normal());auto doc=rme::editor::readProject(path);
+            if(playing&&frame)throw std::runtime_error("请先停止游玩，再打开项目");
+            if(networkOptions.enabled&&frame)throw std::runtime_error("请先退出联机会话，再打开项目");
+            if(!approved&&!allowProjectChange())return;
+            applyProject(std::move(doc),path);history.clear();
+            std::cout<<"[project] opened="<<path<<" objects="<<world.placements.objects().size()<<" keys="<<motionClip.keys.size()<<std::endl;
+        };
+        // Records one undoable step around fn; a failed step records nothing.
+        auto recordEdit=[&](const std::string&label,uint64_t merge,bool catalog,auto&&fn){
+            if(!gui->created()||networkOptions.enabled||playing){fn();return;}
+            auto sources=[&]{std::vector<std::string> all;if(catalog)for(auto&a:project().assets())all.push_back(a.source);return all;};
+            rme::editor::Edit edit;edit.label=label;edit.merge=merge;edit.before=captureProject();auto registered=sources();
+            fn();
+            edit.after=captureProject();auto remaining=sources();
+            for(auto&s:registered)if(std::find(remaining.begin(),remaining.end(),s)==remaining.end())edit.removedAssets.push_back(s);
+            history.push(std::move(edit));
+        };
+        auto editLabel=[](rme::gui::ActionType type)->const char*{using A=rme::gui::ActionType;switch(type){
+            case A::EditLight:return "光源";case A::ApplyMedium:return "光学介质";case A::ApplySpectrum:return "渲染光谱";case A::DeleteObjects:return "删除对象";
+            case A::ApplyPlacement:return "变换";case A::LoadPrefab:return "实例化套装";case A::ImportAsset:case A::LoadAsset:return "放入素材";case A::AddPrimitive:return "添加基本体";case A::DropAsset:return "拖放素材";case A::DeleteAsset:return "移除资产";
+            case A::ApplyMaterial:return "材质";case A::LoadMotion:return "载入动作";case A::PutKey:return "写入关键帧";case A::DeleteKey:return "删除关键帧";
+            case A::ApplyParticles:return "粒子";case A::EnablePlugin:case A::DisablePlugin:return "模块启停";case A::ConfigureGameplay:return "游玩设置";default:return nullptr;}};
+        auto stepHistory=[&](bool redo){
+            if(networkOptions.enabled)throw std::runtime_error("请先退出联机会话，再撤销或重做");
+            auto edit=redo?history.redo():history.undo();if(!edit)throw std::runtime_error(redo?"没有可重做的操作":"没有可撤销的操作");
+            using S=rme::editor::Section;const auto label=edit->label;
+            const auto&target=redo?edit->after:edit->before;auto before=rme::editor::sections(edit->before),after=rme::editor::sections(edit->after);
+            auto changed=[&](S s){return before[size_t(s)]!=after[size_t(s)];};
+            // Only the sections this edit touched change; the rest stays as it is now.
+            auto doc=captureProject();const auto current=doc;
+            for(size_t i=0;i<size_t(S::Count);++i)if(changed(S(i)))rme::editor::copySection(S(i),target,doc);
+            auto slot=[](const rme::editor::ProjectDocument&d,const char*kind){for(auto&o:d.objects)if(o.kind==kind)return std::to_string(o.id)+(o.kind=="mmd"?o.source:"");return std::string{};};
+            bool rebuild=slot(doc,"mmd")!=slot(current,"mmd")||slot(doc,"particles")!=slot(current,"particles")||doc.activeMotion!=current.activeMotion||doc.activePose!=current.activePose;
+            if(rebuild){
+#ifdef RME_HAS_MONO
+                if(scriptPlugin&&scriptPlugin->busy())throw std::runtime_error("请等待插件编译结束，再撤销或重做");
+#endif
+                applyProject(doc,activeProjectFile);
+            }else{
+                std::unique_ptr<PlayCharacter> candidate;
+                if(changed(S::Gameplay)&&!doc.character.empty()){candidate=std::make_unique<PlayCharacter>(*d,doc.character,runtimeShaderDirectory,rme::LocomotionClips{doc.locomotionClips[0],doc.locomotionClips[1],doc.locomotionClips[2]});candidate->setLodEnabled(lodEnabled);candidate->reset(characterPosition,characterYaw);}
+                if(changed(S::Objects)){auto old=world.placements;try{world.placements.restore(doc.objects,doc.selection);world.syncPlacements();syncDynamicPlacement();}catch(...){world.placements=std::move(old);world.syncPlacements();throw;}}
+#ifdef RME_HAS_PARTICLES
+                if(changed(S::Particles)){auto&c=sparksOptions.config;c.floor=doc.particlePhysics[0];c.gravity=doc.particlePhysics[1];c.drag=doc.particlePhysics[2];c.bounce=doc.particlePhysics[3];c.friction=doc.particlePhysics[4];c.burst=doc.particlePhysics[5]!=0;c.capacity=doc.particleCapacity;c.seed=doc.particleSeed;c.rate=doc.particleRate;c.smoke=doc.particleSmoke;c.meshCollision=doc.particleMeshCollision;c.origin=emitterObjectId?world.placements.object(emitterObjectId).placement.position:doc.particleOrigin;if(sparks)rebuildSparks();}
+#endif
+                if(changed(S::Gameplay)){d->graphicsQueue().waitIdle();character=std::move(candidate);characterAsset=doc.character;gameAssembly=doc.gameplayAssembly;characterClips={doc.locomotionClips[0],doc.locomotionClips[1],doc.locomotionClips[2]};gui->gameplay(characterAsset,gameAssembly,doc.locomotionClips);}
+                if(changed(S::Motion)){restoreBones();motionClip=doc.clip;motionTime=std::min(motionTime,motionClip.duration);applyClip();
+#ifdef RME_HAS_MMD
+                    if(mmdModel)mmdModel->seek(float(motionTime));
+#endif
+                }
+                if(changed(S::Lighting)){world.setLights(doc.lighting);gui->lighting(doc.lighting);}
+                if(changed(S::Medium)){d->graphicsQueue().waitIdle();mediumState=doc.medium;gui->medium(mediumState);volumeRenderer.reset();volumeTarget=0;}
+                if(changed(S::Spectrum)){spectrumState=doc.spectrum;gui->spectrum(spectrumState);}
+            }
+            for(auto&source:edit->removedAssets)try{
+                if(!redo)project().import(source);
+                else for(auto&a:project().assets())if(a.source==source){project().removeAsset(a.record);break;}
+            }catch(const std::exception&e){std::cerr<<"[asset-catalog] "<<e.what()<<std::endl;}
+            if(redo)history.redone();else history.undone();
+            spectrumEdited=-1;projectDirty=true;refreshEditor();
+            gui->feedback((redo?"已重做：":"已撤销：")+label);
+            std::cout<<"[edit-history] "<<(redo?"redo=":"undo=")<<label<<" objects="<<world.placements.objects().size()<<std::endl;
         };
         auto projectAction=[&](const rme::gui::Action&action){using A=rme::gui::ActionType;
             if(action.type==A::SaveProject)saveEditorProject(action.text);
@@ -1130,6 +1197,95 @@ int wmain(int argc, wchar_t **argv)
         };
         if(!startupProjectFile.empty())openEditorProject(startupProjectFile);
 
+        std::string editMessage;
+        auto isImage=[](const std::string&path){auto e=lower(rme::editor::utf8(std::filesystem::u8path(path).extension()));return e==".png"||e==".jpg"||e==".jpeg"||e==".dds";};
+        // Primitives written before texture coordinates existed are refreshed, unless the user edited them.
+        auto upgradePrimitive=[&](const std::string&source){
+            for(size_t i=0;i<rme::editor::primitiveNames.size();++i){
+                if(source!=project().path(std::string("Assets/Primitives/")+rme::editor::primitiveNames[i].file+".obj"))continue;
+                std::ifstream input(std::filesystem::u8path(source),std::ios::binary);std::string text((std::istreambuf_iterator<char>(input)),{});input.close();
+                if(text==rme::editor::primitiveObj(i,false)&&rme::writeTextAtomically(source,rme::editor::primitiveObj(i)))world.forgetSource(source);
+                return;
+            }
+        };
+        // Nearest free grid spot around the origin, so new objects stay on the floor and apart.
+        auto placeFree=[&](uint64_t id,const std::string&name){
+            std::vector<rme::AABB> taken;for(auto&o:world.placements.objects())if(o.id!=id)taken.push_back(rme::editor::worldBounds(o));
+            if(character)taken.push_back({characterPosition-rme::Vec3{.6f,0,.6f},characterPosition+rme::Vec3{.6f,2,.6f}});
+            auto o=world.placements.object(id);o.name=name;auto b=rme::editor::worldBounds(o);
+            std::vector<rme::Vec3> spots;for(int gx=-8;gx<=8;++gx)for(int gz=-8;gz<=8;++gz)spots.push_back({gx*2.5f,0,gz*2.5f});std::stable_sort(spots.begin(),spots.end(),[](auto&l,auto&r){return l.x*l.x+l.z*l.z<r.x*r.x+r.z*r.z;});
+            auto free=std::find_if(spots.begin(),spots.end(),[&](auto&at){return std::none_of(taken.begin(),taken.end(),[&](auto&t){return b.mn.x+at.x<t.mx.x+.1f&&b.mx.x+at.x>t.mn.x-.1f&&b.mn.z+at.z<t.mx.z+.1f&&b.mx.z+at.z>t.mn.z-.1f;});});
+            if(free!=spots.end())o.placement.position=o.placement.position+*free;
+            world.placements.replace(id,o);world.syncPlacements();orbit.follow({o.placement.position.x,1,o.placement.position.z});
+        };
+        // Texture the selected models, or stand the picture up as a board when none is selected.
+        auto placeImage=[&](const std::string&incoming,std::optional<uint64_t> onto={},std::optional<rme::Vec3> at={}){
+            const auto path=rme::editor::utf8(std::filesystem::absolute(std::filesystem::u8path(incoming)).lexically_normal());
+            auto image=rme::editor::loadTexture(path);if(image.width<=0||image.height<=0)throw std::runtime_error("图片尺寸无效");
+            std::vector<uint64_t> targets;if(onto)targets={*onto};else if(!at)for(auto id:world.placements.selected())if(world.placements.object(id).kind=="model")targets.push_back(id);
+            const bool board=targets.empty();auto before=world.placements;
+            try{
+                if(board){
+                    float aspect=std::clamp(float(image.width)/image.height,.05f,20.f);auto file=project().path("Assets/Primitives/ImageBoard_"+std::to_string(int(std::lround(aspect*1000)))+".obj");
+                    std::filesystem::create_directories(std::filesystem::u8path(file).parent_path());
+                    if(!std::filesystem::exists(std::filesystem::u8path(file))&&!rme::writeTextAtomically(file,rme::editor::primitiveObj(0,true,aspect)))throw std::runtime_error("无法写入图片板");
+                    loadEditorAsset(file);targets={world.placements.selected().at(0)};
+                }
+                for(auto id:targets){upgradePrimitive(world.placements.object(id).source);auto o=world.placements.object(id);auto m=o.material.value_or(rme::editor::Material{});m.texture=path;m.validate();o.material=m;world.placements.replace(id,o);}
+                world.syncPlacements();
+                auto name=rme::editor::utf8(std::filesystem::u8path(path).stem());
+                if(board&&at){auto o=world.placements.object(targets[0]);o.name=name;world.placements.replace(o.id,o);world.placements.placeSelection(*at,placementSnap);world.syncPlacements();}
+                else if(board)placeFree(targets[0],name);
+                if(onto)world.placements.select(targets);
+            }catch(...){world.placements=std::move(before);world.syncPlacements();refreshEditor();throw;}
+            gui->material(*world.placements.object(targets[0]).material);project().import(path);refreshEditor();
+            editMessage=board?"已放置图片板":"已把图片贴到 "+std::to_string(targets.size())+" 个模型";
+            std::cout<<"[editor-image] "<<(board?"board ":"applied ")<<image.width<<'x'<<image.height<<" targets="<<targets.size()<<std::endl;
+        };
+        // What lies under a viewport position, for dragged assets.
+        struct DropPoint{std::optional<uint64_t> object;std::optional<rme::Vec3> ground;};
+        auto dropPoint=[&](double u,double v){
+            RECT view{};GetClientRect(hwnd,&view);auto state=orbit.state();rme::Camera camera(orbit.eye(),state.target,{0,1,0},state.fov,float(std::max(1L,view.right))/std::max(1L,view.bottom),.05f,1500);
+            auto ray=rme::editor::viewRay(camera,float(u),float(v));DropPoint out;out.object=world.placements.pick(ray);float t=0;if(rme::rayVsGround(ray,placementPlane,t)&&t<300)out.ground=ray.origin+ray.dir*t;return out;
+        };
+        auto assetKind=[&](const std::string&path){
+            auto e=lower(rme::editor::utf8(std::filesystem::u8path(path).extension()));
+            if(isImage(path))return 1;if(e==".mtl"||e==".rmemat")return 2;
+            if(e==".obj"||e==".dff"||e==".ini"||e==".gltf"||e==".glb"||e==".vrm"||e==".pmx"||e==".pmd"||e==".rmeprefab")return 3;
+            return 0;
+        };
+        auto isModelObject=[&](const DropPoint&p){return p.object&&world.placements.object(*p.object).kind=="model";};
+        auto dragHint=[&](const rme::gui::Action&action)->std::string{
+            auto p=dropPoint(action.value,action.second);auto kind=assetKind(action.text);
+            if(kind==1||kind==2){if(isModelObject(p))return "松开：应用到「"+world.placements.object(*p.object).name+"」";if(p.object)return "MMD 与粒子不支持替换材质";return kind==2?"请拖到模型上":p.ground?"松开：在此放置图片板":"松开：放置图片板";}
+            if(kind==3)return p.ground?"松开：在此放置":"松开：放到最近的空位";
+            return "松开：使用此素材";
+        };
+        auto dropAsset=[&](const rme::gui::Action&action){
+            auto p=dropPoint(action.value,action.second);auto kind=assetKind(action.text);auto camera=orbit.state();
+            if((kind==1||kind==2)&&p.object&&!isModelObject(p))throw std::runtime_error("MMD 与粒子不支持替换材质");
+            if(kind==1){if(isModelObject(p))placeImage(action.text,p.object);else if(p.ground)placeImage(action.text,{},p.ground);else{world.placements.select({});placeImage(action.text);}}
+            else if(kind==2){
+                if(!isModelObject(p))throw std::runtime_error("请把材质拖到模型上");
+                auto m=rme::editor::readMaterial(action.text);auto before=world.placements;
+                try{upgradePrimitive(world.placements.object(*p.object).source);world.placements.select(std::span(&*p.object,1));world.material(m);}catch(...){world.placements=std::move(before);world.syncPlacements();throw;}
+                gui->material(m);refreshEditor();editMessage="已替换「"+world.placements.object(*p.object).name+"」的材质";
+            }
+            else if(kind==3){
+                if(lower(rme::editor::utf8(std::filesystem::u8path(action.text).extension()))==".rmeprefab"){rme::editor::Placement where;if(p.ground)where.position=*p.ground;loadPrefab(action.text,where);}
+                else{
+                    upgradePrimitive(action.text);
+                    loadEditorAsset(action.text);auto id=world.placements.selected().at(0);
+                    if(p.ground){world.placements.placeSelection(*p.ground,placementSnap);world.syncPlacements();syncDynamicPlacement();}
+                    else if(world.placements.object(id).kind=="model")placeFree(id,world.placements.object(id).name);
+                }
+                refreshEditor();editMessage="已放置："+rme::editor::utf8(std::filesystem::u8path(action.text).filename());
+            }
+            else loadEditorAsset(action.text);
+            // Dropping already shows where things go; keep the view still.
+            if(p.ground||p.object)orbit.restore(camera);
+            std::cout<<"[editor-drop] kind="<<kind<<" object="<<(p.object?*p.object:0);if(p.ground)std::cout<<" at="<<p.ground->x<<','<<p.ground->z;std::cout<<std::endl;
+        };
         auto editorAction=[&](const rme::gui::Action&action){
             using A=rme::gui::ActionType;
             if(action.type==A::EditLight){auto next=world.lights;if(action.text=="point"||action.text=="sun"){rme::rs::Light l;l.directional=action.text=="sun";if(l.directional)l.intensity=2;next.lights.push_back(l);}else {if(action.value<0||size_t(action.value)>=next.lights.size())throw std::invalid_argument("请先选择光源");auto i=size_t(action.value);if(action.text=="remove")next.lights.erase(next.lights.begin()+i);else {auto&l=next.lights[i];auto&v=action.values;l.enabled=action.second!=0;l.position={float(v.at(0)),float(v.at(1)),float(v.at(2))};l.direction={float(v.at(3)),float(v.at(4)),float(v.at(5))};for(unsigned j=0;j<3;++j)l.color[j]=float(v.at(6+j));l.intensity=float(v.at(9));l.range=float(v.at(10));next.ambient=float(v.at(11));}}next.validate();world.setLights(next);gui->lighting(next);projectDirty=true;std::cout<<"[lighting] lights="<<next.lights.size()<<" ambient="<<next.ambient<<std::endl;return true;}
@@ -1155,7 +1311,18 @@ int wmain(int argc, wchar_t **argv)
                 refreshEditor();
                 std::cout<<"[editor-delete] asset="<<selected->source<<" instances="<<ids.size()<<" source_preserved=1"<<std::endl;
             }
-            else if(action.type==A::ImportAsset||action.type==A::LoadAsset)loadEditorAsset(action.text);
+            else if(action.type==A::DropAsset)dropAsset(action);
+            else if(action.type==A::LoadAsset&&isImage(action.text))placeImage(action.text);
+            else if(action.type==A::ImportAsset||action.type==A::LoadAsset){loadEditorAsset(action.text);if(isImage(action.text))editMessage="图片已登记。选中模型后点「放入场景」可贴图；不选模型则放置图片板";}
+            else if(action.type==A::AddPrimitive){
+                auto type=size_t(action.value);auto text=rme::editor::primitiveObj(type);auto&info=rme::editor::primitiveNames[type];
+                // Primitives are ordinary project assets; an existing (possibly edited) file is reused.
+                auto file=project().path(std::string("Assets/Primitives/")+info.file+".obj");std::filesystem::create_directories(std::filesystem::u8path(file).parent_path());
+                if(!std::filesystem::exists(std::filesystem::u8path(file))&&!rme::writeTextAtomically(file,text))throw std::runtime_error("无法写入基本体文件");
+                upgradePrimitive(file);auto before=world.placements;uint64_t id=0;
+                try{loadEditorAsset(file);id=world.placements.selected().at(0);placeFree(id,info.label);}catch(...){world.placements=std::move(before);world.syncPlacements();throw;}
+                refreshEditor();std::cout<<"[editor-primitive] "<<info.file<<" at="<<world.placements.object(id).placement.position.x<<','<<world.placements.object(id).placement.position.z<<std::endl;
+            }
             else if(action.type==A::ApplyMaterial||action.type==A::SaveMaterial){
                 rme::editor::Material m;for(unsigned i=0;i<4;++i)m.color[i]=float(action.values.at(i));m.metallic=float(action.values.at(4));m.roughness=float(action.values.at(5));m.texture=action.text;m.validate();
                 if(action.type==A::ApplyMaterial){world.material(m);std::cout<<"[editor-material] applied metallic="<<m.metallic<<std::endl;}
@@ -1275,8 +1442,9 @@ int wmain(int argc, wchar_t **argv)
             auto asset=action.text.empty()?rme::editor::utf8(packaged?executableRoot/L"content/assets/robot.glb":std::filesystem::path(RME_SAMPLE_CHARACTER)):absoluteUtf8(action.text);
             auto assembly=action.extra.empty()?std::string{}:absoluteUtf8(action.extra);
             if(!assembly.empty()&&!std::filesystem::is_regular_file(std::filesystem::u8path(assembly)))throw std::invalid_argument("Gameplay 程序集不存在");
-            rme::LocomotionClips clips{int(action.values.at(0)),int(action.values.at(1)),int(action.values.at(2))};
-            auto candidate=std::make_unique<rme::SkinnedRenderer>(*d,asset,runtimeShaderDirectory,clips);candidate->setLodEnabled(lodEnabled);candidate->reset(characterPosition,characterYaw);
+            // Replacing the figure from the asset list has no clip numbers; derive them from the model.
+            auto clips=action.values.empty()?PlayCharacter::suggestClips(asset):rme::LocomotionClips{int(action.values.at(0)),int(action.values.at(1)),int(action.values.at(2))};
+            auto candidate=std::make_unique<PlayCharacter>(*d,asset,runtimeShaderDirectory,clips);candidate->setLodEnabled(lodEnabled);candidate->reset(characterPosition,characterYaw);
             bool changed=asset!=characterAsset||assembly!=gameAssembly||clips.idle!=characterClips.idle||clips.walk!=characterClips.walk||clips.run!=characterClips.run;
             character=std::move(candidate);characterAsset=asset;gameAssembly=assembly;characterClips=clips;
             gui->gameplay(characterAsset,gameAssembly,{clips.idle,clips.walk,clips.run});projectDirty=projectDirty||changed;
@@ -1328,6 +1496,8 @@ int wmain(int argc, wchar_t **argv)
         };
         bool leaveRequested=false;
         double leaveStarted=0,guiNextStatus=0;
+        // Presented frame rate over half-second samples, independent of world time and pausing.
+        struct{std::chrono::steady_clock::time_point begin=std::chrono::steady_clock::now(),last=begin;unsigned frames=0;double worst=0,fps=0,ms=0,worstMs=0;}rate;
         auto startSession=[&](rme::net::Address address,bool hosting) {
             if(networkServer||(networkClient&&networkClient->connection()!=rme::net::Connection::Disconnected&&networkClient->connection()!=rme::net::Connection::Failed))
                 throw std::runtime_error("请先断开现有会话");
@@ -1383,13 +1553,13 @@ int wmain(int argc, wchar_t **argv)
                 guiNextStatus=0;
                 using A=rme::gui::ActionType;
                 if(action.type==A::ExportProject||action.type==A::CheckExportTarget){
-                    if(exportJob.active())throw std::runtime_error("已有汇出任务正在运行");
-                    if(playing&&action.type==A::ExportProject)throw std::runtime_error("请先停止游玩，再汇出编辑场景");
-                    auto folder=std::filesystem::temp_directory_path()/(L"rme-studio-export-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64())+L"-"+std::to_wstring(++exportSerial));if(!std::filesystem::create_directories(folder))throw std::runtime_error("无法建立独立汇出工作目录");
+                    if(exportJob.active())throw std::runtime_error("已有导出任务正在运行");
+                    if(playing&&action.type==A::ExportProject)throw std::runtime_error("请先停止游玩，再导出编辑场景");
+                    auto folder=std::filesystem::temp_directory_path()/(L"rme-studio-export-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64())+L"-"+std::to_wstring(++exportSerial));if(!std::filesystem::create_directories(folder))throw std::runtime_error("无法建立独立导出工作目录");
                     std::vector<std::wstring> arguments{L"--target="+std::filesystem::u8path(action.extra).wstring()};
                     if(action.type==A::CheckExportTarget)arguments.push_back(L"--check");
-                    else {auto output=std::filesystem::u8path(action.text);if(output.empty())throw std::invalid_argument("请指定新汇出目录");if(output.is_relative())output=std::filesystem::u8path(project().root())/output;auto snapshot=folder/L"game.rmeproj";rme::editor::saveProject(rme::editor::utf8(snapshot),captureProject());arguments.push_back(L"--project="+snapshot.wstring());arguments.push_back(L"--output="+std::filesystem::absolute(output).lexically_normal().wstring());arguments.push_back(L"--name="+std::filesystem::u8path(action.arguments.at(0)).wstring());arguments.push_back(L"--endpoint="+std::filesystem::u8path(action.arguments.at(1)).wstring());if(action.value!=0)arguments.push_back(L"--zip");}
-                    exportJob.start(executableRoot/L"rme_export.exe",arguments,folder/L"export.log");gui->exportBusy(true);gui->feedback("正在汇出；可继续编辑，汇出使用点击时的场景快照。");std::cout<<"[studio-export] started target="<<action.extra<<std::endl;continue;
+                    else {auto output=std::filesystem::u8path(action.text);if(output.empty())throw std::invalid_argument("请指定新导出目录");if(output.is_relative())output=std::filesystem::u8path(project().root())/output;auto snapshot=folder/L"game.rmeproj";rme::editor::saveProject(rme::editor::utf8(snapshot),captureProject());arguments.push_back(L"--project="+snapshot.wstring());arguments.push_back(L"--output="+std::filesystem::absolute(output).lexically_normal().wstring());arguments.push_back(L"--name="+std::filesystem::u8path(action.arguments.at(0)).wstring());arguments.push_back(L"--endpoint="+std::filesystem::u8path(action.arguments.at(1)).wstring());if(action.value!=0)arguments.push_back(L"--zip");}
+                    exportJob.start(executableRoot/L"rme_export.exe",arguments,folder/L"export.log");gui->exportBusy(true);gui->feedback("正在导出；可继续编辑，导出使用点击时的场景快照。");std::cout<<"[studio-export] started target="<<action.extra<<std::endl;continue;
                 }
                 if(action.type==A::TogglePlay){togglePlay(action);gui->feedback(playing?"游玩中；F4 停止并恢复编辑":"已停止游玩并恢复编辑状态");continue;}
                 if(action.type==A::ShowScriptEditor){
@@ -1400,10 +1570,18 @@ int wmain(int argc, wchar_t **argv)
 #endif
                     continue;
                 }
-                if(action.type==A::ConfigureGameplay){configureGameplay(action);gui->feedback("游玩配置已应用，可保存到项目");continue;}
+                if(action.type==A::ConfigureGameplay){recordEdit(editLabel(action.type),0,false,[&]{configureGameplay(action);});gui->feedback("游玩人物："+rme::editor::utf8(std::filesystem::u8path(characterAsset).filename())+"（可保存到项目）");continue;}
                 if(playing&&action.type!=A::CloseEditor&&action.type!=A::TimeScale&&action.type!=A::ResetCamera&&action.type!=A::TogglePreview)throw std::runtime_error("请先停止游玩，再修改或保存项目");
+                if(action.type==A::DragAsset){if(!playing)gui->hint(dragHint(action));continue;}
+                if(action.type==A::Undo||action.type==A::Redo){stepHistory(action.type==A::Redo);continue;}
                 if(projectAction(action))continue;
-                if(editorAction(action)) {using A=rme::gui::ActionType;if(action.type!=A::RefreshProject&&action.type!=A::SelectObjects&&action.type!=A::SelectRegion&&action.type!=A::SavePrefab)projectDirty=true;gui->feedback("编辑操作已完成");continue;}
+                bool handled=false;
+                if(auto label=editLabel(action.type)){
+                    // One slider drag is one step.
+                    uint64_t merge=0;if(action.type==A::ApplySpectrum){auto now=worldClock.realSeconds();if(spectrumEdited<0||now-spectrumEdited>.8)spectrumGesture=++gesture;spectrumEdited=now;merge=spectrumGesture;}
+                    recordEdit(label,merge,action.type==A::DeleteAsset,[&]{handled=editorAction(action);});
+                }else handled=editorAction(action);
+                if(handled) {using A=rme::gui::ActionType;if(action.type!=A::RefreshProject&&action.type!=A::SelectObjects&&action.type!=A::SelectRegion&&action.type!=A::SavePrefab)projectDirty=true;gui->feedback(editMessage.empty()?"编辑操作已完成":editMessage);editMessage.clear();continue;}
                 if(action.type==A::TimeScale) {
                     if(gui->created()&&!networkOptions.enabled&&!playing)projectDirty=true;
                     if(networkServer)networkServer->setTimeScale(action.value);
@@ -1421,14 +1599,18 @@ int wmain(int argc, wchar_t **argv)
             if(quit&&exitNow())break;
             auto currentCamera=orbit.state();if(currentCamera.target.x!=previousCamera.target.x||currentCamera.target.y!=previousCamera.target.y||currentCamera.target.z!=previousCamera.target.z||currentCamera.yaw!=previousCamera.yaw||currentCamera.pitch!=previousCamera.pitch||currentCamera.distance!=previousCamera.distance||currentCamera.fov!=previousCamera.fov){if(gui->created()&&!networkOptions.enabled&&!playing)projectDirty=true;previousCamera=currentCamera;}
             gui->projectInformation(activeProjectFile,projectDirty);
+            gui->history(history.undo()?history.undo()->label:"",history.redo()?history.redo()->label:"");
             preview->editorTools(gui->created()&&!networkOptions.enabled&&!playing,placeMode);
             for(auto&event:preview->takeSelections())try {
                 RECT view{};GetClientRect(hwnd,&view);auto eye=orbit.eye();auto state=orbit.state();rme::Camera camera(eye,state.target,{0,1,0},state.fov,float(std::max(1L,view.right))/std::max(1L,view.bottom),.05f,1500);
                 auto rect=event.rect;
-                if(event.kind==rme::preview::SelectionEvent::Kind::Press){auto ray=rme::editor::viewRay(camera,rect[0],rect[1]);auto id=world.placements.pick(ray);float t=0;bool selected=id&&std::find(world.placements.selected().begin(),world.placements.selected().end(),*id)!=world.placements.selected().end();bool drag=id&&!event.additive&&(selected||!placeMode)&&rme::rayVsGround(ray,placementPlane,t);if(drag&&!selected)world.placements.select(std::span(&*id,1));preview->objectDrag(drag);if(drag)dragOffset=world.placements.pivot()-(ray.origin+ray.dir*t);continue;}
+                if(event.kind==rme::preview::SelectionEvent::Kind::Press){++gesture;auto ray=rme::editor::viewRay(camera,rect[0],rect[1]);auto id=world.placements.pick(ray);float t=0;bool selected=id&&std::find(world.placements.selected().begin(),world.placements.selected().end(),*id)!=world.placements.selected().end();bool drag=id&&!event.additive&&(selected||!placeMode)&&rme::rayVsGround(ray,placementPlane,t);if(drag&&!selected)world.placements.select(std::span(&*id,1));preview->objectDrag(drag);if(drag)dragOffset=world.placements.pivot()-(ray.origin+ray.dir*t);continue;}
                 if(event.kind==rme::preview::SelectionEvent::Kind::Rectangle)world.placements.selectRect(camera,{rect[0],rect[1],rect[2],rect[3]},event.additive);
-                else {auto ray=rme::editor::viewRay(camera,rect[2],rect[3]);if(event.kind==rme::preview::SelectionEvent::Kind::Point){auto id=world.placements.pick(ray);if(id)world.placements.select(std::span(&*id,1),event.additive);else if(!event.additive)world.placements.select({});}
-                    else {float t=0;if(!rme::rayVsGround(ray,placementPlane,t))throw std::runtime_error("未命中摆放平面，请把视角朝向地面");auto old=world.placements;try{world.placements.placeSelection(ray.origin+ray.dir*t+(event.kind==rme::preview::SelectionEvent::Kind::Drag?dragOffset:rme::Vec3{}),placementSnap);world.syncPlacements();syncDynamicPlacement();}catch(...){world.placements=std::move(old);world.syncPlacements();syncDynamicPlacement();throw;}projectDirty=true;auto p=world.placements.pivot();std::cout<<"[editor-placement] click="<<p.x<<','<<p.y<<','<<p.z<<std::endl;}}
+                else {auto ray=rme::editor::viewRay(camera,rect[2],rect[3]);if(event.kind==rme::preview::SelectionEvent::Kind::Point){auto id=world.placements.pick(ray);if(id)world.placements.select(std::span(&*id,1),event.additive);else{if(!event.additive)world.placements.select({});
+                        // The playable character is configuration rather than a placed object; clicking it picks its asset.
+                        rme::AABB body{characterPosition-rme::Vec3{.5f,0,.5f},characterPosition+rme::Vec3{.5f,2.f,.5f}};float hit=0;if(character&&rme::rayVsAABB(ray,body,hit)){refreshEditor();gui->pickAsset(characterAsset);gui->feedback("已选游玩角色素材；在资产栏选其他模型后点「设为人物」即可替换");}}}
+                    else recordEdit("移动",gesture,false,[&]{float t=0;if(!rme::rayVsGround(ray,placementPlane,t))throw std::runtime_error("未命中摆放平面，请把视角朝向地面");auto old=world.placements;try{world.placements.placeSelection(ray.origin+ray.dir*t+(event.kind==rme::preview::SelectionEvent::Kind::Drag?dragOffset:rme::Vec3{}),placementSnap);world.syncPlacements();syncDynamicPlacement();}catch(...){world.placements=std::move(old);world.syncPlacements();syncDynamicPlacement();throw;}projectDirty=true;auto p=world.placements.pivot();std::cout<<"[editor-placement] click="<<p.x<<','<<p.y<<','<<p.z<<std::endl;});}
+                if(event.kind!=rme::preview::SelectionEvent::Kind::Drag&&!world.placements.selected().empty()){auto&picked=world.placements.selected();gui->feedback(picked.size()==1?"已选中："+world.placements.object(picked[0]).name+"（可拖动，Del 删除，Ctrl+Z 撤销）":"已选中 "+std::to_string(picked.size())+" 个对象");}
                 refreshEditor();std::cout<<"[editor-selection] mouse selected="<<world.placements.selected().size()<<std::endl;
             }catch(const std::exception&e){gui->feedback(e.what(),true);std::cerr<<"[gui-error] "<<e.what()<<std::endl;}
             if(gui->created()&&placementRevision!=world.placements.revision())refreshEditor();
@@ -1526,6 +1708,8 @@ int wmain(int argc, wchar_t **argv)
                 guiNextStatus=worldFrame.real+.1;
             rme::gui::Status panel;
             panel.backend=backend==Backend::Vulkan?"Vulkan":"D3D12";panel.device=d->name();
+            {auto now=std::chrono::steady_clock::now();double elapsed=std::chrono::duration<double>(now-rate.begin).count();if(elapsed>=.5){rate.fps=rate.frames/elapsed;rate.ms=rate.frames?elapsed*1000/rate.frames:0;rate.worstMs=rate.worst;rate.frames=0;rate.worst=0;rate.begin=now;}}
+            panel.fps=rate.fps;panel.frameMs=rate.ms;panel.worstMs=rate.worstMs;
             panel.real=worldFrame.real;panel.world=worldFrame.world;panel.tick=worldFrame.tick;panel.dropped=worldClock.dropped();
             panel.scale=networkServer?networkServer->timeScale():(networkClient?networkClient->clockStatus().scale:worldClock.scale());
             panel.clockEditable=!networkOptions.enabled||bool(networkServer);
@@ -1651,6 +1835,7 @@ int wmain(int argc, wchar_t **argv)
 #ifdef RME_HAS_MMD
             if(mmdRenderer&&!(mediumState.enabled&&mediumState.target==mmdObjectId))mmdRenderer->addPasses(graph,sceneColor,hdr,z,depth,vp,eye,false,true,shadow);
 #endif
+            if(character)character->addPasses(graph,sceneColor,hdr,z,depth,vp,eye,shadow);
             auto toneSource=aoEnabled?scenePost->addAo(graph,sceneColor,z,camera):sceneColor;
 #ifdef RME_HAS_PARTICLES
             if(sparks)sparks->addPasses(graph,toneSource,aoEnabled?scenePost->output():hdr,z,depth,vp,eye,{0,.7f,0});
@@ -1707,6 +1892,7 @@ int wmain(int argc, wchar_t **argv)
                 throw std::runtime_error(error);
             graph.execute(c);
             auto ticket = d->endFrame(f);
+            {auto now=std::chrono::steady_clock::now();rate.worst=std::max(rate.worst,std::chrono::duration<double,std::milli>(now-rate.last).count());rate.last=now;++rate.frames;}
             if(character)character->submitted(ticket);
             if(volumeRenderer)volumeRenderer->submitted(ticket);
             if (networkView) networkView->submitted(ticket);

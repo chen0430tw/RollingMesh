@@ -291,13 +291,18 @@ class Commands final : public GraphicsCommandList
 };
 struct PresentationState
 {
+    // Image availability is awaited on the CPU. A GPU-side wait on a window that gets hidden
+    // may never be satisfied and would block the queue shared by every other surface.
+    VkFence available{};
+    bool acquiring = false;
+    uint32_t acquiring_image = 0;
+    bool stalled = false; // the last beginFrame gave up waiting for the presentation engine
     VkSurfaceKHR surface{};
     VkSwapchainKHR swap{};
     Format swapFormat = Format::BGRA8;
     uint32_t width = 0, height = 0;
     std::vector<Texture> images;
     std::vector<VkSemaphore> present;
-    std::array<VkSemaphore, 2> acquired{};
     std::array<std::unique_ptr<Commands>, 2> frames;
     uint32_t frame = 0;
     bool active = false;
@@ -409,6 +414,7 @@ class Device final : public RenderDevice, public Queue, public Fence, public Pre
                 return i;
         throw std::runtime_error("Vulkan memory type unavailable");
     }
+    void abandonAcquire(PresentationState &) noexcept;
     void collect()
     {
         while (!pending.empty() && vkGetFenceStatus(device, pending.front().fence) == VK_SUCCESS)
@@ -544,11 +550,6 @@ Device::Device(const DeviceDesc &dd) : desc(dd)
     for (uint32_t i = 0; i < 2; ++i)
     {
         frames[i] = std::make_unique<Commands>(*this);
-        if (surface)
-        {
-            VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-            ck(vkCreateSemaphore(device, &si, nullptr, &acquired[i]));
-        }
     }
     cleanup.release();
 }
@@ -572,9 +573,7 @@ void Device::release() noexcept
         textures.clear();
         for (auto s : present)
             vkDestroySemaphore(device, s, nullptr);
-        for (auto s : acquired)
-            if (s)
-                vkDestroySemaphore(device, s, nullptr);
+        abandonAcquire(*this);
         if (swap)
             vkDestroySwapchainKHR(device, swap, nullptr);
         vkDestroyDevice(device, nullptr);
@@ -757,12 +756,8 @@ uint64_t Device::submit(GraphicsCommandList &base)
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers = &c->s->list;
-    VkPipelineStageFlags stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     if (c->frame >= 0)
     {
-        si.waitSemaphoreCount = 1;
-        si.pWaitSemaphores = &acquired[c->frame];
-        si.pWaitDstStageMask = &stage;
         si.signalSemaphoreCount = 1;
         si.pSignalSemaphores = &present[c->image];
     }
@@ -781,18 +776,71 @@ uint64_t Device::submit(GraphicsCommandList &base)
     collect();
     return serial;
 }
+// Before a swapchain goes away. A fence the presentation engine still owns cannot be reused
+// or destroyed, so that rare one is left to the driver.
+void Device::abandonAcquire(PresentationState &state) noexcept
+{
+    if (state.acquiring && vkWaitForFences(device, 1, &state.available, VK_TRUE, 50000000ull) != VK_SUCCESS)
+        state.available = {};
+    if (state.available)
+        vkDestroyFence(device, state.available, nullptr);
+    state.available = {};
+    state.acquiring = false;
+}
 Frame Device::beginFrame()
 {
     if (!swap || active)
         return {};
     auto &c = frames[frame];
+    // While a window is being minimized, restored or hidden, presentation may need this thread
+    // to process window messages. Never block here: skip the frame so the caller can pump them.
+    constexpr uint64_t patience = 100000000ull;
+    stalled = false;
+    collect();
+    if (c->s->ticket > complete)
+    {
+        auto it = std::find_if(pending.begin(), pending.end(), [&](auto &p) { return p.ticket == c->s->ticket; });
+        if (it != pending.end())
+        {
+            auto waited = vkWaitForFences(device, 1, &it->fence, VK_TRUE, patience);
+            if (waited == VK_TIMEOUT)
+            {
+                stalled = true;
+                return {};
+            }
+            ck(waited);
+        }
+    }
     wait(c->s->ticket);
-    uint32_t image;
-    auto r = vkAcquireNextImageKHR(device, swap, UINT64_MAX, acquired[frame], {}, &image);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR)
+    if (!available)
+    {
+        VkFenceCreateInfo fc{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        ck(vkCreateFence(device, &fc, nullptr, &available));
+    }
+    if (!acquiring)
+    {
+        auto r = vkAcquireNextImageKHR(device, swap, patience, {}, available, &acquiring_image);
+        if (r == VK_TIMEOUT || r == VK_NOT_READY)
+        {
+            stalled = true;
+            return {};
+        }
+        if (r == VK_ERROR_OUT_OF_DATE_KHR)
+            return {};
+        if (r != VK_SUBOPTIMAL_KHR)
+            ck(r);
+        acquiring = true;
+    }
+    auto ready = vkWaitForFences(device, 1, &available, VK_TRUE, patience);
+    if (ready == VK_TIMEOUT)
+    {
+        stalled = true;
         return {};
-    if (r != VK_SUBOPTIMAL_KHR)
-        ck(r);
+    }
+    ck(ready);
+    ck(vkResetFences(device, 1, &available));
+    acquiring = false;
+    auto image = acquiring_image;
     c->reset();
     c->frame = int(frame);
     c->image = image;
@@ -852,6 +900,7 @@ class ExtraPresentation final : public Presentation
         catch (...)
         {
         }
+        d.abandonAcquire(state);
         state.frames = {};
         for (auto image : state.images)
             d.textures.erase(image);
@@ -859,10 +908,6 @@ class ExtraPresentation final : public Presentation
         for (auto semaphore : state.present)
             vkDestroySemaphore(d.device, semaphore, nullptr);
         state.present.clear();
-        for (auto semaphore : state.acquired)
-            if (semaphore)
-                vkDestroySemaphore(d.device, semaphore, nullptr);
-        state.acquired = {};
         if (state.swap)
             vkDestroySwapchainKHR(d.device, state.swap, nullptr);
         state.swap = {};
@@ -891,11 +936,6 @@ class ExtraPresentation final : public Presentation
             ck(vkGetPhysicalDeviceSurfaceSupportKHR(d.physical, d.family, state.surface, &supported));
             if (!supported)
                 throw std::runtime_error("queue cannot present to preview surface");
-            for (auto &semaphore : state.acquired)
-            {
-                VkSemaphoreCreateInfo ci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-                ck(vkCreateSemaphore(d.device, &ci, nullptr, &semaphore));
-            }
             for (auto &c : state.frames)
                 c = std::make_unique<Commands>(d);
             SurfaceScope scope(d, state);
@@ -943,6 +983,11 @@ void Device::resize(uint32_t w, uint32_t h)
         throw std::logic_error("cannot resize active frame");
     if (!w || !h)
         return;
+    // Callers rebuild the swapchain after a missing frame; a stalled one is still valid, and
+    // rebuilding would wait for the very work that is stuck.
+    if (stalled && w == width && h == height)
+        return;
+    abandonAcquire(*this);
     ck(vkDeviceWaitIdle(device));
     collect();
     for (auto &c : frames)

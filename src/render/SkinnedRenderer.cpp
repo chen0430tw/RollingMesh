@@ -22,7 +22,7 @@ struct SkinnedRenderer::Impl {
     Impl(RenderDevice&device,LocomotionClips clips):d(device),motion(clips),ring(d,32768),clips(clips){}
     std::vector<uint8_t> shader(const std::string&dir,const char*stage,const char*name="skin"){std::ifstream f(std::filesystem::u8path(dir+"/"+name+"."+stage+(d.backend()==Backend::Vulkan?".vk":".dx")),std::ios::binary);if(!f)throw std::runtime_error("missing RHI skin shader");return {std::istreambuf_iterator<char>(f),{}};}
     void init(const std::string&asset,const std::string&dir){
-        model=loadGltf(asset);if(!model.valid()||model.numJoints<=0||model.numJoints>256)throw std::runtime_error("skinned asset needs 1..256 joints: "+asset);
+        if(!asset.empty())model=loadGltf(asset);if(model.vertices.empty()||model.numJoints<=0||model.numJoints>256)throw std::runtime_error("skinned asset needs 1..256 joints: "+asset);
         if(model.animCount>0){for(auto clip:{clips.idle,clips.walk,clips.run})if(clip<0||clip>=model.animCount)throw std::invalid_argument("locomotion clip outside asset");}
         vb=d.createBuffer({model.vertices.size()*sizeof(GltfVertex),BufferUsage::Vertex,Memory::DeviceLocal,"skinned vertices"},bytes(model.vertices));
         std::vector<Vertex> geometry(model.vertices.size());std::vector<uint32_t> classes;std::map<std::array<uint32_t,8>,uint32_t> classIds;
@@ -38,12 +38,14 @@ struct SkinnedRenderer::Impl {
     ~Impl(){d.graphicsQueue().waitIdle();for(auto g:groups)d.destroy(g);for(auto t:textures)d.destroy(t);if(fill)d.destroy(fill);if(outline)d.destroy(outline);if(shadow)d.destroy(shadow);if(vb)d.destroy(vb);if(ib)d.destroy(ib);gltfFree(model);}
 };
 SkinnedRenderer::SkinnedRenderer(RenderDevice&d,const std::string&asset,const std::string&dir,LocomotionClips clips):impl_(std::make_unique<Impl>(d,clips)){impl_->init(asset,dir);}
+SkinnedRenderer::SkinnedRenderer(RenderDevice&d,GltfModel model,const std::string&dir,LocomotionClips clips):impl_(std::make_unique<Impl>(d,clips)){impl_->model=std::move(model);impl_->init({},dir);}
 SkinnedRenderer::~SkinnedRenderer()=default;
 void SkinnedRenderer::reset(Vec3 p,float yaw){impl_->position=p;impl_->yaw=yaw;impl_->motion=Locomotion(impl_->clips);std::fill(impl_->selected.begin(),impl_->selected.end(),0);}
 void SkinnedRenderer::update(Vec3 p,float yaw,float speed,float dt){impl_->position=p;impl_->yaw=yaw;impl_->motion.update(speed,dt);}
 void SkinnedRenderer::prepare(GraphicsCommandList&c,const rs::Lighting&lighting,Texture sunDepth,Buffer sunData){
     auto&i=*impl_;for(auto g:i.groups)i.d.destroy(g);i.groups.clear();i.ring.begin();
     std::vector<float> joints(256*16,0);for(int j=0;j<256;++j)for(int k=0;k<4;++k)joints[j*16+k*5]=1;
+    if(!i.model.impl){joints[0]=joints[5]=joints[10]=i.model.fitScale;joints[13]=-i.model.baseOffsetY*i.model.fitScale;}
     auto&a=i.motion.animation;gltfPoseBlend(i.model,a.time,a.clip,a.targetTime,a.target,a.alpha(),joints.data(),i.model.fitScale,0,-i.model.baseOffsetY*i.model.fitScale,0);
     i.poseScale=0;i.poseTranslation=0;for(int j=0;j<i.model.numJoints;++j){auto*m=joints.data()+j*16;float norm=0;for(int col=0;col<3;++col)for(int row=0;row<3;++row)norm+=m[col*4+row]*m[col*4+row];i.poseScale=std::max(i.poseScale,std::sqrt(norm));i.poseTranslation=std::max(i.poseTranslation,length(Vec3{m[12],m[13],m[14]}));}
     auto pose=i.ring.upload(bytes(joints),256);auto light=lighting.data();auto ls=i.ring.upload(bytes(light),256);
@@ -54,7 +56,7 @@ void SkinnedRenderer::draw(GraphicsCommandList&c,const float*vp,Vec3 eye,float p
     auto&i=*impl_;Impl::Constants pc{};std::copy_n(vp,16,pc.vp);pc.positionYaw[0]=i.position.x;pc.positionYaw[1]=i.position.y;pc.positionYaw[2]=i.position.z;pc.positionYaw[3]=i.yaw;pc.eye[0]=eye.x;pc.eye[1]=eye.y;pc.eye[2]=eye.z;
     c.setVertexBuffer(i.vb,sizeof(GltfVertex));c.setIndexBuffer(i.ib);
     i.drawnTriangles=0;for(size_t index=0;index<i.lods.size();++index){auto&levels=i.lods[index];unsigned level=0;if(i.lodEnabled){float depth=std::max(.05f,length(eye-i.position)-i.radius*i.poseScale-i.poseTranslation);for(unsigned l=1;l<levels.size();++l)if(levels[l].error*i.poseScale*projectionPixels/depth<=(l<=i.selected[index]?1.15f:.85f))level=l;}i.selected[index]=level;i.drawnTriangles+=levels[level].count/3;}
-    for(int pass=0;pass<2;++pass){c.setPipeline(pass==0?i.outline:i.fill);for(size_t index=0;index<i.model.primitives.size();++index){auto&p=i.model.primitives[index];auto&m=i.model.materials.at(p.material);auto&range=i.lods[index][i.selected[index]];std::copy_n(m.color,4,pc.color);pc.params[0]=m.metallic;pc.params[1]=m.roughness;pc.params[2]=m.alphaMask?m.alphaCutoff:.003f;pc.params[3]=pass==0?.015f:0;c.setBindings(i.groups.at(p.material*3+pass));c.setConstants(bytes(pc));c.drawIndexed(range.count,1,range.first);}}
+    for(int pass=i.model.outline?0:1;pass<2;++pass){c.setPipeline(pass==0?i.outline:i.fill);for(size_t index=0;index<i.model.primitives.size();++index){auto&p=i.model.primitives[index];auto&m=i.model.materials.at(p.material);auto&range=i.lods[index][i.selected[index]];std::copy_n(m.color,4,pc.color);pc.params[0]=m.metallic;pc.params[1]=m.roughness;pc.params[2]=m.alphaMask?m.alphaCutoff:.003f;pc.params[3]=pass==0?.015f:0;c.setBindings(i.groups.at(p.material*3+pass));c.setConstants(bytes(pc));c.drawIndexed(range.count,1,range.first);}}
 }
 void SkinnedRenderer::setLodEnabled(bool enabled){impl_->lodEnabled=enabled;}
 uint64_t SkinnedRenderer::triangles()const{return impl_->drawnTriangles;}

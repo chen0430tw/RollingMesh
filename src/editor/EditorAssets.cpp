@@ -48,11 +48,17 @@ stream::Asset loadModel(const std::string &path) {
   for (char &c : ext)
     c = char(std::tolower((unsigned char)c));
   stream::Asset out;
-  if (ext == ".gltf" || ext == ".glb") {
+  if (ext == ".gltf" || ext == ".glb" || ext == ".vrm") {
     auto g = loadGltf(path);
     if (!g.valid())
-      throw std::runtime_error("当前 glTF 导入需要带蒙皮的模型");
+      throw std::runtime_error("无法读取 glTF 模型，或其中没有三角网格");
     try {
+      if (g.composed) {
+        std::vector<float> joints(size_t(g.numJoints) * 16);
+        gltfPose(g, 0, -1, joints.data(), 1, 0, 0, 0);
+        for (auto &v : g.vertices)
+          gltfSkinVertex(v, joints.data());
+      }
       out.model.mesh.vertices.resize(g.vertices.size());
       for (size_t i = 0; i < g.vertices.size(); ++i) {
         auto &s = g.vertices[i];

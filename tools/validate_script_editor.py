@@ -55,6 +55,8 @@ for viewer in ('mmd_viewer','rhi_viewer'):
    try:
     wait(p,lambda:(u.EnumWindows(enum,0) or True) and 'RME_MonoEditor' in found,'editor startup')
     main=found['RME_MMD' if viewer=='mmd_viewer' else 'RME_Common_RHI'];editor=found['RME_MonoEditor']
+    # The top-level window is visible to EnumWindows before its last child exists.
+    wait(p,lambda:all(u.GetDlgItem(editor,i) for i in (101,108,109,111)),'editor controls created')
     code=u.GetDlgItem(editor,101);diag=u.GetDlgItem(editor,108);state=u.GetDlgItem(editor,109);info=u.GetDlgItem(editor,111)
     wait(p,lambda:'中文脚本' in get(code) and '骨骼' in get(info),'Unicode source and metadata initialized')
     u.PostMessageW(editor,0x0111,102,0)

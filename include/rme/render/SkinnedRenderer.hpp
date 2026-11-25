@@ -9,6 +9,8 @@ class SkinnedRenderer {
     struct Impl;std::unique_ptr<Impl> impl_;
 public:
     SkinnedRenderer(rhi::RenderDevice&,const std::string& asset,const std::string& shaderDirectory,LocomotionClips clips={});
+    // Takes ownership of an already loaded model.
+    SkinnedRenderer(rhi::RenderDevice&,GltfModel model,const std::string& shaderDirectory,LocomotionClips clips={});
     ~SkinnedRenderer();
     void reset(Vec3 position,float yaw);
     void update(Vec3 position,float yaw,float actualSpeed,float dt);

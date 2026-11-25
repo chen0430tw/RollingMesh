@@ -81,7 +81,7 @@ try:
  host,hostlog=launch('vulkan');processes.append(host)
  root=wait(processes,lambda:windows(host).get('RME_Gui'),'Vulkan GUI creation')
  pages=wait(processes,lambda:frames(root) if len(frames(root))==13 else None,'three native frames')
- assert set(pages)=={'world','stream','network','assets','materials','motion','particles','project','plugins','placement'}
+ assert set(pages)=={'world','stream','network','assets','materials','motion','particles','project','plugins','placement','spectrum','lights','medium'}
  w,s,n=pages['world'],pages['stream'],pages['network']
  wait(processes,lambda:read(hostlog).count('[stream] uploaded=')>=6,'initial streamed scene')
  write(w,201,'0.5');command(w,202)

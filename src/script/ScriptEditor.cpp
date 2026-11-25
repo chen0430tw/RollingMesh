@@ -221,25 +221,40 @@ struct ScriptEditor::Impl
         else
             notice("当前场景没有 MMD 脚本目标。启动 rhi_viewer --script-editor 会加载默认角色；已有角色请使用 --mmd。");
     }
+    int px(int units) const
+    {
+        auto dpi = GetDpiForWindow(window ? window : owner);
+        return MulDiv(units, dpi ? int(dpi) : 96, 96);
+    }
+    void makeFont()
+    {
+        auto old = font;
+        font = CreateFontW(-px(16), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                           CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, FIXED_PITCH, L"Consolas");
+        for (auto h = GetWindow(window, GW_CHILD); h; h = GetWindow(h, GW_HWNDNEXT))
+            SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        if (old)
+            DeleteObject(old);
+    }
     void layout()
     {
         RECT r;
         GetClientRect(window, &r);
         int w = r.right, h = r.bottom;
-        int x = 8;
+        int x = px(8);
         int ids[]{Open, Save, SaveAs, Compile, Pause, Stop};
         int sizes[]{65, 65, 75, 125, 65, 65};
         for (int i = 0; i < 6; ++i)
         {
-            MoveWindow(GetDlgItem(window, ids[i]), x, 8, sizes[i], 27, TRUE);
-            x += sizes[i] + 6;
+            MoveWindow(GetDlgItem(window, ids[i]), x, px(8), px(sizes[i]), px(27), TRUE);
+            x += px(sizes[i] + 6);
         }
-        MoveWindow(state, x + 6, 12, w - x - 16, 23, TRUE);
-        MoveWindow(pathLabel, 8, 43, w - 16, 22, TRUE);
-        int infoW = 240, srcW = w - infoW - 28, srcH = h - 240;
-        MoveWindow(source, 8, 70, srcW, srcH, TRUE);
-        MoveWindow(info, srcW + 16, 70, infoW, srcH, TRUE);
-        MoveWindow(diagnostics, 8, h - 160, w - 16, 152, TRUE);
+        MoveWindow(state, x + px(6), px(12), w - x - px(16), px(23), TRUE);
+        MoveWindow(pathLabel, px(8), px(43), w - px(16), px(22), TRUE);
+        int infoW = px(240), srcW = w - infoW - px(28), srcH = h - px(240);
+        MoveWindow(source, px(8), px(70), srcW, srcH, TRUE);
+        MoveWindow(info, srcW + px(16), px(70), infoW, srcH, TRUE);
+        MoveWindow(diagnostics, px(8), h - px(160), w - px(16), px(152), TRUE);
     }
     static LRESULT CALLBACK proc(HWND h, UINT message, WPARAM w, LPARAM l)
     {
@@ -260,7 +275,15 @@ struct ScriptEditor::Impl
         if (message == WM_GETMINMAXINFO)
         {
             auto m = reinterpret_cast<MINMAXINFO *>(l);
-            m->ptMinTrackSize = {780, 520};
+            m->ptMinTrackSize = {p->px(780), p->px(520)};
+            return 0;
+        }
+        if (message == WM_DPICHANGED && p->source)
+        {
+            auto r = *reinterpret_cast<RECT *>(l);
+            p->makeFont();
+            SetWindowPos(h, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            p->layout();
             return 0;
         }
         if (message == WM_SIZE && p->source)
@@ -340,11 +363,10 @@ ScriptEditor::ScriptEditor(void *native, mmd::Model *model, bool visible) : impl
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
     RegisterClassW(&wc);
     p.window = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"RME · C# 脚本编辑器", WS_OVERLAPPEDWINDOW,
-                               CW_USEDEFAULT, CW_USEDEFAULT, 1040, 760, p.owner, nullptr, wc.hInstance, &p);
+                               CW_USEDEFAULT, CW_USEDEFAULT, p.px(1040), p.px(760), p.owner, nullptr, wc.hInstance, &p);
     if (!p.window)
         throw std::runtime_error("cannot create script editor");
-    p.font = CreateFontW(-16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                         CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, FIXED_PITCH, L"Consolas");
+    p.makeFont();
     auto child = [&](const wchar_t *type, const wchar_t *label, DWORD style, int id) {
         auto h = CreateWindowExW(type == std::wstring(L"EDIT") ? WS_EX_CLIENTEDGE : 0, type, label,
                                  WS_CHILD | WS_VISIBLE | style, 0, 0, 10, 10, p.window,

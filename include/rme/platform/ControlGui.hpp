@@ -60,7 +60,12 @@ enum class ActionType {
   DeleteAsset,
   DeleteObjects,
   NewProject,
-  ShowScriptEditor
+  ShowScriptEditor,
+  Undo,
+  Redo,
+  AddPrimitive,
+  DragAsset, // text = source, value/second = viewport u/v (second < 0: outside)
+  DropAsset
 };
 struct Action {
   ActionType type;
@@ -86,6 +91,8 @@ struct Status {
   std::string model, pluginState;
   double motionTime = 0, motionDuration = 3;
   bool motionPlaying = true, particles = false;
+  // Presented frames: average rate and time, and the slowest frame of the sample.
+  double fps = 0, frameMs = 0, worstMs = 0;
   unsigned particleTicks = 0;
   double world = 0, real = 0, scale = 1, rtt = 0;
   unsigned players = 0, localId = 0;
@@ -125,6 +132,12 @@ public:
   void gameplay(const std::string& character,const std::string& assembly,const std::array<int,3>& clips);
   void playState(bool playing);
   void exportBusy(bool busy);
+  // Labels of the next undo / redo step; empty disables the command.
+  void history(const std::string &undo, const std::string &redo);
+  // Highlights a catalog asset in every asset list.
+  void pickAsset(const std::string &source);
+  // Transient status-bar text that is not logged.
+  void hint(const std::string &);
   std::string projectDialog(bool save);
   void placementMode(bool enabled, float plane, float snap);
   std::vector<Action> takeActions();
@@ -340,7 +353,32 @@ enum Control : unsigned {
   MediumAbsorbB = 1610,
   MediumSteps = 1611,
   ApplyMedium = 1612,
-  MediumStatus = 1613
+  MediumStatus = 1613,
+  // Integrated workspace: direct children of the suite window.
+  DeviceText = 2200,
+  StatusText = 2201,
+  HierarchyTitle = 2202,
+  HierarchyList = 2203,
+  LightTitle = 2204,
+  DockLights = 2205,
+  DockAssets = 2206,
+  DockOutput = 2207,
+  DockImport = 2208,
+  DockDelete = 2209,
+  DockFilter = 2210,
+  DockAssetList = 2211,
+  DockLog = 2212,
+  ToggleDocks = 2213,
+  UndoEdit = 2214,
+  RedoEdit = 2215,
+  AddObject = 2216,
+  UseAsCharacter = 2217,
+  DefaultCharacter = 2218,
+  FpsText = 2219,
+  DockPreview = 2230,
+  DockPreviewText = 2231,
+  AddPrimitiveFirst = 2220, // one command per editor::primitiveNames entry
+  AddPrimitiveLast = 2225
 };
 void registerProjectFiles();
 } // namespace rme::gui

@@ -53,7 +53,7 @@ struct Assets {
     void add(const fs::path&input){
         auto path=canonicalPath(input);require(fs::is_regular_file(path),"missing dependency: "+utf8(path));if(!files.insert(path).second)return;
         auto extension=lower(utf8(path.extension()));
-        if(extension==".glb"||extension==".gltf"){
+        if(extension==".glb"||extension==".gltf"||extension==".vrm"){
             auto bytes=text(path);cgltf_options options{};cgltf_data*data=nullptr;
             require(cgltf_parse(&options,bytes.data(),bytes.size(),&data)==cgltf_result_success,"cannot parse glTF dependencies: "+utf8(path));
             struct Release{cgltf_data*data;~Release(){cgltf_free(data);}} release{data};

@@ -232,7 +232,7 @@ endif()
 
 if(WIN32 AND Vulkan_FOUND)
     enable_language(RC)
-    add_executable(rhi_viewer examples/rhi_viewer.cpp resources/windows/studio.rc)
+    add_executable(rhi_viewer examples/rhi_viewer.cpp resources/windows/studio.rc resources/windows/studio.manifest)
     target_include_directories(rhi_viewer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/resources/windows")
     target_link_libraries(rhi_viewer PRIVATE rme_rhi rme_core)
     target_compile_definitions(rhi_viewer PRIVATE RME_RHI_SHADER_DIR="${RME_RHI_SHADER_DIR}" RME_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
@@ -567,7 +567,7 @@ endif()
 
 # Dedicated GUI entry, sharing the complete feature set with the common viewer.
 if(WIN32 AND TARGET rhi_viewer AND TARGET rme_gui)
- add_executable(rme_studio WIN32 examples/rhi_viewer.cpp resources/windows/studio.rc)
+ add_executable(rme_studio WIN32 examples/rhi_viewer.cpp resources/windows/studio.rc resources/windows/studio.manifest)
  target_link_libraries(rme_studio PRIVATE $<TARGET_PROPERTY:rhi_viewer,LINK_LIBRARIES>)
  target_include_directories(rme_studio PRIVATE $<TARGET_PROPERTY:rhi_viewer,INCLUDE_DIRECTORIES>)
  target_compile_definitions(rme_studio PRIVATE $<TARGET_PROPERTY:rhi_viewer,COMPILE_DEFINITIONS> RME_STUDIO=1)
