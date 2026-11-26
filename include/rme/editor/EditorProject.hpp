@@ -34,7 +34,14 @@ Clip readClip(const std::string &);
 void saveClip(const std::string &, const Clip &);
 struct Plugin {
   std::string name, kind, entry;
+  std::string manifest; // the .rmeplugin in Plugins/, empty for built-in modules
+  bool global = false;  // installed in the engine plugin folder (every project), not the project
+  bool enabled = false; // filled in by the editor for display
 };
+// The *.rmeplugin manifests directly in folder; entries must lie inside folder.
+std::vector<Plugin> readPlugins(const std::string &folder, bool global);
+// A C# file written as an importer plugin (Rme.Importer with Extensions() and Import()).
+bool isImporterSource(const std::string &csFile);
 struct File {
   std::string relative;
   bool directory = false;

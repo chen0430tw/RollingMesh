@@ -13,6 +13,7 @@
 #include "rme/avg/Menu.hpp"
 #include "rme/editor/Primitives.hpp"
 #include "rme/editor/ProjectDocument.hpp"
+#include "rme/editor/EngineSettings.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -183,6 +184,41 @@ struct Window::Impl {
           p->queue({ActionType::SeekMotion, value});
           return 0;
         }
+        if (m == WM_DRAWITEM && (w == AddPlugin || w == RemovePluginButton)) {
+          auto item = reinterpret_cast<DRAWITEMSTRUCT *>(l);
+          auto r = item->rcItem;
+          bool add = w == AddPlugin, down = item->itemState & ODS_SELECTED,
+               off = item->itemState & ODS_DISABLED;
+          auto color = off ? RGB(170, 170, 170)
+                       : add ? (down ? RGB(26, 127, 55) : RGB(46, 160, 67))
+                             : (down ? RGB(164, 14, 38) : RGB(207, 34, 46));
+          FillRect(item->hDC, &r, GetSysColorBrush(COLOR_BTNFACE));
+          auto brush = CreateSolidBrush(color);
+          auto pen = CreatePen(PS_SOLID, 1, color);
+          auto oldBrush = SelectObject(item->hDC, brush), oldPen = SelectObject(item->hDC, pen);
+          int radius = std::max(4, int(r.bottom - r.top) / 4);
+          RoundRect(item->hDC, r.left, r.top, r.right, r.bottom, radius, radius);
+          SelectObject(item->hDC, oldBrush);
+          SelectObject(item->hDC, oldPen);
+          DeleteObject(brush);
+          DeleteObject(pen);
+          // The sign is drawn as bars so it stays crisp at any DPI.
+          int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+          int half = std::max(4, int(std::min(r.right - r.left, r.bottom - r.top)) * 3 / 10);
+          int thick = std::max(2, half / 3);
+          RECT bar{cx - half, cy - thick / 2, cx + half, cy - thick / 2 + thick};
+          FillRect(item->hDC, &bar, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+          if (add) {
+            RECT stem{cx - thick / 2, cy - half, cx - thick / 2 + thick, cy + half};
+            FillRect(item->hDC, &stem, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+          }
+          if (item->itemState & ODS_FOCUS) {
+            auto focus = r;
+            InflateRect(&focus, -3, -3);
+            DrawFocusRect(item->hDC, &focus);
+          }
+          return TRUE;
+        }
         if (m == WM_DRAWITEM && w >= PickDark && w <= PickLight) {
           auto item = reinterpret_cast<DRAWITEMSTRUCT *>(l);
           auto c = p->spectrumState.palette.data() + (w - PickDark) * 3;
@@ -266,9 +302,10 @@ struct Window::Impl {
       }
     return DefWindowProcW(h, m, w, l);
   }
+  Layout startLayout;
   Impl(void *o, Options options, bool hide)
       : owner(static_cast<HWND>(o)), integrated(options.integrated),
-        hidden(hide) {
+        hidden(hide), startLayout(options.layout) {
     if (!IsWindow(owner))
       throw std::invalid_argument("GUI needs a valid engine owner window");
     if (!SetWindowSubclass(owner, closeOwner, reinterpret_cast<UINT_PTR>(this),
@@ -1665,9 +1702,20 @@ struct Window::Impl {
     SetWindowPos(owner, nullptr, 0, 0, 0, 0,
                  SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED);
     createSuiteControls();
-    select(9);
+    select(startLayout.panel >= 0 && unsigned(startLayout.panel) < panels.size() ? unsigned(startLayout.panel) : 9);
     layout();
-    ShowWindow(root, SW_SHOW);
+    // The remembered placement is used only while it still lies on a monitor.
+    auto &w = startLayout.window;
+    RECT saved{w[0], w[1], w[0] + w[2], w[1] + w[3]};
+    if (w[2] >= 400 && w[3] >= 300 && MonitorFromRect(&saved, MONITOR_DEFAULTTONULL)) {
+      WINDOWPLACEMENT placement{sizeof(placement)};
+      placement.rcNormalPosition = saved;
+      placement.showCmd = startLayout.maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+      SetWindowPlacement(root, &placement);
+    } else
+      ShowWindow(root, startLayout.maximized ? SW_SHOWMAXIMIZED : SW_SHOW);
+    if (startLayout.panelsCollapsed)
+      toggleDocks();
     SetFocus(owner);
   }
   std::string projectDialog(bool save) {
@@ -2473,14 +2521,17 @@ struct Window::Impl {
 
     heading(8, L"内置模块与 Mono 插件");
     row(8, 120, {{listbox(8, PluginList)}}, true);
+    // Green + installs a plugin picked from disk; red - removes the selected one.
+    auto add = make(8, L"BUTTON", L"添加插件", AddPlugin, WS_TABSTOP | BS_OWNERDRAW);
+    auto remove = make(8, L"BUTTON", L"移除所选插件", RemovePluginButton, WS_TABSTOP | BS_OWNERDRAW);
     auto enable = button(8, L"启用所选", EnablePlugin);
     auto disable = button(8, L"停用所选", DisablePlugin);
-    buttons(8, {enable, disable, button(8, L"重新扫描", RefreshPlugins)});
+    row(8, 28, {{add, 30}, {remove, 30}, {enable}, {disable}, {button(8, L"重新扫描", RefreshPlugins)}});
     row(8, 80, {{make(8, L"STATIC", L"未启用脚本插件", PluginStatus)}});
     heading(8, L"安装");
     pathRow(8, L"", PluginPath, BrowsePlugin);
     row(8, 28, {{button(8, L"安装 C# / 插件清单", InstallPlugin)}});
-    note(8, L"插件由你主动启用，发现时不会自动运行。");
+    note(8, L"安装到引擎插件文件夹，所有项目都能用；启用过的插件下次启动会自动再启用。");
   }
   void populate() {
     if (!hwnd)
@@ -2502,7 +2553,8 @@ struct Window::Impl {
     old = SendMessageW(list, LB_GETCURSEL, 0, 0);
     SendMessageW(list, LB_RESETCONTENT, 0, 0);
     for (auto &p : content.plugins) {
-      auto s = wide("[" + p.kind + "] " + p.name);
+      auto s = wide("[" + p.kind + "] " + p.name + (p.manifest.empty() || p.global ? "" : "（本项目）") +
+                    (p.enabled ? " · 已启用" : ""));
       SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(s.c_str()));
     }
     if (!content.plugins.empty())
@@ -2564,7 +2616,7 @@ struct Window::Impl {
       nodes[f.relative] = node;
     }
   }
-  void browse(unsigned panel, unsigned id) {
+  bool browse(unsigned panel, unsigned id) {
     wchar_t file[32768]{};
     OPENFILENAMEW dialog{sizeof(dialog)};
     dialog.hwndOwner = hwnd;
@@ -2573,10 +2625,12 @@ struct Window::Impl {
     dialog.lpstrFilter =
         L"资源文件\0*.obj;*.fbx;*.unity;*.prefab;*.dff;*.ini;*.buf;*.ib;*.pmx;*.pmd;*.gltf;*."
         L"glb;*.vrm;*.mtl;*.rmemat;*.png;*.jpg;*.jpeg;*.dds;*.vmd;*."
-        L"vpd;*.rmeanim;*.rmeavg;*.cs;*.nbt;*.schem;*.odr;*.mesh;*.rmeplugin;*.rmeprefab;*.wav;*.flac;*.mp3\0全部文件\0*.*\0";
+        L"vpd;*.rmeanim;*.rmeavg;*.cs;*.nbt;*.schem;*.odr;*.mesh;*.wft;*.wdr;*.wdd;*.rmeplugin;*.rmeprefab;*.wav;*.flac;*.mp3\0全部文件\0*.*\0";
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (GetOpenFileNameW(&dialog))
-      set(item(panel, id), file);
+    if (!GetOpenFileNameW(&dialog))
+      return false;
+    set(item(panel, id), file);
+    return true;
   }
   bool editorCommand(unsigned id) {
     if (id == BrowseAsset) {
@@ -2715,6 +2769,26 @@ struct Window::Impl {
       queue({ActionType::InstallPlugin, 0, 0, utf8(text(item(8, PluginPath)))});
       return true;
     }
+    if (id == AddPlugin) {
+      if (browse(8, PluginPath))
+        queue({ActionType::InstallPlugin, 0, 0, utf8(text(item(8, PluginPath)))});
+      return true;
+    }
+    if (id == RemovePluginButton) {
+      auto i = SendMessageW(item(8, PluginList), LB_GETCURSEL, 0, 0);
+      if (i < 0 || size_t(i) >= content.plugins.size())
+        throw std::invalid_argument("请先在列表中选择要移除的插件");
+      auto &plugin = content.plugins[size_t(i)];
+      if (plugin.kind == "particles" || plugin.kind == "editor")
+        throw std::invalid_argument("内置模块不能移除，可以停用");
+      auto question = L"移除插件「" + wide(plugin.name) + L"」？\n\n" +
+                      (plugin.global ? std::wstring(L"会从引擎插件文件夹删除，所有项目都不再列出它")
+                                     : std::wstring(L"会删除本项目 Plugins 文件夹里的这份副本")) +
+                      L"；你最初安装时选的原文件不受影响。";
+      if (MessageBoxW(hwnd, question.c_str(), L"移除插件", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES)
+        queue({ActionType::RemovePlugin, double(i)});
+      return true;
+    }
     return false;
   }
 
@@ -2818,7 +2892,7 @@ struct Window::Impl {
     AppendMenuW(run,MF_STRING,TogglePlay,L"开始 / 停止游玩\tF4");
     AppendMenuW(run,MF_STRING,MenuScript,L"C# 脚本编辑器");
     AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(run),L"运行");
-    auto help=CreatePopupMenu();AppendMenuW(help,MF_STRING,MenuAbout,L"关于 RME Studio");
+    auto help=CreatePopupMenu();AppendMenuW(help,MF_STRING,MenuSettings,L"打开引擎设定档文件夹");AppendMenuW(help,MF_SEPARATOR,0,nullptr);AppendMenuW(help,MF_STRING,MenuAbout,L"关于 RME Studio");
     AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(help),L"帮助");
     return menu;
   }
@@ -2858,6 +2932,7 @@ struct Window::Impl {
     if(id==MenuScript){queue({ActionType::ShowScriptEditor});return;}
     if(id==MenuAbout){MessageBoxW(suite?suite:hwnd,L"RME Studio\nRollingMesh Engine\n场景、资产、动画、光照、脚本、游玩与游戏导出",L"关于 RME Studio",MB_OK);return;}
     if(id==MenuImport){select(3);command(BrowseAsset,BN_CLICKED);return;}
+    if(id==MenuSettings){try{auto folder=wide(editor::EngineSettings::folder());ShellExecuteW(suite?suite:hwnd,L"open",folder.c_str(),nullptr,nullptr,SW_SHOWNORMAL);}catch(const std::exception&e){feedback(e.what(),true);}return;}
     if(id==NewProject){if(playing){feedback("请先停止游玩，再新建项目");return;}auto path=projectDialog(true);if(!path.empty())queue({ActionType::NewProject,0,0,path});return;}
     if(id==DeleteObjects){if(playing){feedback("请先停止游玩，再删除对象");return;}if(content.selection.empty()){feedback("请先选择场景对象");return;}Action a{ActionType::DeleteObjects};for(auto objectId:content.selection)a.values.push_back(double(objectId));queue(std::move(a));return;}
     if(id==ExportTarget&&notification==CBN_SELCHANGE){exportAvailability();return;}
@@ -3247,6 +3322,20 @@ void Window::feedback(const std::string &s, bool error) {
   impl->feedback(s, error);
 }
 void Window::toggle() { impl->toggleDocks(); }
+Layout Window::layout() const {
+  auto l = impl->startLayout;
+  if (!impl->suite || !IsWindow(impl->suite))
+    return l;
+  WINDOWPLACEMENT placement{sizeof(placement)};
+  if (GetWindowPlacement(impl->suite, &placement)) {
+    auto &r = placement.rcNormalPosition;
+    l.window = {int(r.left), int(r.top), int(r.right - r.left), int(r.bottom - r.top)};
+    l.maximized = placement.showCmd == SW_SHOWMAXIMIZED || IsZoomed(impl->suite);
+  }
+  l.panelsCollapsed = !(impl->hwnd && IsWindowVisible(impl->hwnd));
+  l.panel = int(impl->selected);
+  return l;
+}
 bool Window::created() const { return impl->registered; }
 void *Window::nativeWindow() const { return impl->hwnd; }
 size_t Window::length() const {

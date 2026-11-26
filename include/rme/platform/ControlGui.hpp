@@ -3,6 +3,7 @@
 #include "rme/editor/Placement.hpp"
 #include "rme/render/ParticleField.hpp"
 #include "rme/render/RenderingSpectrum.hpp"
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -11,9 +12,16 @@
 #include <vector>
 
 namespace rme::gui {
+// Studio window arrangement remembered between runs (see editor::EngineSettings).
+struct Layout {
+  std::array<int, 4> window{}; // x, y, width, height of the restored window; width 0 = default
+  bool maximized = false, panelsCollapsed = false;
+  int panel = -1;              // tool panel page, -1 = default
+};
 struct Options {
   bool enabled = false, report = false, integrated = true;
   std::string project;
+  Layout layout;
   bool parse(const std::string &);
 };
 enum class ActionType {
@@ -40,6 +48,7 @@ enum class ActionType {
   EnablePlugin,
   DisablePlugin,
   InstallPlugin,
+  RemovePlugin,
   SelectObjects,
   SelectRegion,
   ApplyPlacement,
@@ -150,6 +159,8 @@ public:
   std::vector<Action> takeActions();
   void feedback(const std::string &, bool error = false);
   void toggle();
+  // Current Studio window arrangement (the start layout before the window exists).
+  Layout layout() const;
   bool created() const;
   void *nativeWindow() const;
   size_t length() const;
@@ -246,6 +257,8 @@ enum Control : unsigned {
   BrowsePlugin = 1105,
   InstallPlugin = 1106,
   PluginStatus = 1107,
+  AddPlugin = 1108,
+  RemovePluginButton = 1109,
   PlacementTab = 110,
   ObjectList = 1200,
   SelectAll = 1201,
@@ -284,6 +297,7 @@ enum Control : unsigned {
   MenuScript = 2102,
   MenuAbout = 2103,
   MenuImport = 2104,
+  MenuSettings = 2105,
   ExportTarget = 2000,
   ExportOutput = 2001,
   BrowseExport = 2002,

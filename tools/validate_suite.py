@@ -4,6 +4,11 @@ import ctypes as C,ctypes.wintypes as W
 import subprocess,tempfile,time,math,json,re
 from PIL import ImageGrab,Image
 ROOT=Path(__file__).resolve().parents[1];OUT=ROOT/'out/profiling/suite';OUT.mkdir(parents=True,exist_ok=True)
+import os
+# Studio keeps per-user engine settings (last project, layout, installed plugins); validators never touch the real ones.
+def fresh_settings():
+ os.environ['RME_SETTINGS_DIR']=tempfile.mkdtemp(prefix='rme_settings_');return Path(os.environ['RME_SETTINGS_DIR'])
+fresh_settings()
 u=C.windll.user32
 u.SendMessageW.argtypes=[W.HWND,W.UINT,W.WPARAM,W.LPARAM];u.SendMessageW.restype=W.LPARAM
 u.PostMessageW.argtypes=[W.HWND,W.UINT,W.WPARAM,W.LPARAM]

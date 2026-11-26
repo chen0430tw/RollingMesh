@@ -19,7 +19,7 @@ build_msvc/rhi_viewer.exe --backend=vulkan --gui --gui-report
 | `motion` | PMX/PMD 骨骼、VMD/VPD 加载、播放暂停、时间轴定位、局部旋转关键帧写入／删除／保存／重载 |
 | `particles` | GPU Sparks 启停、发射率、重力、反弹、位置、烟雾开关、应用和重置 |
 | `project` | 项目目录树、文件刷新、双击文件送到 Assets，资产登记文件会解析为原资源路径 |
-| `plugins` | 内置模块、C# 或插件清单安装、启停、Mono 编译与运行反馈 |
+| `plugins` | 内置模块、C# 或插件清单安装（绿色 ＋）与移除（红色 −）、启停、Mono 编译与运行反馈 |
 | `placement` | 对象多选、视口框选、世界范围筛选、坐标／旋转／缩放、点击摆放、预制组合保存和实例化 |
 
 
@@ -141,7 +141,27 @@ build_msvc/rhi_viewer.exe --backend=d3d12 --gui --stream --project=D:/MyRmeProje
 
 粒子页直接重建现有 GPU Sparks 参数，保留场景与 MMD 蒙皮碰撞接入；重置清空模拟而不改参数。当前是 Sparks 发射器面板，尚非 Niagara 式节点图。
 
-Plugins 列出内置 GPU Sparks、Mono 脚本编辑器及 `Plugins/*.rmeplugin`。内置模块可启停。安装 `.cs` 会复制该单文件并建立清单；安装清单时会复制其 `.cs` 或 `.dll` 入口。重复同名安装被拒绝，不覆盖现有插件。外部插件只有主动点击启用后才执行，不在发现时自动运行。
+Plugins 列出内置 GPU Sparks、Mono 脚本编辑器、引擎插件文件夹里的插件（所有项目共用）及本项目 `Plugins/*.rmeplugin`（标「本项目」），已启用的标「已启用」。内置模块可启停。安装（下方按钮或绿色 ＋）放进引擎插件文件夹：安装 `.cs` 会复制该单文件并建立清单；安装清单时会复制其 `.cs` 或 `.dll` 入口。重复同名安装被拒绝，不覆盖现有插件。列表下方绿色 ＋ 选择文件并直接安装；红色 − 在确认后停用并移除所选插件，删除它所在插件文件夹里的清单、副本与编译产物（安装时选的原文件不动，已导入的网格保留）；内置模块只能停用不能移除。直接安装的 `.cs` 若定义了 `Rme.Importer`（`Extensions()` 与 `Import(string)`）即按导入插件登记，旧版本当作脚本插件登记的也会按导入插件列出。外部插件只有主动点击启用后才执行，不在发现时自动运行；启用状态记在引擎设定档，下次启动或打开其他项目时自动再启用（脚本插件需要 MMD 目标时跳过）。
+
+### 引擎设定档
+
+Studio 把与项目无关、跟着用户走的设置写在 `%LOCALAPPDATA%\RollingMesh\Studio\engine.rmesettings`（「帮助 → 打开引擎设定档文件夹」），
+插件安装在同一处的 `Plugins/`。环境变量 `RME_SETTINGS_DIR` 可改用别的文件夹（验证脚本用它隔离）。打包后的游戏不读这个文件。
+
+```text
+RME_SETTINGS 1
+project "D:/Games/我的项目/Studio.rmeproj"   # 最后打开的项目：启动时没给项目就打开它
+backend vulkan                               # 命令行没给 --backend 时使用；关闭时记下本次的后端
+window 60 40 1538 900 normal                 # 窗口位置与大小（maximized = 最大化），不在任何显示器上时用默认
+panel 3                                      # 右侧工具面板
+panels shown                                 # F8 收起 = collapsed
+plugin "C:/Users/.../Studio/Plugins/MinecraftNbt.rmeplugin"   # 已启用的插件，每行一个
+```
+
+项目打开时记下 `project`；启用、停用、安装、移除插件时立即写入；关闭 Studio 时记下窗口、面板与后端。无法识别的行被跳过，
+其余照常读取。Studio 关闭时可直接编辑此文件。场景、材质、光照等仍保存在各自的 `.rmeproj` 里。
+`python tools/validate_settings.py` 连续启动三次 Studio：安装并启用插件、移动窗口后关闭；不给项目再启动时核对上次项目、窗口与面板恢复，
+插件未经点击即启用并能导入；换一个项目时插件同样恢复，停用后关闭，设定档中不再有该插件。
 
 ```text
 name "My Motion Plugin"

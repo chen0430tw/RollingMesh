@@ -13,6 +13,7 @@
 #endif
 #include "rme/editor/Primitives.hpp"
 #include "rme/editor/StudioProject.hpp"
+#include "rme/editor/EngineSettings.hpp"
 #include "rme/geometry/ProceduralMesh.hpp"
 #include "rme/io/AtomicFile.hpp"
 #include <map>
@@ -450,6 +451,7 @@ int wmain(int argc, wchar_t **argv)
         // Designed title / Esc menus (RME_UI text).
         std::string menuText;
         Backend backend = Backend::Vulkan;
+        bool backendGiven = false;
         rme::stream::Options streamOptions;
         rme::time::Options clockOptions;
         rme::gui::Options guiOptions;
@@ -469,6 +471,7 @@ int wmain(int argc, wchar_t **argv)
 #endif
         bool validation = false, hidden = false,discardOnClose=false,audioDevice=true;
         std::string startupProjectFile;
+        rme::editor::EngineSettings settings;bool useSettings=false;
         uint32_t limit = 0;
         std::string maskCapture;
         std::string capture, scene = "scenes/mini.rmscene", live2d, mmdAsset, mmdMotion, materialFx;
@@ -524,6 +527,8 @@ int wmain(int argc, wchar_t **argv)
             if (sparksOptions.parse(a))
                 continue;
 #endif
+            if (a == "--backend=d3d12" || a == "--backend=vulkan")
+                backendGiven = true;
             if (a == "--backend=d3d12")
                 backend = Backend::D3D12;
             else if (a == "--script-editor")
@@ -580,6 +585,19 @@ int wmain(int argc, wchar_t **argv)
         }
 #ifdef RME_STUDIO
         bool explicitScene=false;for(int i=1;i<argc;++i)if(std::wstring_view(argv[i]).starts_with(L"--scene="))explicitScene=true;
+        // Engine settings (per user): last project, backend, window layout, enabled plugins.
+        useSettings=!runtimeMode;
+        if(useSettings){
+            try{settings=rme::editor::EngineSettings::load();}catch(const std::exception&e){std::cerr<<"[settings] "<<e.what()<<std::endl;useSettings=false;}
+            if(useSettings){
+                if(!backendGiven&&settings.backend=="d3d12")backend=Backend::D3D12;
+                guiOptions.layout={settings.window,settings.maximized,settings.panelsCollapsed,settings.panel};
+                std::error_code missing;
+                if(!explicitScene&&guiOptions.project.empty()&&!settings.lastProject.empty()&&std::filesystem::is_regular_file(std::filesystem::u8path(settings.lastProject),missing))
+                    guiOptions.project=settings.lastProject;
+                std::cout<<"[settings] file="<<rme::editor::EngineSettings::file()<<" plugins="<<settings.enabledPlugins.size()<<std::endl;
+            }
+        }
         if(!runtimeMode&&!explicitScene&&!rme::editor::projectFilename(guiOptions.project)){
             auto workspace=std::filesystem::u8path(guiOptions.project);
             if(workspace.empty()){wchar_t local[32768]{};auto count=GetEnvironmentVariableW(L"LOCALAPPDATA",local,32768);if(!count||count>=32768)throw std::runtime_error("cannot locate LOCALAPPDATA");workspace=std::filesystem::path(local)/L"RollingMesh/Studio/DefaultProject";}
@@ -863,8 +881,18 @@ int wmain(int argc, wchar_t **argv)
             if(!editorProject)editorProject=std::make_unique<rme::editor::Project>(guiOptions.project.empty()?rme::editor::utf8(packaged?executableRoot/L"out"/L"editor_project":std::filesystem::path(RME_SOURCE_DIR)/L"out"/L"editor_project"):guiOptions.project);
             return *editorProject;
         };
+        // Built-in modules, then plugins installed for every project (engine folder), then this project's own.
+        auto pluginKey=[](const rme::editor::Plugin&p){return p.manifest.empty()?"builtin:"+p.kind:p.manifest;};
+        auto allPlugins=[&]{
+            auto list=project().plugins();
+            if(useSettings)try{auto engine=rme::editor::readPlugins(rme::editor::EngineSettings::pluginFolder(),true);list.insert(list.begin()+2,engine.begin(),engine.end());}catch(const std::exception&e){std::cerr<<"[settings] plugins: "<<e.what()<<std::endl;}
+            for(auto&p:list)p.enabled=!p.manifest.empty()&&settings.enabledPlugins.contains(pluginKey(p));
+            return list;
+        };
+        auto saveSettings=[&]{if(!useSettings)return;try{settings.save();}catch(const std::exception&e){std::cerr<<"[settings] "<<e.what()<<std::endl;}};
+        std::vector<rme::gui::Action> injectedActions;
         auto refreshEditor=[&]() {
-            rme::gui::Content content;auto& p=project();content.root=p.root();content.assets=p.assets();content.files=p.files();content.plugins=p.plugins();content.keys=motionClip.keys;content.objects=world.placements.objects();content.selection=world.placements.selected();if(!content.selection.empty())content.selectionTransform=world.placements.selectionPlacement();placementRevision=world.placements.revision();
+            rme::gui::Content content;auto& p=project();content.root=p.root();content.assets=p.assets();content.files=p.files();content.plugins=allPlugins();content.keys=motionClip.keys;content.objects=world.placements.objects();content.selection=world.placements.selected();if(!content.selection.empty())content.selectionTransform=world.placements.selectionPlacement();placementRevision=world.placements.revision();
 #ifdef RME_HAS_MMD
             if(mmdModel)content.bones=mmdModel->boneNames();
 #endif
@@ -1184,6 +1212,21 @@ int wmain(int argc, wchar_t **argv)
             if(!approved&&!allowProjectChange())return;
             applyProject(std::move(doc),path);history.clear();
             std::cout<<"[project] opened="<<path<<" objects="<<world.placements.objects().size()<<" keys="<<motionClip.keys.size()<<std::endl;
+            if(useSettings){
+                settings.lastProject=path;saveSettings();
+#ifdef RME_HAS_MONO
+                // Importers of the previous project's own plugins do not carry over.
+                auto listed=allPlugins();
+                std::erase_if(importers,[&](auto&i){return std::none_of(listed.begin(),listed.end(),[&](auto&p){return p.entry==i.entry;});});
+                for(size_t i=0;i<listed.size();++i){
+                    auto&p=listed[i];
+                    bool loaded=std::any_of(importers.begin(),importers.end(),[&](auto&x){return x.entry==p.entry;});
+                    if(p.manifest.empty()||!settings.enabledPlugins.contains(p.manifest)||loaded||(p.kind=="mono"&&!mmdModel))continue;
+                    rme::gui::Action restore{rme::gui::ActionType::EnablePlugin,double(i)};restore.extra=p.manifest;injectedActions.push_back(restore);
+                    std::cout<<"[settings] restore plugin="<<p.name<<std::endl;
+                }
+#endif
+            }
         };
         // Records one undoable step around fn; a failed step records nothing.
         auto recordEdit=[&](const std::string&label,uint64_t merge,bool catalog,auto&&fn){
@@ -1251,7 +1294,9 @@ int wmain(int argc, wchar_t **argv)
             }
             else if(action.type==A::OpenProject)openEditorProject(action.text);
             else if(action.type==A::RegisterProject){rme::gui::registerProjectFiles();gui->feedback("已登记 .rmeproj 打开方式；已有默认应用时请在 Windows 选择 RME。");}
-            else if(action.type==A::CloseEditor){if(allowProjectChange())quit=true;}
+            else if(action.type==A::CloseEditor){if(allowProjectChange()){quit=true;
+                if(useSettings){auto l=gui->layout();settings.window=l.window;settings.maximized=l.maximized;settings.panelsCollapsed=l.panelsCollapsed;settings.panel=l.panel;
+                    settings.backend=backend==Backend::D3D12?"d3d12":"vulkan";if(!activeProjectFile.empty())settings.lastProject=activeProjectFile;saveSettings();std::cout<<"[settings] saved="<<rme::editor::EngineSettings::file()<<std::endl;}}}
             else return false;return true;
         };
         if(!startupProjectFile.empty())openEditorProject(startupProjectFile);
@@ -1425,7 +1470,8 @@ int wmain(int argc, wchar_t **argv)
 #endif
             }
             else if(action.type==A::EnablePlugin||action.type==A::DisablePlugin){
-                auto plugins=project().plugins();auto index=size_t(action.value);if(index>=plugins.size())throw std::invalid_argument("插件列表已变，请刷新");auto& plugin=plugins[index];bool enable=action.type==A::EnablePlugin;
+                auto plugins=allPlugins();auto index=size_t(action.value);if(index>=plugins.size())throw std::invalid_argument("插件列表已变，请刷新");auto& plugin=plugins[index];bool enable=action.type==A::EnablePlugin;
+                if(!action.extra.empty()&&action.extra!=pluginKey(plugin))throw std::invalid_argument("插件列表已变，未恢复 "+action.extra);
                 if(plugin.kind=="particles"){
 #ifdef RME_HAS_PARTICLES
                     sparksOptions.enabled=enable;rebuildSparks();
@@ -1439,7 +1485,7 @@ int wmain(int argc, wchar_t **argv)
                     if(enable){
                         auto entry=plugin.entry;
                         if(lower(rme::editor::utf8(std::filesystem::u8path(entry).extension()))==".cs")
-                            entry=rme::script::MonoHost::compile(entry,rme::editor::utf8(std::filesystem::u8path(project().root())/L"Plugins"/L".build"/std::filesystem::u8path(plugin.name)));
+                            entry=rme::script::MonoHost::compile(entry,rme::editor::utf8(std::filesystem::u8path(plugin.manifest).parent_path()/L".build"/std::filesystem::u8path(plugin.name)));
                         Importer importer{plugin.name,plugin.entry,std::make_unique<rme::script::MonoHost>(entry),{}};
                         std::istringstream list(importer.host->extensions());std::string e;
                         while(std::getline(list,e,';'))if(!e.empty())importer.extensions.push_back(lower(e[0]=='.'?e:"."+e));
@@ -1467,6 +1513,29 @@ int wmain(int argc, wchar_t **argv)
 #endif
                 }
                 pluginState=plugin.name+(enable?" 已启用":" 已停用");std::cout<<"[editor-plugin] name="<<plugin.name<<" enabled="<<enable<<std::endl;
+                if(!plugin.manifest.empty()){if(enable)settings.enabledPlugins.insert(pluginKey(plugin));else settings.enabledPlugins.erase(pluginKey(plugin));saveSettings();refreshEditor();}
+            }
+            else if(action.type==A::RemovePlugin){
+                namespace fs=std::filesystem;auto plugins=allPlugins();auto index=size_t(action.value);
+                if(index>=plugins.size())throw std::invalid_argument("插件列表已变，请刷新");auto plugin=plugins[index];
+                if(plugin.manifest.empty())throw std::invalid_argument("内置模块不能移除");
+#ifdef RME_HAS_MONO
+                std::erase_if(importers,[&](auto&i){return i.entry==plugin.entry;});
+                if(activePlugin==plugin.entry){if(scriptPlugin&&scriptPlugin->busy())throw std::runtime_error("请等待当前插件编译结束");scriptPlugin.reset();activePlugin.clear();}
+#endif
+                auto root=fs::weakly_canonical(fs::u8path(plugin.manifest).parent_path());
+                auto inside=[&](const fs::path&p){auto rel=fs::weakly_canonical(p).lexically_relative(root);return !rel.empty()&&*rel.begin()!=fs::path("..")&&rel!=fs::path(".");};
+                auto manifest=fs::u8path(plugin.manifest),entry=fs::u8path(plugin.entry);
+                if(!inside(manifest)||!inside(entry))throw std::runtime_error("插件不在项目 Plugins 文件夹内，未删除任何文件");
+                // The entry's own folder (Plugins/<name>/) goes with it; an entry lying directly in Plugins/ goes alone.
+                auto folder=entry.parent_path();bool ownFolder=fs::weakly_canonical(folder)!=root;
+                std::error_code ec;fs::remove(manifest,ec);if(ec)throw std::runtime_error("无法删除插件清单："+ec.message());
+                if(ownFolder)fs::remove_all(folder,ec);else fs::remove(entry,ec);
+                std::string leftover=ec?"（插件文件仍被占用，重启 Studio 后可手动删除 "+rme::editor::utf8(ownFolder?folder:entry)+"）":"";
+                std::error_code ignored;fs::remove_all(root/L".build"/fs::u8path(plugin.name),ignored);
+                settings.enabledPlugins.erase(pluginKey(plugin));saveSettings();
+                pluginState=plugin.name+" 已移除"+leftover;std::cout<<"[editor-plugin] removed="<<plugin.name<<(ec?" locked=1":"")<<std::endl;
+                editMessage=pluginState;refreshEditor();
             }
             else if(action.type==A::InstallPlugin){
                 namespace fs=std::filesystem;auto source=fs::weakly_canonical(fs::absolute(fs::u8path(action.text)));if(!fs::is_regular_file(source))throw std::invalid_argument("插件文件不存在");
@@ -1474,10 +1543,11 @@ int wmain(int argc, wchar_t **argv)
                 if(extension==".rmeplugin"){std::ifstream f(source);std::string k,value,kind;while(f>>k){f>>std::quoted(value);if(k=="entry")entry=source.parent_path()/fs::u8path(value);else if(k=="name")name=value;else if(k=="kind")kind=value;}if(kind!="mono"&&kind!="importer")throw std::invalid_argument("外部插件支持 kind mono 或 importer");}
                 else if(extension!=".cs")throw std::invalid_argument("插件安装支持 .cs 或 .rmeplugin");
                 auto e=lower(rme::editor::utf8(entry.extension()));if((e!=".cs"&&e!=".dll")||!fs::is_regular_file(entry))throw std::invalid_argument("无效插件入口");
-                auto folder=fs::u8path(project().path("Plugins/"+rme::editor::utf8(source.stem())));if(fs::exists(folder)||fs::exists(folder.parent_path()/(source.stem().wstring()+L".rmeplugin")))throw std::invalid_argument("同名插件已经安装");fs::create_directories(folder);
-                fs::copy_file(entry,folder/entry.filename());std::string kind="mono";if(extension==".rmeplugin"){std::ifstream f(source);std::string k,value;while(f>>k>>std::quoted(value))if(k=="kind")kind=value;}std::ostringstream manifest;manifest<<"name "<<std::quoted(name)<<"\nkind "<<kind<<"\nentry "<<std::quoted(rme::editor::utf8(folder.filename()/entry.filename()))<<'\n';
+                auto pluginRoot=useSettings?fs::u8path(rme::editor::EngineSettings::pluginFolder()):fs::u8path(project().path("Plugins"));
+                auto folder=pluginRoot/source.stem();if(fs::exists(folder)||fs::exists(folder.parent_path()/(source.stem().wstring()+L".rmeplugin")))throw std::invalid_argument("同名插件已经安装");fs::create_directories(folder);
+                fs::copy_file(entry,folder/entry.filename());std::string kind="mono";if(extension==".rmeplugin"){std::ifstream f(source);std::string k,value;while(f>>k>>std::quoted(value))if(k=="kind")kind=value;}else if(extension==".cs"&&rme::editor::isImporterSource(rme::editor::utf8(entry)))kind="importer";std::ostringstream manifest;manifest<<"name "<<std::quoted(name)<<"\nkind "<<kind<<"\nentry "<<std::quoted(rme::editor::utf8(folder.filename()/entry.filename()))<<'\n';
                 if(!rme::writeTextAtomically(rme::editor::utf8(folder.parent_path()/(source.stem().wstring()+L".rmeplugin")),manifest.str()))throw std::runtime_error("插件清单保存失败");
-                refreshEditor();std::cout<<"[editor-plugin] installed="<<name<<std::endl;
+                refreshEditor();std::cout<<"[editor-plugin] installed="<<name<<" folder="<<rme::editor::utf8(pluginRoot)<<std::endl;
             }
             else return false;
             return true;
@@ -1698,7 +1768,9 @@ int wmain(int argc, wchar_t **argv)
             }
             else if(playing&&menuMode==1){}
             else if(playing){auto&input=preview->actions();if(input.wasPressed(rme::Key::Pause)){paused=!paused;if(paused){resumeScale=worldClock.scale();worldClock.setScale(0);}else worldClock.setScale(resumeScale);SetWindowTextW(hwnd,runtimeMode?(paused?windowTitle+L" — 暂停":windowTitle).c_str():(paused?L"RME Play — Paused (Esc resume / F9 save / F10 load)":L"RME Play — Esc pause / F9 save / F10 load"));std::cout<<"[play] paused="<<paused<<std::endl;}try{if(input.wasPressed(rme::Key::SaveGame))rme::runtime::saveSession(quickSave,sessionSnapshot());if(input.wasPressed(rme::Key::LoadGame))restoreSession(rme::runtime::loadSession(quickSave));}catch(const std::exception&e){gui->feedback(e.what(),true);std::cerr<<"[play-save] "<<e.what()<<std::endl;}if(input.wasPressed(rme::Key::Quit)&&exitNow())break;}
-            for(auto& action:gui->takeActions())try {
+            auto pendingActions=std::move(injectedActions);injectedActions.clear();
+            for(auto&a:gui->takeActions())pendingActions.push_back(std::move(a));
+            for(auto& action:pendingActions)try {
                 guiNextStatus=0;
                 using A=rme::gui::ActionType;
                 if(action.type==A::ExportProject||action.type==A::CheckExportTarget){

@@ -490,7 +490,7 @@ add_test(NAME test_world_clock COMMAND test_world_clock)
 set_tests_properties(test_world_clock PROPERTIES TIMEOUT 15 LABELS "clock;cpu")
 
 if(WIN32)
- add_library(rme_gui STATIC src/editor/UnityImport.cpp src/avg/AvgCanvas.cpp src/editor/StudioProject.cpp src/platform/ControlGui.cpp src/editor/EditorProject.cpp src/editor/EditorAssets.cpp src/editor/Placement.cpp src/editor/ProjectDocument.cpp src/render/ParticleField.cpp)
+ add_library(rme_gui STATIC src/editor/EngineSettings.cpp src/editor/UnityImport.cpp src/avg/AvgCanvas.cpp src/editor/StudioProject.cpp src/platform/ControlGui.cpp src/editor/EditorProject.cpp src/editor/EditorAssets.cpp src/editor/Placement.cpp src/editor/ProjectDocument.cpp src/render/ParticleField.cpp)
  target_include_directories(rme_gui PUBLIC include)
  target_link_libraries(rme_gui PRIVATE rme_rhi rme_surface rme_stream user32 gdi32 comctl32 comdlg32 advapi32 shell32)
  if(MSVC)

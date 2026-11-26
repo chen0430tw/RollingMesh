@@ -1,6 +1,7 @@
 # 插件：导入插件与 Minecraft NBT 示例
 
-「插件」页管理两类项目插件（`Plugins/*.rmeplugin`，由你主动启用，发现时不运行）：
+「插件」页管理两类插件（`*.rmeplugin` 清单）。从 Studio 安装的插件放在引擎插件文件夹（见 [GUI 的引擎设定档](GUI.md#引擎设定档)），
+所有项目都能用；项目自己 `Plugins/` 里的插件也会列出（标「本项目」）。插件只在你点击启用后才运行，启用过的下次启动自动再启用：
 
 | kind | 作用 |
 |---|---|
@@ -17,7 +18,7 @@ kind importer
 entry "MinecraftNbt.cs"
 ```
 
-入口可以是 `.cs`（启用时用 Mono 编译到 `Plugins/.build/`，失败时显示编译器输出）或已编译的 `.dll`。插件提供：
+入口可以是 `.cs`（启用时用 Mono 编译到清单所在文件夹的 `.build/`，失败时显示编译器输出）或已编译的 `.dll`。插件提供：
 
 ```csharp
 namespace Rme {
@@ -38,7 +39,7 @@ public static class Importer {
 
 ## Minecraft NBT 示例插件
 
-`examples/plugins/MinecraftNbt/`：纯 C# 实现，在「插件」页选择 `MinecraftNbt.rmeplugin` 安装并启用。
+`examples/plugins/MinecraftNbt/`：纯 C# 实现，在「插件」页用绿色 ＋ 选择 `MinecraftNbt.rmeplugin`（或直接选 `.cs`）安装并启用；不要时选中后点红色 − 移除。
 
 - **Java 版结构文件 `.nbt`**（结构方块保存，gzip / zlib / 未压缩，大端 NBT）：`size`、`palette`（多套时用第一套）、`blocks[{pos, state}]`。
 - **Sponge 原理图 `.schem`**（版本 2 与 3，`Palette` + varint `BlockData`，索引 `x + z·宽 + y·宽·长`）。
@@ -81,7 +82,8 @@ openFormats 没有公开规范，以上布局依据社区转换器（OpenFormatO
 ## 验证
 
 `python tools/validate_nbt.py` 在 Vulkan 与 D3D12 的 Studio 中：先确认未启用插件时的提示，再安装、启用（实际 Mono 编译）
-示例插件，导入生成的 `.nbt` 与 `.schem` 小屋（中文路径），核对网格数与三角形数等于独立计算的可见面数，并撤销。
+示例插件，导入生成的 `.nbt` 与 `.schem` 小屋（中文路径），核对网格数与三角形数等于独立计算的可见面数，并撤销；
+最后确认内置模块不能移除，再用红色 − 确认移除插件并核对项目中的文件已删除。
 `python tools/validate_gta4.py` 安装并启用 GTA IV 插件，导入生成的 `.odr`（经 LOD 组引用 `.mesh`，贴图经 `.otx` 指向 PNG）
 与骨骼布局的 `.mesh`，核对三角形数、贴图、Z 轴向上换算（墙在 Y 方向高 2 米）与 UV，并保存项目确认材质贴图；
 再导入按同一结构生成的最小原生 `fence.wdr` + `fence.wtd`（核对落地、DXT1 贴图解包）。若本地有 `vulkan/assets/GTA4/admiral.wft`

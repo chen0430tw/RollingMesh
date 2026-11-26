@@ -14,6 +14,16 @@ std::string utf8(const fs::path &p) {
   auto s = p.generic_u8string();
   return {reinterpret_cast<const char *>(s.data()), s.size()};
 }
+bool isImporterSource(const std::string &csFile) {
+  auto path = fs::path(std::u8string(csFile.begin(), csFile.end()));
+  std::error_code ec;
+  if (!fs::is_regular_file(path, ec) || fs::file_size(path, ec) > (16u << 20))
+    return false;
+  std::ifstream f(path, std::ios::binary);
+  std::string source((std::istreambuf_iterator<char>(f)), {});
+  return source.find("class Importer") != std::string::npos && source.find("Extensions()") != std::string::npos &&
+         source.find("Import(string") != std::string::npos;
+}
 namespace {
 void require(bool v, const char *s) {
   if (!v)
@@ -281,7 +291,17 @@ std::vector<File> Project::files() const {
 std::vector<Plugin> Project::plugins() const {
   std::vector<Plugin> out{{"GPU Sparks", "particles", ""},
                           {"Mono 脚本编辑器", "editor", ""}};
-  for (auto &e : fs::directory_iterator(root_ / "Plugins")) {
+  for (auto &p : readPlugins(utf8(root_ / "Plugins"), false))
+    out.push_back(p);
+  return out;
+}
+std::vector<Plugin> readPlugins(const std::string &folder, bool global) {
+  std::vector<Plugin> out;
+  auto base = fs::weakly_canonical(fromUtf8(folder));
+  std::error_code missing;
+  if (!fs::is_directory(base, missing))
+    return out;
+  for (auto &e : fs::directory_iterator(base)) {
     if (ext(e.path()) != ".rmeplugin")
       continue;
     auto f = input(utf8(e.path()));
@@ -303,13 +323,18 @@ std::vector<Plugin> Project::plugins() const {
             "插件需要 name / kind（mono 或 importer）/ entry");
     auto target =
         fs::weakly_canonical(e.path().parent_path() / fromUtf8(p.entry));
-    auto rel = target.lexically_relative(root_);
+    auto rel = target.lexically_relative(base);
     require(!rel.empty() && *rel.begin() != fs::path(".."),
-            "插件入口必须在项目内");
+            "插件入口必须在插件文件夹内");
     require((ext(target) == ".cs" || ext(target) == ".dll") &&
                 fs::is_regular_file(target),
             "插件入口须为存在的 .cs/.dll");
     p.entry = utf8(target);
+    p.manifest = utf8(e.path());
+    p.global = global;
+    // Installed from a bare .cs before importers were recognised: list it as what it is.
+    if (p.kind == "mono" && ext(target) == ".cs" && isImporterSource(p.entry))
+      p.kind = "importer";
     out.push_back(p);
   }
   return out;

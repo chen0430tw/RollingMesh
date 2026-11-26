@@ -11,7 +11,7 @@ vehicle, not in the repository) exists, it is imported too.
 """
 from pathlib import Path
 import json, struct, subprocess, tempfile, time, zlib
-from validate_suite import u, item, text, write, click, wait, find, pages, screenshot, ROOT
+from validate_suite import fresh_settings, u, item, text, write, click, wait, find, pages, screenshot, ROOT
 import ctypes as C
 OUT = ROOT / 'out/profiling/gta4'; OUT.mkdir(parents=True, exist_ok=True)
 
@@ -111,6 +111,7 @@ def extent(obj):
 def main():
     results = {}
     for backend in ('vulkan', 'd3d12'):
+        fresh_settings()
         workspace = Path(tempfile.mkdtemp(prefix='rme_gta4_')) / '自由城'; workspace.mkdir()
         models = workspace / 'models'; samples(models); native = workspace / 'native'; native.mkdir(); native_samples(native)
         log = OUT / f'{backend}.log'
