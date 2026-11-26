@@ -35,6 +35,9 @@ namespace Rme {
   // coordinates (u,v with v = 0 at the image top), and a base-colour image path.
   // Pass null for what the mesh lacks.
   [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.InternalCall)] public static extern int AddTexturedMesh(string name,float[] positions,float[] normals,float[] uvs,int[] triangles,string texture,float r,float g,float b,float a);
+  // A folder inside the project (created on demand) for files the import generates,
+  // such as textures unpacked from an archive; null outside Import.
+  [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.InternalCall)] public static extern string OutputFolder();
  }
  public static class SceneNative {
   // Queued until this update succeeds. Return 1 acknowledges a valid request;

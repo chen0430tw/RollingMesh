@@ -509,6 +509,21 @@ TxdTexture loadDds(const std::string& path) {
         else if (dxgi >= 76 && dxgi <= 78) bc = 3;   // BC3_*
         else if (dxgi >= 97 && dxgi <= 100) bc = 7;  // BC7_*
         else { std::printf("[dds] %s: unsupported dxgiFormat %u\n", path.c_str(), dxgi); return out; }
+    } else if ((u32(80) & 0x40) && u32(88) == 32) {   // DDPF_RGB, 32 bits: any byte order given by the masks
+        out.width = int(width); out.height = int(height);
+        if (b.size() < dataOff + size_t(width) * height * 4) { std::printf("[dds] %s: truncated\n", path.c_str()); return {}; }
+        uint32_t masks[4] = {u32(92), u32(96), u32(100), (u32(80) & 0x1) ? u32(104) : 0u};
+        int shift[4];
+        for (int c = 0; c < 4; ++c) { shift[c] = 0; if (masks[c]) while (!((masks[c] >> shift[c]) & 1)) ++shift[c]; }
+        out.rgba.resize(size_t(width) * height * 4);
+        for (size_t i = 0; i < size_t(width) * height; ++i) {
+            uint32_t px = u32(dataOff + i * 4);
+            for (int c = 0; c < 4; ++c) out.rgba[i * 4 + c] = masks[c] ? uint8_t((px & masks[c]) >> shift[c]) : 255;
+        }
+        size_t s = path.find_last_of("/\\");
+        out.name = (s == std::string::npos) ? path : path.substr(s + 1);
+        std::printf("[dds] %s: %dx%d RGBA8\n", path.c_str(), out.width, out.height);
+        return out;
     } else if (std::memcmp(fourcc, "DXT1", 4) == 0) bc = 1;
       else if (std::memcmp(fourcc, "DXT5", 4) == 0) bc = 3;
       else { std::printf("[dds] %s: unsupported fourCC '%.4s'\n", path.c_str(), fourcc); return out; }

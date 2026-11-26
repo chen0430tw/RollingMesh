@@ -34,6 +34,7 @@ struct Context
     std::vector<SceneCommand> commands;
     std::vector<SoundRequest> sounds;
     std::vector<ImportedMesh> *meshes = nullptr;
+    std::string output;
 };
 thread_local Context *active = nullptr;
 int boneCount()
@@ -162,6 +163,7 @@ int editorAddTexturedMesh(MonoString*name,MonoArray*positions,MonoArray*normals,
     if(texture){std::unique_ptr<char,decltype(&mono_free)> raw(mono_string_to_utf8(texture),mono_free);if(raw)mesh.texture=raw.get();}
     return index;
 }catch(...){return -1;}}
+MonoString*editorOutputFolder(){try{if(!active||!active->meshes||active->output.empty())return nullptr;std::filesystem::create_directories(std::filesystem::u8path(active->output));return mono_string_new(mono_domain_get(),active->output.c_str());}catch(...){return nullptr;}}
 int sceneObjectCount(){return active?int(active->ids.size()):0;}
 uint64_t sceneObjectAt(int index){return active&&index>=0&&size_t(index)<active->ids.size()?active->ids[index]:0;}
 int scenePosition(uint64_t id,float*x,float*y,float*z){try{if(!active||!active->gameplay||!active->gameplay->position||!x||!y||!z)return 0;auto p=active->gameplay->position(id);if(!p)return 0;*x=p->x;*y=p->y;*z=p->z;return 1;}catch(...){return 0;}}
@@ -188,6 +190,7 @@ struct Runtime
             throw std::runtime_error("Mono initialization failed");
         mono_add_internal_call("Rme.Editor::AddMesh",reinterpret_cast<const void*>(editorAddMesh));
         mono_add_internal_call("Rme.Editor::AddTexturedMesh",reinterpret_cast<const void*>(editorAddTexturedMesh));
+        mono_add_internal_call("Rme.Editor::OutputFolder",reinterpret_cast<const void*>(editorOutputFolder));
         mono_add_internal_call("Rme.SceneNative::RequestSound",reinterpret_cast<const void*>(sceneSound));
         mono_add_internal_call("Rme.SceneNative::ObjectCount",reinterpret_cast<const void*>(sceneObjectCount));
         mono_add_internal_call("Rme.SceneNative::ObjectAt",reinterpret_cast<const void*>(sceneObjectAt));
@@ -275,11 +278,11 @@ std::string MonoHost::extensions(){
     if(!result)return {};
     char*utf8=mono_string_to_utf8(reinterpret_cast<MonoString*>(result));std::string out=utf8;mono_free(utf8);return out;
 }
-std::vector<ImportedMesh> MonoHost::import(const std::string&path){
+std::vector<ImportedMesh> MonoHost::import(const std::string&path,const std::string&output){
     auto&rt=runtime();if(active)throw std::logic_error("nested Mono calls are forbidden");
     mono_domain_set(impl->domain,true);
     struct Restore{MonoDomain*root;~Restore(){mono_domain_set(root,true);}}restore{rt.domain};
-    std::vector<ImportedMesh> meshes;Context context{nullptr,nullptr,&impl->log};context.meshes=&meshes;active=&context;
+    std::vector<ImportedMesh> meshes;Context context{nullptr,nullptr,&impl->log};context.meshes=&meshes;context.output=output;active=&context;
     struct Reset{~Reset(){active=nullptr;}}reset;
     void*args[]{mono_string_new(impl->domain,path.c_str())};MonoObject*error=nullptr;
     mono_runtime_invoke(impl->import,nullptr,args,&error);

@@ -45,7 +45,7 @@ std::string kind(const fs::path &p) {
   if (e == ".unity" || e == ".prefab")
     return "scene";
   // Files read by importer plugins (Minecraft structures and schematics).
-  if (e == ".nbt" || e == ".schem" || e == ".odr" || e == ".mesh")
+  if (e == ".nbt" || e == ".schem" || e == ".odr" || e == ".mesh" || e == ".wft" || e == ".wdr" || e == ".wdd")
     return "data";
   if (e == ".rmeavg")
     return "story";

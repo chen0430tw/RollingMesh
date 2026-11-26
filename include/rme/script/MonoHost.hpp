@@ -37,7 +37,8 @@ class MonoHost
     // Importer plugin: Rme.Importer.Extensions() and Rme.Importer.Import(string).
     explicit MonoHost(const std::string &importerAssembly);
     std::string extensions();
-    std::vector<ImportedMesh> import(const std::string &path);
+    // output: a folder the plugin may write generated files into (Editor.OutputFolder()).
+    std::vector<ImportedMesh> import(const std::string &path, const std::string &output = {});
     // Compiles one C# file against the engine API; throws with the compiler output.
     static std::string compile(const std::string &source, const std::string &folder);
     ~MonoHost();

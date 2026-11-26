@@ -922,9 +922,9 @@ int wmain(int argc, wchar_t **argv)
             {
                 auto path=rme::editor::utf8(std::filesystem::absolute(std::filesystem::u8path(original)).lexically_normal());auto ext=lower(rme::editor::utf8(std::filesystem::u8path(path).extension()));
                 for(auto&importer:importers)if(std::find(importer.extensions.begin(),importer.extensions.end(),ext)!=importer.extensions.end()){
-                    auto meshes=importer.host->import(path);
-                    if(auto log=importer.host->takeLog();!log.empty())std::cout<<"[plugin-log] "<<log<<std::flush;
                     auto folder=std::filesystem::u8path(project().root())/L"Assets"/L"Imported"/std::filesystem::u8path(path).stem();
+                    auto meshes=importer.host->import(path,rme::editor::utf8(folder/L"files"));
+                    if(auto log=importer.host->takeLog();!log.empty())std::cout<<"[plugin-log] "<<log<<std::flush;
                     std::vector<rme::editor::Object> objects;for(size_t i=0;i<meshes.size();++i)objects.push_back(rme::editor::meshObject(meshes[i].name,meshes[i].positions,meshes[i].triangles,meshes[i].color,rme::editor::utf8(folder/("mesh_"+std::to_string(i+1)+".obj")),meshes[i].normals,meshes[i].uvs,meshes[i].texture));
                     if(objects.empty())throw std::runtime_error(importer.name+" 没有产生任何网格");
                     auto before=world.placements;std::vector<uint64_t> ids;
