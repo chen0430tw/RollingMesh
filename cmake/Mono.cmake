@@ -4,9 +4,12 @@ if(RME_ENABLE_MONO AND TARGET rme_mmd_model AND WIN32 AND EXISTS "${RME_MONO_ROO
     add_library(rme_mono STATIC "${PROJECT_SOURCE_DIR}/src/script/MonoHost.cpp")
     target_include_directories(rme_mono PUBLIC "${PROJECT_SOURCE_DIR}/include" PRIVATE "${RME_MONO_ROOT}/include/mono-2.0")
     target_link_libraries(rme_mono PUBLIC rme_mmd_model rme_skeleton PRIVATE "${RME_MONO_ROOT}/lib/mono-2.0-sgen.lib")
-    target_compile_definitions(rme_mono PRIVATE RME_MONO_ROOT="${RME_MONO_ROOT}")
+    set(RME_SCRIPT_API "${CMAKE_BINARY_DIR}/scripts/Rme.ScriptAPI.dll")
+    target_compile_definitions(rme_mono PRIVATE RME_MONO_ROOT="${RME_MONO_ROOT}" RME_SCRIPT_API="${RME_SCRIPT_API}")
     target_compile_options(rme_mono PRIVATE /utf-8)
     configure_file("${RME_MONO_ROOT}/bin/mono-2.0-sgen.dll" "${CMAKE_BINARY_DIR}/mono-2.0-sgen.dll" COPYONLY)
+    # Compression (GZipStream) in C# plugins calls into this native helper.
+    configure_file("${RME_MONO_ROOT}/bin/MonoPosixHelper.dll" "${CMAKE_BINARY_DIR}/MonoPosixHelper.dll" COPYONLY)
     set(RME_SCRIPT_API "${CMAKE_BINARY_DIR}/scripts/Rme.ScriptAPI.dll")
     add_custom_command(OUTPUT "${RME_SCRIPT_API}"
       COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/scripts"

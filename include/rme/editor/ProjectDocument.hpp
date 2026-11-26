@@ -10,6 +10,11 @@ struct ProjectDocument {
   // Optional playable-character settings. Version 1..3 projects use defaults.
   std::string character, gameplayAssembly;
   std::array<int,3> locomotionClips{0,1,2};
+  // AVG story (version 5): script and whether Play runs it.
+  std::string avgScript;
+  bool avgEnabled = false;
+  // Title and Esc menus as RME_UI text with absolute paths; empty for none.
+  std::string menuDesign;
   stream::Options streaming;
   std::vector<Object> objects;
   std::vector<uint64_t> selection;

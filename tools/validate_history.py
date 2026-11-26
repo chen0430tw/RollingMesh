@@ -122,6 +122,12 @@ for backend in ('vulkan','d3d12'):
         drag('Cone.obj',w//2,int(h*.9),cancel=True);time.sleep(.3);assert count(item(shell,2203))==n+2,'Esc cancels'
         step();step();step();assert count(item(shell,2203))==n,'drops undo one by one'
         step(True);step(True);step(True);assert count(item(shell,2203))==n+2
+        # A GIMI .buf is registered and loaded as the mod .ini that references it.
+        blend=ROOT/'vulkan/assets/Citlali/CitlaliBlend.buf'
+        if blend.is_file():
+            write(a,601,blend);click(a,603);wait(p,lambda:any('Citlali.ini' in x for x in names(assets)),'buf resolves to its ini')
+            assert not any('.buf' in x for x in names(assets)),'raw buffers are not registered'
+            step();time.sleep(.2)
         # Replace the playable figure from the asset list, undo it, play with it and save it.
         world=panels['world'];original=text(item(world,1800));candidates=[model]
         gene=ROOT/'vulkan/assets/MMD/Gene/Gene_light.pmx';fox=ROOT/'vulkan/assets/Fox.glb'

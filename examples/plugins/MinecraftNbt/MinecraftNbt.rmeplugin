@@ -1,0 +1,3 @@
+name "Minecraft NBT"
+kind importer
+entry "MinecraftNbt.cs"

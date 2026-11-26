@@ -1,0 +1,3 @@
+name "GTA IV openFormats"
+kind importer
+entry "Gta4OpenFormats.cs"

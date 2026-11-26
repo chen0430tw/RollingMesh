@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <map>
+#include <sstream>
 #include <iterator>
 
 #define BCDEC_IMPLEMENTATION
@@ -552,20 +553,29 @@ namespace {
     }
 }
 
+// GIMI mod layout (GI-Model-Importer, genshin_3dmigoto_generate.py):
+//   <Name>Position.buf  stride 40: POSITION f32x3, NORMAL f32x3, TANGENT f32x4
+//   <Name>Blend.buf     stride 32: BLENDWEIGHT f32x4, BLENDINDICES s32x4 (needs the game skeleton)
+//   <Name>Texcoord.buf  stride 20 or 12: COLOR unorm8x4, TEXCOORD f32x2 [, TEXCOORD1 f32x2]
+//   <Name><Part>IB      R32_UINT (R16_UINT accepted), indices into that component's buffers
+// One ini may hold several components, each with its own buffers. Resource names tie
+// them together: Resource<Name>Position / Resource<Name>Texcoord / Resource<Name><Part>IB.
 ImportedModel loadGimi(const std::string& iniPath) {
     ImportedModel model;
     std::ifstream f(std::filesystem::u8path(iniPath));
     if (!f) { std::printf("[gimi] cannot open %s\n", iniPath.c_str()); return model; }
     std::string baseDir = iniPath.substr(0, iniPath.find_last_of("/\\") + 1);
 
-    struct Res  { std::string filename; int stride = 0; };
-    struct Part { std::string ib, diffuse, lightmap; };
+    struct Res  { std::string filename, format; int stride = 0; };
+    // Ranges come from drawindexed = count, first, base; none means the whole IB.
+    struct Range { size_t count = 0, first = 0; long long base = 0; };
+    struct Part { std::string ib, diffuse, lightmap; std::vector<Range> ranges; bool whole = false; };
     std::map<std::string, Res> res;
     std::vector<Part> parts;
 
     std::string line, section;
     Part cur; bool curHasIb = false;
-    auto flush = [&]{ if (curHasIb && !cur.ib.empty() && !cur.diffuse.empty()) parts.push_back(cur); cur = Part{}; curHasIb = false; };
+    auto flush = [&]{ if (curHasIb && !cur.ib.empty()) parts.push_back(cur); cur = Part{}; curHasIb = false; };
 
     while (std::getline(f, line)) {
         std::string t = trimv(line);
@@ -578,66 +588,141 @@ ImportedModel loadGimi(const std::string& iniPath) {
         if (isRes) {
             if      (key == "filename") res[section].filename = fixPath(val);
             else if (key == "stride")   res[section].stride   = std::atoi(val.c_str());
+            else if (key == "format")   res[section].format   = val;
         } else {
             if      (key == "ib")    { cur.ib = val; curHasIb = (val != "null"); }
             else if (key == "ps-t1") cur.diffuse = val;                 // GIMI: t0=normal, t1=diffuse, t2=lightmap
             else if (key == "ps-t0" && cur.diffuse.empty()) cur.diffuse = val;
             else if (key == "ps-t2") cur.lightmap = val;
+            else if (key == "drawindexed") {
+                // Mods often leave parts of the original IB undrawn; only drawn ranges count.
+                Range r; char comma = 0;
+                std::istringstream in(val);
+                if (in >> r.count >> comma >> r.first && comma == ',') {
+                    if (in >> comma >> r.base) {}
+                    cur.ranges.push_back(r);
+                } else cur.whole = true;                              // e.g. drawindexed = auto
+            }
         }
     }
     flush();
-
-    // Locate the shared Position (stride 40) and Texcoord (stride 20) buffers.
-    std::string posRes, texRes;
-    for (auto& [name, r] : res) {
-        if (r.stride == 40 && posRes.empty()) posRes = name;
-        if (r.stride == 20 && texRes.empty()) texRes = name;
-    }
-    if (posRes.empty() || texRes.empty()) { std::printf("[gimi] %s: no pos/texcoord buffer\n", iniPath.c_str()); return model; }
 
     auto readAll = [&](const std::string& fn) {
         std::ifstream g(std::filesystem::u8path(baseDir + fn), std::ios::binary);
         return std::vector<uint8_t>((std::istreambuf_iterator<char>(g)), std::istreambuf_iterator<char>());
     };
-    std::vector<uint8_t> pb = readAll(res[posRes].filename);
-    std::vector<uint8_t> tb = readAll(res[texRes].filename);
-    if (pb.empty()) { std::printf("[gimi] %s: empty position buffer\n", iniPath.c_str()); return model; }
     auto f32 = [](const std::vector<uint8_t>& v, size_t o){ float x; std::memcpy(&x, &v[o], 4); return x; };
+    auto ends = [](const std::string& s, const char* tail) {
+        std::string t = tail; return s.size() >= t.size() && s.compare(s.size() - t.size(), t.size(), t) == 0;
+    };
 
-    size_t n = pb.size() / 40;
-    size_t nt = tb.size() / 20;
-    model.mesh.vertices.resize(n);
-    for (size_t i = 0; i < n; ++i) {
-        Vertex& v = model.mesh.vertices[i];
-        v.position = { f32(pb, i*40 + 0), f32(pb, i*40 + 4), f32(pb, i*40 + 8) };   // Y-up already
-        Vec3 nrm   = { f32(pb, i*40 + 12), f32(pb, i*40 + 16), f32(pb, i*40 + 20) };
-        v.normal   = { -nrm.x, -nrm.y, -nrm.z };                                     // RME inward convention
-        v.uv       = (i < nt) ? Vec2{ f32(tb, i*20 + 4), f32(tb, i*20 + 8) } : Vec2{0, 0};
-        v.color    = {1, 1, 1, 1};
+    // Components: every stride-40 Position buffer, with the Texcoord of the same name.
+    struct Component { std::string name, position, texcoord; uint32_t base = 0; size_t count = 0; };
+    std::vector<Component> components;
+    for (auto& [name, r] : res)
+        if (r.stride == 40 && ends(name, "Position"))
+            components.push_back({name.substr(0, name.size() - 8), name, {}});
+    if (components.empty())          // Unconventional names: the first stride-40 buffer.
+        for (auto& [name, r] : res)
+            if (r.stride == 40) { components.push_back({{}, name, {}}); break; }
+    if (components.empty()) { std::printf("[gimi] %s: no stride-40 position buffer\n", iniPath.c_str()); return model; }
+
+    for (auto& c : components) {
+        std::vector<uint8_t> pb = readAll(res[c.position].filename);
+        c.count = pb.size() / 40;
+        if (!c.count) continue;
+        // Texcoord: same-named resource, else any 12/20-stride buffer with as many vertices.
+        std::vector<uint8_t> tb; int ts = 0;
+        auto tryTex = [&](const std::string& name) {
+            auto& r = res[name]; if (r.stride != 12 && r.stride != 20) return false;
+            auto data = readAll(r.filename); if (data.size() / size_t(r.stride) != c.count) return false;
+            tb = std::move(data); ts = r.stride; c.texcoord = name; return true;
+        };
+        if (!(res.count(c.name + "Texcoord") && tryTex(c.name + "Texcoord")))
+            for (auto& [name, r] : res) if (name != c.position && tryTex(name)) break;
+        c.base = uint32_t(model.mesh.vertices.size());
+        model.mesh.vertices.resize(c.base + c.count);
+        for (size_t i = 0; i < c.count; ++i) {
+            Vertex& v = model.mesh.vertices[c.base + i];
+            v.position = { f32(pb, i*40 + 0), f32(pb, i*40 + 4), f32(pb, i*40 + 8) };   // Y-up already
+            Vec3 nrm   = { f32(pb, i*40 + 12), f32(pb, i*40 + 16), f32(pb, i*40 + 20) };
+            v.normal   = { -nrm.x, -nrm.y, -nrm.z };                                     // RME inward convention
+            v.uv       = ts ? Vec2{ f32(tb, i*ts + 4), f32(tb, i*ts + 8) } : Vec2{0, 0};
+            v.color    = {1, 1, 1, 1};
+        }
     }
+    if (model.mesh.vertices.empty()) { std::printf("[gimi] %s: empty position buffer\n", iniPath.c_str()); return model; }
 
-    // One surface per drawn part; its IB indexes the shared vertices.
+    // One surface per drawn part; its IB indexes the shared vertices of its component.
     for (const auto& part : parts) {
         auto itIb = res.find(part.ib); auto itTex = res.find(part.diffuse);
         auto itLm = res.find(part.lightmap);
         if (itIb == res.end()) continue;
+        const Component* owner = &components.front();
+        for (auto& c : components)
+            if (!c.name.empty() && part.ib.rfind(c.name, 0) == 0 && c.name.size() >= owner->name.size()) owner = &c;
         std::vector<uint8_t> ib = readAll(itIb->second.filename);
-        size_t tris = ib.size() / 12;                       // R32_UINT, 3 per tri
+        bool narrow = itIb->second.format.find("R16") != std::string::npos;
+        size_t width = narrow ? 2 : 4, tris = ib.size() / (width * 3);
         if (tris == 0) continue;
+        auto index = [&](size_t k) {
+            uint32_t x = 0;
+            if (narrow) { uint16_t s; std::memcpy(&s, &ib[k * 2], 2); x = s; } else std::memcpy(&x, &ib[k * 4], 4);
+            return x;
+        };
         uint32_t first = uint32_t(model.mesh.triangles.size()) * 3;
-        for (size_t k = 0; k < tris; ++k) {
-            uint32_t a, b, c;
-            std::memcpy(&a, &ib[k*12 + 0], 4); std::memcpy(&b, &ib[k*12 + 4], 4); std::memcpy(&c, &ib[k*12 + 8], 4);
-            if (a < n && b < n && c < n) model.mesh.triangles.push_back({ a, b, c, 0 });
-        }
+        auto ranges = part.ranges;
+        if (ranges.empty() || part.whole) ranges = {{tris * 3, 0, 0}};
+        for (auto& range : ranges)
+            for (size_t k = range.first / 3; k < std::min(tris, (range.first + range.count) / 3); ++k) {
+                long long a = index(k*3) + range.base, b = index(k*3 + 1) + range.base, c = index(k*3 + 2) + range.base;
+                auto ok = [&](long long x) { return x >= 0 && size_t(x) < owner->count; };
+                if (ok(a) && ok(b) && ok(c))
+                    model.mesh.triangles.push_back({ owner->base + uint32_t(a), owner->base + uint32_t(b), owner->base + uint32_t(c), 0 });
+            }
         std::string tex = (itTex != res.end()) ? itTex->second.filename : std::string();
         std::string lm  = (itLm  != res.end()) ? itLm->second.filename  : std::string();
         uint32_t count = uint32_t(model.mesh.triangles.size()) * 3 - first;
-        model.surfaces.push_back({ first, count, tex, Color{1,1,1,1}, lm });
+        if (count) model.surfaces.push_back({ first, count, tex, Color{1,1,1,1}, lm });
     }
-    std::printf("[gimi] %s: %zu verts, %zu tris, %zu surfaces\n",
-                iniPath.c_str(), model.mesh.vertices.size(), model.mesh.triangles.size(), model.surfaces.size());
+    std::printf("[gimi] %s: %zu verts, %zu tris, %zu surfaces, %zu components\n",
+                iniPath.c_str(), model.mesh.vertices.size(), model.mesh.triangles.size(), model.surfaces.size(), components.size());
     return model;
+}
+
+// The ini that loads a .buf / .ib: same folder or up to two levels above (mods often keep
+// buffers in subfolders such as .\00\).
+std::string findGimiIni(const std::string& bufferPath) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    auto target = fs::weakly_canonical(fs::u8path(bufferPath), ec);
+    auto folder = target.parent_path();
+    for (int up = 0; up < 3 && !folder.empty(); ++up, folder = folder.parent_path()) {
+        std::vector<fs::path> inis;
+        for (auto& entry : fs::directory_iterator(folder, ec)) {
+            auto u = entry.path().extension().u8string();
+            std::string e(u.begin(), u.end());
+            for (auto& ch : e) ch = char(std::tolower((unsigned char)ch));
+            if (e == ".ini" && entry.is_regular_file(ec)) inis.push_back(entry.path());
+        }
+        std::sort(inis.begin(), inis.end());
+        for (auto& ini : inis) {
+            std::ifstream f(ini);
+            std::string line;
+            while (std::getline(f, line)) {
+                auto t = trimv(line);
+                auto eq = t.find('=');
+                if (eq == std::string::npos || trimv(t.substr(0, eq)) != "filename") continue;
+                auto ref = fs::weakly_canonical(ini.parent_path() / fs::u8path(fixPath(trimv(t.substr(eq + 1)))), ec);
+                if (!ec && fs::equivalent(ref, target, ec)) {
+                    auto u = ini.u8string();
+                    return std::string(u.begin(), u.end());
+                }
+            }
+        }
+        if (folder == folder.root_path()) break;
+    }
+    return {};
 }
 
 } // namespace rme

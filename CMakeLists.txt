@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(RME_Refactored_Core_v0_1 LANGUAGES CXX)
+project(RME_Refactored_Core_v0_1 LANGUAGES C CXX)
 # Localized /showIncludes bytes can silently yield zero Ninja dependencies.
 # Read MSVC's language-independent JSON and emit one stable prefix instead.
 if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
@@ -49,6 +49,10 @@ add_library(rme_core
     src/geometry/GeometryLod.cpp
     src/geometry/ObjLoader.cpp
     src/asset/AssetImport.cpp
+    src/asset/FbxImport.cpp
+    third_party/ufbx/ufbx.c
+    src/avg/Avg.cpp
+    src/avg/Menu.cpp
     src/asset/GltfLoader.cpp
     src/runtime/DPA.cpp
     src/runtime/RuntimeWorld.cpp
@@ -486,7 +490,7 @@ add_test(NAME test_world_clock COMMAND test_world_clock)
 set_tests_properties(test_world_clock PROPERTIES TIMEOUT 15 LABELS "clock;cpu")
 
 if(WIN32)
- add_library(rme_gui STATIC src/editor/StudioProject.cpp src/platform/ControlGui.cpp src/editor/EditorProject.cpp src/editor/EditorAssets.cpp src/editor/Placement.cpp src/editor/ProjectDocument.cpp src/render/ParticleField.cpp)
+ add_library(rme_gui STATIC src/editor/UnityImport.cpp src/avg/AvgCanvas.cpp src/editor/StudioProject.cpp src/platform/ControlGui.cpp src/editor/EditorProject.cpp src/editor/EditorAssets.cpp src/editor/Placement.cpp src/editor/ProjectDocument.cpp src/render/ParticleField.cpp)
  target_include_directories(rme_gui PUBLIC include)
  target_link_libraries(rme_gui PRIVATE rme_rhi rme_surface rme_stream user32 gdi32 comctl32 comdlg32 advapi32 shell32)
  if(MSVC)
@@ -498,6 +502,21 @@ if(WIN32)
 endif()
 
 if(WIN32)
+ add_executable(test_unity tests/test_unity.cpp)
+ if(MSVC)
+  target_link_options(test_unity PRIVATE /ENTRY:wmainCRTStartup)
+ endif()
+ target_link_libraries(test_unity PRIVATE rme_gui rme_stream user32 gdi32)
+ if(MSVC)
+  target_compile_options(test_unity PRIVATE /utf-8)
+ endif()
+ add_executable(test_avg tests/test_avg.cpp)
+ target_link_libraries(test_avg PRIVATE rme_gui rme_stream user32 gdi32)
+ if(MSVC)
+  target_compile_options(test_avg PRIVATE /utf-8)
+ endif()
+ add_test(NAME test_avg COMMAND test_avg)
+ set_tests_properties(test_avg PROPERTIES TIMEOUT 15 LABELS "gui;cpu")
  add_executable(test_gui tests/test_gui.cpp)
  target_link_libraries(test_gui PRIVATE rme_gui rme_stream user32)
  if(MSVC)

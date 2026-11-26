@@ -64,5 +64,7 @@ TxdTexture loadDds(const std::string& path);
 // each drawn part's index buffer into a surface tagged with its diffuse .dds
 // (relative to the .ini's folder). Mesh is Y-up; normals stored RME-inward.
 ImportedModel loadGimi(const std::string& iniPath);
+// The GIMI .ini that references a .buf / .ib file, or empty when none is found nearby.
+std::string findGimiIni(const std::string& bufferPath);
 
 } // namespace rme

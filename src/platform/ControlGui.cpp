@@ -10,6 +10,7 @@
 #include "rme/platform/ControlGui.hpp"
 #include "rme/platform/WindowsIcon.hpp"
 #include "rme/editor/EditorAssets.hpp"
+#include "rme/avg/Menu.hpp"
 #include "rme/editor/Primitives.hpp"
 #include "rme/editor/ProjectDocument.hpp"
 #include <algorithm>
@@ -1349,6 +1350,151 @@ struct Window::Impl {
     feedbackError = false;
     set(suiteItem(StatusText), wide(message));
   }
+  // ---- 2D menu designer ----
+  avg::MenuDesign menuDraft;
+  bool menuLoading = false;
+  avg::MenuScreen &menuScreen() {
+    return SendMessageW(item(0, MenuScreenPick), CB_GETCURSEL, 0, 0) == 1 ? menuDraft.pause : menuDraft.title;
+  }
+  bool editingTitle() { return SendMessageW(item(0, MenuScreenPick), CB_GETCURSEL, 0, 0) != 1; }
+  void menuToFields() {
+    menuLoading = true;
+    auto &s = menuScreen();
+    SendMessageW(item(0, MenuTitleOn), BM_SETCHECK, menuDraft.title.enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(item(0, MenuPauseOn), BM_SETCHECK, menuDraft.pause.enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    set(item(0, MenuTitleText), wide(s.title));
+    set(item(0, MenuSubtitle), wide(s.subtitle));
+    set(item(0, MenuBackground), wide(s.background));
+    set(item(0, MenuDim), decimal(s.dim));
+    SendMessageW(item(0, MenuLeft), BM_SETCHECK, s.left ? BST_CHECKED : BST_UNCHECKED, 0);
+    auto actionBox = item(0, MenuButtonAction);
+    SendMessageW(actionBox, CB_RESETCONTENT, 0, 0);
+    for (auto &[key, name] : avg::menuActions(editingTitle()))
+      SendMessageW(actionBox, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wide(name).c_str()));
+    auto list = item(0, MenuButtons);
+    auto current = SendMessageW(list, LB_GETCURSEL, 0, 0);
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    for (auto &b : s.buttons) {
+      std::string name;
+      for (auto &[key, label] : avg::menuActions(editingTitle()))
+        if (key == b.action)
+          name = label;
+      SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wide(b.label + "    → " + name).c_str()));
+    }
+    if (!s.buttons.empty())
+      SendMessageW(list, LB_SETCURSEL, std::clamp<LRESULT>(current, 0, LRESULT(s.buttons.size()) - 1), 0);
+    buttonToFields();
+    menuLoading = false;
+  }
+  void buttonToFields() {
+    auto &s = menuScreen();
+    auto i = SendMessageW(item(0, MenuButtons), LB_GETCURSEL, 0, 0);
+    bool loading = menuLoading;
+    menuLoading = true;
+    if (i >= 0 && size_t(i) < s.buttons.size()) {
+      set(item(0, MenuButtonText), wide(s.buttons[size_t(i)].label));
+      auto &kinds = avg::menuActions(editingTitle());
+      for (size_t k = 0; k < kinds.size(); ++k)
+        if (kinds[k].first == s.buttons[size_t(i)].action)
+          SendMessageW(item(0, MenuButtonAction), CB_SETCURSEL, k, 0);
+    } else
+      set(item(0, MenuButtonText), L"");
+    menuLoading = loading;
+  }
+  // Fields into the draft; numbers are checked here, so a draft is always valid.
+  void fieldsToMenu() {
+    auto &s = menuScreen();
+    menuDraft.title.enabled = SendMessageW(item(0, MenuTitleOn), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    menuDraft.pause.enabled = SendMessageW(item(0, MenuPauseOn), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    s.title = utf8(text(item(0, MenuTitleText)));
+    s.subtitle = utf8(text(item(0, MenuSubtitle)));
+    s.background = utf8(text(item(0, MenuBackground)));
+    try {
+      s.dim = float(std::clamp(number(item(0, MenuDim)), 0., 1.));
+    } catch (const std::exception &) {
+    }
+    s.left = SendMessageW(item(0, MenuLeft), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    auto i = SendMessageW(item(0, MenuButtons), LB_GETCURSEL, 0, 0);
+    auto k = SendMessageW(item(0, MenuButtonAction), CB_GETCURSEL, 0, 0);
+    if (i >= 0 && size_t(i) < s.buttons.size()) {
+      auto label = utf8(text(item(0, MenuButtonText)));
+      if (!label.empty())
+        s.buttons[size_t(i)].label = label;
+      auto &kinds = avg::menuActions(editingTitle());
+      if (k >= 0 && size_t(k) < kinds.size())
+        s.buttons[size_t(i)].action = kinds[size_t(k)].first;
+    }
+  }
+  void previewMenu() {
+    bool on = SendMessageW(item(0, MenuPreviewOn), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    Action a{ActionType::MenuPreview, on ? double(editingTitle() ? 0 : 1) : -1};
+    a.text = menuDraft.save("");
+    if (!actions.empty() && actions.back().type == ActionType::MenuPreview)
+      actions.back() = std::move(a);
+    else
+      queue(std::move(a));
+  }
+  bool menuCommand(unsigned id, unsigned notification) {
+    if (id < MenuTitleOn || id > MenuDefaults)
+      return false;
+    if (menuLoading)
+      return true;
+    bool edited = notification == EN_CHANGE || notification == BN_CLICKED || notification == CBN_SELCHANGE;
+    if (id == MenuScreenPick && notification == CBN_SELCHANGE) {
+      // The draft already holds the other screen's edits.
+      menuToFields();
+      previewMenu();
+      return true;
+    }
+    if (id == MenuButtons && notification == LBN_SELCHANGE) {
+      buttonToFields();
+      return true;
+    }
+    if (notification != BN_CLICKED && !(notification == EN_CHANGE && id != MenuDim) &&
+        !(id == MenuDim && notification == EN_KILLFOCUS) &&
+        !(id == MenuButtonAction && notification == CBN_SELCHANGE))
+      return true;
+    auto &s = menuScreen();
+    auto i = SendMessageW(item(0, MenuButtons), LB_GETCURSEL, 0, 0);
+    if (id == BrowseMenuBackground) {
+      browse(0, MenuBackground);
+      return true;
+    }
+    if (id == MenuDefaults)
+      menuDraft = avg::MenuDesign::defaults();
+    else
+      fieldsToMenu();
+    if (id == MenuAddButton && s.buttons.size() < 12) {
+      auto &first = avg::menuActions(editingTitle()).front();
+      s.buttons.push_back({first.second, first.first});
+      i = LRESULT(s.buttons.size() - 1);
+    } else if (id == MenuRemoveButton && i >= 0 && size_t(i) < s.buttons.size())
+      s.buttons.erase(s.buttons.begin() + i), i = std::min<LRESULT>(i, LRESULT(s.buttons.size()) - 1);
+    else if ((id == MenuButtonUp && i > 0) || (id == MenuButtonDown && i >= 0 && size_t(i) + 1 < s.buttons.size())) {
+      auto j = id == MenuButtonUp ? i - 1 : i + 1;
+      std::swap(s.buttons[size_t(i)], s.buttons[size_t(j)]);
+      i = j;
+    }
+    if (id == MenuButtonText || id == MenuTitleText || id == MenuSubtitle) {
+      // Typing keeps the caret: only the list text changes.
+      if (id == MenuButtonText && i >= 0 && size_t(i) < s.buttons.size()) {
+        menuLoading = true;
+        menuToFields();
+        SendMessageW(item(0, MenuButtons), LB_SETCURSEL, i, 0);
+        menuLoading = false;
+      }
+    } else if (edited) {
+      menuToFields();
+      if (i >= 0)
+        SendMessageW(item(0, MenuButtons), LB_SETCURSEL, i, 0), buttonToFields();
+    }
+    if (id == MenuApply) {
+      queue({ActionType::ConfigureMenu, 1, 0, menuDraft.save("")});
+      return true;
+    }
+    previewMenu();
+    return true;
+  }
   void announceAsset() {
     showThumbnail();
     auto index = SendMessageW(item(3, AssetList), LB_GETCURSEL, 0, 0);
@@ -1586,6 +1732,22 @@ struct Window::Impl {
 
     if(id==BrowseCharacter){auto before=text(item(0,CharacterPath));browse(0,CharacterPath);auto after=text(item(0,CharacterPath));if(after!=before&&!after.empty())replaceCharacter(utf8(after));return true;}
     if(id==BrowseGameplay){browse(0,GameplayAssembly);return true;}
+    if(id==AvgEnabled||id==BrowseAvg||id==PlayAvg){
+      if(id==BrowseAvg){auto before=text(item(0,AvgScript));browse(0,AvgScript);if(text(item(0,AvgScript))==before)return true;SendMessageW(item(0,AvgEnabled),BM_SETCHECK,BST_CHECKED,0);}
+      if(id==PlayAvg)SendMessageW(item(0,AvgEnabled),BM_SETCHECK,BST_CHECKED,0);
+      Action a{ActionType::ConfigureAvg,double(SendMessageW(item(0,AvgEnabled),BM_GETCHECK,0,0)==BST_CHECKED)};a.text=utf8(text(item(0,AvgScript)));
+      if(a.value&&a.text.empty()){SendMessageW(item(0,AvgEnabled),BM_SETCHECK,BST_UNCHECKED,0);throw std::invalid_argument("请先选择或新建剧本");}
+      queue(std::move(a));
+      if(id==PlayAvg&&!playing)command(TogglePlay,BN_CLICKED);
+      return true;
+    }
+    if(id==NewAvg){queue({ActionType::NewAvgScript,1});return true;}
+    if(id==EditAvg){
+      auto path=text(item(0,AvgScript));if(path.empty())throw std::invalid_argument("请先选择或新建剧本");
+      // Plain text: the user's editor for .txt files, falling back to Notepad.
+      if(INT_PTR(ShellExecuteW(hwnd,L"open",L"notepad.exe",(L"\""+path+L"\"").c_str(),nullptr,SW_SHOWNORMAL))<=32)throw std::runtime_error("无法打开记事本");
+      return true;
+    }
     if(id==ApplyGameplay||id==TogglePlay){
       Action a{id==ApplyGameplay?ActionType::ConfigureGameplay:ActionType::TogglePlay};
       a.text=utf8(text(item(0,CharacterPath)));a.extra=utf8(text(item(0,GameplayAssembly)));
@@ -1633,6 +1795,37 @@ struct Window::Impl {
            3);
     row(0, 28, {{button(0, L"应用游玩设置", ApplyGameplay)}});
     note(0, L"停止游玩后恢复对象、相机与时间。应用设置后可保存到项目。");
+    heading(0, L"AVG / Galgame 剧本");
+    row(0, 24, {{checkbox(0, L"开始游玩时运行剧本（对话期间人物不移动）", AvgEnabled)}});
+    pathRow(0, L"", AvgScript, BrowseAvg);
+    auto newStory = button(0, L"新建示例剧本", NewAvg);
+    auto editStory = button(0, L"编辑剧本", EditAvg);
+    buttons(0, {newStory, editStory, button(0, L"试玩剧本", PlayAvg)});
+    note(0, L"点击、空格或回车继续，数字键或点击选项，按住 Ctrl 快进。剧本写法见 docs/AVG.md。");
+    heading(0, L"主画面 / Esc 菜单（2D）");
+    auto titleOn = checkbox(0, L"启用主画面", MenuTitleOn);
+    buttons(0, {titleOn, checkbox(0, L"启用 Esc 菜单", MenuPauseOn)});
+    auto screen = combobox(0, MenuScreenPick);
+    for (auto t : {L"设计：主画面", L"设计：Esc 菜单"})
+      SendMessageW(screen, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(t));
+    SendMessageW(screen, CB_SETCURSEL, 0, 0);
+    row(0, 28, {{screen}, {checkbox(0, L"2D 预览", MenuPreviewOn), 96}});
+    fields(0, {{L"标题", L"", MenuTitleText}, {L"副标题", L"", MenuSubtitle}}, 2);
+    row(0, 18, {{caption(0, L"背景图片（留空则显示游戏画面）")}}, false, 2);
+    pathRow(0, L"", MenuBackground, BrowseMenuBackground);
+    auto dimLabel = caption(0, L"遮罩 0..1");
+    auto dim = edit(0, L"0.4", MenuDim);
+    row(0, 26, {{dimLabel, 72}, {dim, 70}, {checkbox(0, L"按钮靠左", MenuLeft)}});
+    row(0, 96, {{listbox(0, MenuButtons)}});
+    auto label = edit(0, L"", MenuButtonText);
+    row(0, 28, {{label}, {combobox(0, MenuButtonAction), 130}});
+    auto add = button(0, L"添加", MenuAddButton);
+    auto remove = button(0, L"删除", MenuRemoveButton);
+    auto up = button(0, L"上移", MenuButtonUp);
+    buttons(0, {add, remove, up, button(0, L"下移", MenuButtonDown)});
+    auto applyMenu = button(0, L"应用菜单", MenuApply);
+    buttons(0, {applyMenu, button(0, L"恢复默认设计", MenuDefaults)});
+    note(0, L"2D 预览在视口显示所选画面，修改即时可见；应用后随项目保存与导出。游玩时先进主画面，Esc 打开菜单；方向键或鼠标选择。");
     heading(0, L"世界时间");
     row(0, 96, {{make(0, L"STATIC", L"世界时间", WorldStatus)}});
     row(0, 18, {{caption(0, L"时间倍率（0–8）")}}, false, 2);
@@ -2183,7 +2376,7 @@ struct Window::Impl {
     row(3, 28, {{button(3, L"导入并预览", ImportAsset)}});
     note(3, L"引用导入，原文件与依赖保留在原位置；删除只移除资源登记，勾选时移"
             L"除场景实例。");
-    note(3, L"模型：OBJ / DFF / GIMI INI / PMX / PMD / glTF / GLB / VRM\n材质：MTL / "
+    note(3, L"模型：OBJ / FBX / DFF / GIMI（INI 或 .buf / .ib）/ PMX / PMD / glTF / GLB / VRM\nUnity 场景：.unity / .prefab（文本格式，整场导入）\n材质：MTL / "
             L"RMEMAT；动作：VMD / VPD / RMEANIM\n音频：WAV / FLAC / "
             L"MP3（导入即在所选位置预听）");
 
@@ -2378,9 +2571,9 @@ struct Window::Impl {
     dialog.lpstrFile = file;
     dialog.nMaxFile = 32768;
     dialog.lpstrFilter =
-        L"资源文件\0*.obj;*.dff;*.ini;*.pmx;*.pmd;*.gltf;*."
+        L"资源文件\0*.obj;*.fbx;*.unity;*.prefab;*.dff;*.ini;*.buf;*.ib;*.pmx;*.pmd;*.gltf;*."
         L"glb;*.vrm;*.mtl;*.rmemat;*.png;*.jpg;*.jpeg;*.dds;*.vmd;*."
-        L"vpd;*.rmeanim;*.cs;*.rmeplugin;*.rmeprefab;*.wav;*.flac;*.mp3\0全部文件\0*.*\0";
+        L"vpd;*.rmeanim;*.rmeavg;*.cs;*.nbt;*.schem;*.odr;*.mesh;*.rmeplugin;*.rmeprefab;*.wav;*.flac;*.mp3\0全部文件\0*.*\0";
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (GetOpenFileNameW(&dialog))
       set(item(panel, id), file);
@@ -2670,6 +2863,13 @@ struct Window::Impl {
     if(id==ExportTarget&&notification==CBN_SELCHANGE){exportAvailability();return;}
     if (spectrumEditChanged(id, notification))
       return;
+    try {
+      if (menuCommand(id, notification))
+        return;
+    } catch (const std::exception &e) {
+      feedback(e.what(), true);
+      return;
+    }
     try {
       if (notification == BN_CLICKED && projectCommand(id))
         return;
@@ -3004,7 +3204,7 @@ void Window::playState(bool playing){
   EnableWindow(impl->suiteItem(UseAsCharacter),!playing);EnableWindow(impl->item(3,UseAsCharacter),!playing);
   impl->updateHistory();
   set(impl->item(0,TogglePlay),playing?L"停止并恢复编辑 (F4)":L"开始游玩 (F4)");
-  for(auto id:{CharacterPath,GameplayAssembly,IdleClip,WalkClip,RunClip,ApplyGameplay,BrowseCharacter,BrowseGameplay,DefaultCharacter})EnableWindow(impl->item(0,id),!playing);
+  for(auto id:{CharacterPath,GameplayAssembly,IdleClip,WalkClip,RunClip,ApplyGameplay,BrowseCharacter,BrowseGameplay,DefaultCharacter,AvgEnabled,AvgScript,BrowseAvg,NewAvg})EnableWindow(impl->item(0,id),!playing);
 }
 void Window::history(const std::string &undo, const std::string &redo) {
   if (impl->undoLabel == undo && impl->redoLabel == redo)
@@ -3015,6 +3215,19 @@ void Window::history(const std::string &undo, const std::string &redo) {
 }
 void Window::pickAsset(const std::string &source) { impl->pickAsset(source); }
 void Window::hint(const std::string &s) { impl->hint(s); }
+void Window::avg(const std::string &script, bool enabled) {
+  set(impl->item(0, AvgScript), wide(script));
+  SendMessageW(impl->item(0, AvgEnabled), BM_SETCHECK, enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+}
+void Window::menus(const std::string &design) {
+  try {
+    impl->menuDraft = design.empty() ? avg::MenuDesign{} : avg::MenuDesign::parse(design, "");
+  } catch (const std::exception &e) {
+    impl->feedback(e.what(), true);
+  }
+  if (impl->hwnd)
+    impl->menuToFields();
+}
 void Window::projectSaved(const std::string &file) {
   projectInformation(file, false);
   if (impl->hwnd)

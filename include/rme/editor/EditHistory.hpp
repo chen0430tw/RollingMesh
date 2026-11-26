@@ -60,7 +60,8 @@ inline Sections sections(const ProjectDocument &d) {
   at(Section::Gameplay) << std::quoted(d.character)
                         << std::quoted(d.gameplayAssembly)
                         << d.locomotionClips[0] << ' ' << d.locomotionClips[1]
-                        << ' ' << d.locomotionClips[2];
+                        << ' ' << d.locomotionClips[2] << std::quoted(d.avgScript)
+                        << d.avgEnabled << std::quoted(d.menuDesign);
   Sections result;
   for (size_t i = 0; i < out.size(); ++i)
     result[i] = out[i].str();
@@ -94,6 +95,9 @@ inline void copySection(Section s, const ProjectDocument &from,
     to.character = from.character;
     to.gameplayAssembly = from.gameplayAssembly;
     to.locomotionClips = from.locomotionClips;
+    to.avgScript = from.avgScript;
+    to.avgEnabled = from.avgEnabled;
+    to.menuDesign = from.menuDesign;
     break;
   case Section::Count: break;
   }

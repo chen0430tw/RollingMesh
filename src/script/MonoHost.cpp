@@ -13,6 +13,7 @@
 #include <mono/metadata/object.h>
 #include <stdexcept>
 #include <thread>
+#include <fstream>
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -32,6 +33,7 @@ struct Context
     std::vector<uint64_t> ids;
     std::vector<SceneCommand> commands;
     std::vector<SoundRequest> sounds;
+    std::vector<ImportedMesh> *meshes = nullptr;
 };
 thread_local Context *active = nullptr;
 int boneCount()
@@ -138,6 +140,28 @@ int sceneSound(MonoString*name,float x,float y,float z,float volume){try{
     std::unique_ptr<char,decltype(&mono_free)> raw(mono_string_to_utf8(name),mono_free);if(!raw)return 0;std::string path=raw.get();if(path.size()>32767)return 0;
     active->sounds.push_back({std::move(path),{x,y,z},volume});return 1;
 }catch(...){return 0;}}
+int editorAddMesh(MonoString *name, MonoArray *positions, MonoArray *triangles, float r, float g, float b, float a){try{
+    if(!active||!active->meshes||!positions||!triangles||active->meshes->size()>=4096)return -1;
+    auto count=mono_array_length(positions),indices=mono_array_length(triangles);
+    if(count%3||indices%3||!count||!indices||count>3*4000000||indices>3*8000000)return -1;
+    for(float c:{r,g,b,a})if(!std::isfinite(c)||c<0||c>1)return -1;
+    ImportedMesh mesh;mesh.color={r,g,b,a};
+    if(name){std::unique_ptr<char,decltype(&mono_free)> raw(mono_string_to_utf8(name),mono_free);if(raw)mesh.name=raw.get();}
+    auto p=mono_array_addr(positions,float,0);mesh.positions.assign(p,p+count);
+    for(float v:mesh.positions)if(!std::isfinite(v)||std::abs(v)>1e6f)return -1;
+    auto t=mono_array_addr(triangles,int,0);mesh.triangles.assign(t,t+indices);
+    for(int i:mesh.triangles)if(i<0||size_t(i)>=count/3)return -1;
+    active->meshes->push_back(std::move(mesh));return int(active->meshes->size()-1);
+}catch(...){return -1;}}
+int editorAddTexturedMesh(MonoString*name,MonoArray*positions,MonoArray*normals,MonoArray*uvs,MonoArray*triangles,MonoString*texture,float r,float g,float b,float a){try{
+    int index=editorAddMesh(name,positions,triangles,r,g,b,a);if(index<0)return -1;
+    auto&mesh=active->meshes->back();size_t vertices=mesh.positions.size()/3;
+    auto drop=[&]{active->meshes->pop_back();return -1;};
+    if(normals){if(size_t(mono_array_length(normals))!=vertices*3)return drop();auto n=mono_array_addr(normals,float,0);mesh.normals.assign(n,n+vertices*3);for(float v:mesh.normals)if(!std::isfinite(v))return drop();}
+    if(uvs){if(size_t(mono_array_length(uvs))!=vertices*2)return drop();auto t=mono_array_addr(uvs,float,0);mesh.uvs.assign(t,t+vertices*2);for(float v:mesh.uvs)if(!std::isfinite(v)||std::abs(v)>1e6f)return drop();}
+    if(texture){std::unique_ptr<char,decltype(&mono_free)> raw(mono_string_to_utf8(texture),mono_free);if(raw)mesh.texture=raw.get();}
+    return index;
+}catch(...){return -1;}}
 int sceneObjectCount(){return active?int(active->ids.size()):0;}
 uint64_t sceneObjectAt(int index){return active&&index>=0&&size_t(index)<active->ids.size()?active->ids[index]:0;}
 int scenePosition(uint64_t id,float*x,float*y,float*z){try{if(!active||!active->gameplay||!active->gameplay->position||!x||!y||!z)return 0;auto p=active->gameplay->position(id);if(!p)return 0;*x=p->x;*y=p->y;*z=p->z;return 1;}catch(...){return 0;}}
@@ -162,6 +186,8 @@ struct Runtime
         domain = mono_jit_init_version("RME", "v4.0.30319");
         if (!domain)
             throw std::runtime_error("Mono initialization failed");
+        mono_add_internal_call("Rme.Editor::AddMesh",reinterpret_cast<const void*>(editorAddMesh));
+        mono_add_internal_call("Rme.Editor::AddTexturedMesh",reinterpret_cast<const void*>(editorAddTexturedMesh));
         mono_add_internal_call("Rme.SceneNative::RequestSound",reinterpret_cast<const void*>(sceneSound));
         mono_add_internal_call("Rme.SceneNative::ObjectCount",reinterpret_cast<const void*>(sceneObjectCount));
         mono_add_internal_call("Rme.SceneNative::ObjectAt",reinterpret_cast<const void*>(sceneObjectAt));
@@ -199,7 +225,7 @@ struct MonoHost::Impl
     mmd::Model *model = nullptr;
     animation::ModularRig *rig = nullptr;
     GameplayApi* gameplay=nullptr;
-    MonoMethod *update = nullptr;
+    MonoMethod *update = nullptr, *extensions = nullptr, *import = nullptr;
     MonoDomain *domain = nullptr;
     std::map<uint32_t, std::optional<std::array<float, 4>>> previousBones;
     std::map<uint32_t, std::optional<float>> previousMorphs;
@@ -227,6 +253,61 @@ MonoHost::MonoHost(animation::ModularRig &rig, const std::string &assembly, cons
     load(assembly, name);
 }
 MonoHost::MonoHost(GameplayApi&api,const std::string&assembly,const std::string&name):impl(std::make_unique<Impl>()){impl->gameplay=&api;load(assembly,name);}
+namespace {
+std::string managedError(MonoObject *error){
+    std::string message=std::string("C# 异常：")+mono_class_get_name(mono_object_get_class(error));
+    MonoObject *nested=nullptr;auto text=mono_object_to_string(error,&nested);
+    if(text&&!nested){char*utf8=mono_string_to_utf8(text);message=utf8;mono_free(utf8);}
+    return message;
+}
+}
+MonoHost::MonoHost(const std::string&assembly):impl(std::make_unique<Impl>()){
+    // The plugin resolves the engine API from its own folder.
+    namespace fs=std::filesystem;auto api=fs::u8path(assembly).parent_path()/L"Rme.ScriptAPI.dll";std::error_code ec;
+    if(!fs::exists(api,ec))fs::copy_file(fs::path(RME_SCRIPT_API),api,ec);
+    load(assembly,"Importer");
+}
+std::string MonoHost::extensions(){
+    auto&rt=runtime();mono_domain_set(impl->domain,true);
+    struct Restore{MonoDomain*root;~Restore(){mono_domain_set(root,true);}}restore{rt.domain};
+    MonoObject*error=nullptr;auto result=mono_runtime_invoke(impl->extensions,nullptr,nullptr,&error);
+    if(error)throw std::runtime_error(managedError(error));
+    if(!result)return {};
+    char*utf8=mono_string_to_utf8(reinterpret_cast<MonoString*>(result));std::string out=utf8;mono_free(utf8);return out;
+}
+std::vector<ImportedMesh> MonoHost::import(const std::string&path){
+    auto&rt=runtime();if(active)throw std::logic_error("nested Mono calls are forbidden");
+    mono_domain_set(impl->domain,true);
+    struct Restore{MonoDomain*root;~Restore(){mono_domain_set(root,true);}}restore{rt.domain};
+    std::vector<ImportedMesh> meshes;Context context{nullptr,nullptr,&impl->log};context.meshes=&meshes;active=&context;
+    struct Reset{~Reset(){active=nullptr;}}reset;
+    void*args[]{mono_string_new(impl->domain,path.c_str())};MonoObject*error=nullptr;
+    mono_runtime_invoke(impl->import,nullptr,args,&error);
+    if(error)throw std::runtime_error(managedError(error));
+    return meshes;
+}
+std::string MonoHost::compile(const std::string&source,const std::string&folder){
+    namespace fs=std::filesystem;auto out=fs::u8path(folder);fs::create_directories(out);
+    auto dll=out/(fs::u8path(source).stem().wstring()+L".dll"),log=out/L"compiler.log";
+    auto root=fs::path(RME_MONO_ROOT);auto quote=[](const std::wstring&v){return L"\""+v+L"\"";};
+    std::wstring command=quote((root/L"bin/mono.exe").wstring())+L" "+quote((root/L"lib/mono/4.5/mcs.exe").wstring())+L" -nologo -utf8output -target:library "+
+        quote(L"-r:"+fs::path(RME_SCRIPT_API).wstring())+L" -r:System.IO.Compression.dll "+quote(L"-out:"+dll.wstring())+L" "+quote(fs::u8path(source).wstring());
+    SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};
+    auto file=CreateFileW(log.c_str(),GENERIC_WRITE,FILE_SHARE_READ,&sa,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(file==INVALID_HANDLE_VALUE)throw std::runtime_error("无法写入编译日志");
+    STARTUPINFOW startup{sizeof(startup)};startup.dwFlags=STARTF_USESTDHANDLES;startup.hStdOutput=startup.hStdError=file;
+    PROCESS_INFORMATION process{};
+    auto mono=(root/L"bin/mono.exe").wstring();
+    if(!CreateProcessW(mono.c_str(),command.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW,nullptr,nullptr,&startup,&process)){CloseHandle(file);throw std::runtime_error("无法启动 C# 编译器");}
+    CloseHandle(process.hThread);auto waited=WaitForSingleObject(process.hProcess,120000);DWORD code=1;GetExitCodeProcess(process.hProcess,&code);
+    if(waited!=WAIT_OBJECT_0)TerminateProcess(process.hProcess,1);
+    CloseHandle(process.hProcess);CloseHandle(file);
+    if(waited!=WAIT_OBJECT_0||code!=0||!fs::is_regular_file(dll)){
+        std::ifstream in(log,std::ios::binary);std::string text((std::istreambuf_iterator<char>(in)),{});
+        throw std::runtime_error("插件编译失败：\n"+text.substr(0,4000));
+    }
+    auto value=dll.u8string();return std::string(value.begin(),value.end());
+}
 void MonoHost::load(const std::string &assembly, const std::string &name)
 {
     auto &rt = runtime();
@@ -252,6 +333,14 @@ void MonoHost::load(const std::string &assembly, const std::string &name)
     if (!a)
         throw std::runtime_error("cannot open C# assembly: " + assembly);
     auto klass = mono_class_from_name(mono_assembly_get_image(a), "Rme", name.c_str());
+    if (name == "Importer")
+    {
+        impl->extensions = klass ? mono_class_get_method_from_name(klass, "Extensions", 0) : nullptr;
+        impl->import = klass ? mono_class_get_method_from_name(klass, "Import", 1) : nullptr;
+        if (!impl->extensions || !impl->import)
+            throw std::runtime_error("导入插件需要 Rme.Importer.Extensions() 与 Rme.Importer.Import(string)");
+        return;
+    }
     auto method = klass ? mono_class_get_method_from_name(klass, "Update", 2) : nullptr;
     if (!method)
         throw std::runtime_error("missing Rme." + name + ".Update(float,float)");

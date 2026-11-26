@@ -23,6 +23,19 @@ namespace Rme {
 }
 
 namespace Rme {
+ // Importer plugins: a static class Rme.Importer with
+ //   public static string Extensions()   e.g. ".nbt;.schem"
+ //   public static void Import(string path)
+ // hands meshes to the editor with Editor.AddMesh during Import.
+ public static class Editor {
+  // positions: x,y,z per vertex in metres (right-handed, Y up); triangles: three
+  // indices each, counter-clockwise seen from outside. Returns the mesh number, or -1.
+  [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.InternalCall)] public static extern int AddMesh(string name,float[] positions,int[] triangles,float r,float g,float b,float a);
+  // As AddMesh, plus optional per-vertex normals (x,y,z, pointing out) and texture
+  // coordinates (u,v with v = 0 at the image top), and a base-colour image path.
+  // Pass null for what the mesh lacks.
+  [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.InternalCall)] public static extern int AddTexturedMesh(string name,float[] positions,float[] normals,float[] uvs,int[] triangles,string texture,float r,float g,float b,float a);
+ }
  public static class SceneNative {
   // Queued until this update succeeds. Return 1 acknowledges a valid request;
   // file/device errors are reported by the host and do not undo scene commits.

@@ -1,4 +1,6 @@
 #include "rme/editor/EditorAssets.hpp"
+#include "rme/asset/FbxImport.hpp"
+#include <algorithm>
 #include "../../third_party/stb/stb_image.h"
 #include "rme/asset/GltfModel.hpp"
 #include <algorithm>
@@ -41,6 +43,19 @@ TxdTexture loadTexture(const std::string &path) {
   }
   stbi_image_free(px);
   return t;
+}
+std::string resolveModelPath(const std::string &path) {
+  auto e = utf8(fromUtf8(path).extension());
+  for (char &c : e)
+    c = char(std::tolower((unsigned char)c));
+  if (e != ".buf" && e != ".ib")
+    return path;
+  auto ini = findGimiIni(path);
+  if (ini.empty())
+    throw std::runtime_error(
+        ".buf / .ib 只是原始顶点或索引数据，需要同一模组里引用它的 .ini；"
+        "在此文件夹及上两层没有找到");
+  return utf8(fromUtf8(ini).lexically_normal());
 }
 stream::Asset loadModel(const std::string &path) {
   auto p = fromUtf8(path);
@@ -91,6 +106,31 @@ stream::Asset loadModel(const std::string &path) {
     out.model.mesh = std::move(placed);
     return out;
   }
+  if (ext == ".fbx") {
+    // Every mesh part keeps its own material; textures are loaded once by path.
+    for (auto &part : loadFbx(path)) {
+      uint32_t base = uint32_t(out.model.mesh.vertices.size()), first = uint32_t(out.model.mesh.triangles.size() * 3);
+      out.model.mesh.vertices.insert(out.model.mesh.vertices.end(), part.mesh.vertices.begin(), part.mesh.vertices.end());
+      for (auto t : part.mesh.triangles)
+        out.model.mesh.triangles.push_back({t.a + base, t.b + base, t.c + base, 0});
+      out.model.surfaces.push_back({first, uint32_t(part.mesh.triangles.size() * 3), part.texture,
+                                    Color{part.color[0], part.color[1], part.color[2], part.color[3]}});
+      if (!part.texture.empty() &&
+          std::none_of(out.images.begin(), out.images.end(), [&](auto &i) { return i.name == part.texture; }))
+        try {
+          auto image = loadTexture(part.texture);
+          image.name = part.texture;
+          out.images.push_back(std::move(image));
+        } catch (const std::exception &) {
+        }
+    }
+    if (out.model.mesh.triangles.empty())
+      throw std::runtime_error("FBX 中没有可显示的网格");
+    Mesh placed;
+    appendModelOnFloor(placed, out.model.mesh, {0, 0, 0}, 2, {1, 1, 1, 1});
+    out.model.mesh = std::move(placed);
+    return out;
+  }
   SceneItem item;
   item.asset = path;
   item.fit = 2;
@@ -105,7 +145,7 @@ stream::Asset loadModel(const std::string &path) {
     if (std::filesystem::exists(txd))
       item.texture = utf8(txd);
   } else
-    throw std::invalid_argument("当前静态模型格式不支持");
+    throw std::invalid_argument("不支持 " + ext + " 文件；如果有能处理它的导入插件，请在「插件」页启用");
   return stream::loadAsset(item, 0);
 }
 stream::Asset loadPlacedModel(const Object &o) {

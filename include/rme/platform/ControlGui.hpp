@@ -65,7 +65,11 @@ enum class ActionType {
   Redo,
   AddPrimitive,
   DragAsset, // text = source, value/second = viewport u/v (second < 0: outside)
-  DropAsset
+  DropAsset,
+  ConfigureAvg, // text = script, value = enabled
+  NewAvgScript, // value = enabled
+  ConfigureMenu, // text = RME_UI design
+  MenuPreview    // value = screen shown in the viewport (0 title, 1 Esc, -1 none), text = design
 };
 struct Action {
   ActionType type;
@@ -131,6 +135,9 @@ public:
   void projectSaved(const std::string &);
   void gameplay(const std::string& character,const std::string& assembly,const std::array<int,3>& clips);
   void playState(bool playing);
+  void avg(const std::string &script, bool enabled);
+  // RME_UI text of the designed menus (empty: none).
+  void menus(const std::string &design);
   void exportBusy(bool busy);
   // Labels of the next undo / redo step; empty disables the command.
   void history(const std::string &undo, const std::string &redo);
@@ -294,6 +301,31 @@ enum Control : unsigned {
   TogglePlay = 1806,
   BrowseCharacter = 1807,
   BrowseGameplay = 1808,
+  AvgEnabled = 1810,
+  AvgScript = 1811,
+  BrowseAvg = 1812,
+  NewAvg = 1813,
+  EditAvg = 1814,
+  PlayAvg = 1815,
+  MenuTitleOn = 1820,
+  MenuPauseOn = 1821,
+  MenuScreenPick = 1822,
+  MenuPreviewOn = 1823,
+  MenuTitleText = 1824,
+  MenuSubtitle = 1825,
+  MenuBackground = 1826,
+  BrowseMenuBackground = 1827,
+  MenuDim = 1828,
+  MenuLeft = 1829,
+  MenuButtons = 1830,
+  MenuButtonText = 1831,
+  MenuButtonAction = 1832,
+  MenuAddButton = 1833,
+  MenuRemoveButton = 1834,
+  MenuButtonUp = 1835,
+  MenuButtonDown = 1836,
+  MenuApply = 1837,
+  MenuDefaults = 1838,
   SpectrumTab = 111,
   SpectrumMode = 1400,
   SpectrumEnabled = 1401,

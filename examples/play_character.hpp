@@ -85,7 +85,7 @@ class PlayCharacter
         }
         out.numJoints = 1;
         // Split vertices and open shells tear inverted hulls into stray lines.
-        out.outline = extension(path) == ".ini";
+        out.outline = false;
         out.fitScale = high > low ? 1.8f / (high - low) : 1;
         out.baseOffsetY = low;
         return out;

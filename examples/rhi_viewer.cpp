@@ -6,6 +6,11 @@
 #include "rme/editor/Placement.hpp"
 #include "rme/editor/ProjectDocument.hpp"
 #include "rme/editor/EditHistory.hpp"
+#include "rme/avg/AvgCanvas.hpp"
+#include "rme/editor/UnityImport.hpp"
+#ifdef RME_HAS_MONO
+#include "rme/script/MonoHost.hpp"
+#endif
 #include "rme/editor/Primitives.hpp"
 #include "rme/editor/StudioProject.hpp"
 #include "rme/geometry/ProceduralMesh.hpp"
@@ -61,6 +66,7 @@
 #include <sstream>
 #include <unordered_map>
 #include <windows.h>
+#include <windowsx.h>
 #include "rme/platform/WindowsIcon.hpp"
 using namespace rme::rhi;
 std::string runtimeShaderDirectory=RME_RHI_SHADER_DIR;
@@ -439,6 +445,10 @@ int wmain(int argc, wchar_t **argv)
         launchStorage.emplace_back(argv[0]);for(auto&argument:rme::runtime::readLaunch(executableRoot/(std::filesystem::path(executableFile).stem().wstring()+L".rmerun")))launchStorage.push_back(std::filesystem::u8path(argument).wstring());
         for(int index=1;index<argc;++index)launchStorage.emplace_back(argv[index]);for(auto&argument:launchStorage)launchPointers.push_back(argument.data());argc=int(launchPointers.size());argv=launchPointers.data();
         bool runtimeMode=false;std::string networkScene;
+        // AVG story played with the game: script file and whether Play runs it.
+        std::string avgScript;bool avgEnabled=false;
+        // Designed title / Esc menus (RME_UI text).
+        std::string menuText;
         Backend backend = Backend::Vulkan;
         rme::stream::Options streamOptions;
         rme::time::Options clockOptions;
@@ -492,7 +502,8 @@ int wmain(int argc, wchar_t **argv)
             if(a.rfind("--net-scene=",0)==0){networkScene=absoluteUtf8(a.substr(12));continue;}
             if(a=="--audio-offline"){audioDevice=false;continue;}
             if(a=="--play"){playing=true;continue;}
-            if(a.rfind("--character=",0)==0){characterAsset=absoluteUtf8(a.substr(12));continue;}
+            if(a.rfind("--avg=",0)==0){avgScript=absoluteUtf8(a.substr(6));avgEnabled=true;continue;}
+            if(a.rfind("--character=",0)==0){characterAsset=rme::editor::resolveModelPath(absoluteUtf8(a.substr(12)));continue;}
             if(guiOptions.parse(a))continue;
             if(clockOptions.parse(a))continue;
             if (streamOptions.parse(a)) continue;
@@ -598,7 +609,7 @@ int wmain(int argc, wchar_t **argv)
         if(!aoEnabled&&!maskCapture.empty())throw std::invalid_argument("capture-mask requires AO enabled");
         if(!loadGame.empty()){resumed=rme::runtime::loadSession(loadGame);scene=resumed->scene;characterAsset=resumed->character;playing=true;clockOptions.start=resumed->worldTime;if(!resumed->project.empty())guiOptions.project=resumed->project;}
         if(!guiOptions.project.empty())guiOptions.project=absoluteUtf8(guiOptions.project);
-        if(rme::editor::projectFilename(guiOptions.project)){startupProjectFile=guiOptions.project;auto doc=rme::editor::readProject(startupProjectFile);guiOptions.project=doc.root;guiOptions.enabled=!runtimeMode;scene=doc.scene;if(characterAsset.empty())characterAsset=doc.character;if(gameAssembly.empty())gameAssembly=doc.gameplayAssembly;characterClips={doc.locomotionClips[0],doc.locomotionClips[1],doc.locomotionClips[2]};previewOptions.camera=doc.camera;clockOptions.start=doc.worldTime;clockOptions.scale=doc.timeScale;streamOptions=doc.streaming;}
+        if(rme::editor::projectFilename(guiOptions.project)){startupProjectFile=guiOptions.project;auto doc=rme::editor::readProject(startupProjectFile);guiOptions.project=doc.root;guiOptions.enabled=!runtimeMode;scene=doc.scene;if(characterAsset.empty())characterAsset=doc.character;if(gameAssembly.empty())gameAssembly=doc.gameplayAssembly;if(avgScript.empty()){avgScript=doc.avgScript;avgEnabled=doc.avgEnabled;}if(menuText.empty())menuText=doc.menuDesign;characterClips={doc.locomotionClips[0],doc.locomotionClips[1],doc.locomotionClips[2]};previewOptions.camera=doc.camera;clockOptions.start=doc.worldTime;clockOptions.scale=doc.timeScale;streamOptions=doc.streaming;}
         if(runtimeMode&&playing&&clockOptions.scale==0)clockOptions.scale=1;
         std::filesystem::current_path(packaged?executableRoot/L"content":std::filesystem::path(RME_SOURCE_DIR)/L"vulkan");
         if(packaged)std::cout<<"[runtime] content="<<rme::editor::utf8(std::filesystem::current_path())<<" shaders="<<runtimeShaderDirectory<<std::endl;
@@ -755,6 +766,14 @@ int wmain(int argc, wchar_t **argv)
         PipelineDesc overlayDesc;overlayDesc.vertex=shader("editor_overlay","vs",backend);overlayDesc.pixel=shader("editor_overlay","ps",backend);overlayDesc.colors={Format::RGBA8};overlayDesc.depthWrite=overlayDesc.depthTest=false;overlayDesc.constants=16;auto selectionOverlay=d->createPipeline(overlayDesc);
         auto tonePipeline = post("tonemap", Format::RGBA8), presentPipeline = post("fullscreen", d->backbufferFormat());
         auto spectrumPipeline=post("spectrum",Format::RGBA8);
+        // AVG layer: blended over the finished frame, redrawn only when the story view changes.
+        PipelineDesc avgDesc;avgDesc.vertex=shader("avg","vs",backend);avgDesc.pixel=shader("avg","ps",backend);avgDesc.colors={Format::RGBA8};avgDesc.depthWrite=avgDesc.depthTest=false;avgDesc.blend=true;
+        avgDesc.bindings={{0,BindingType::Texture},{8,BindingType::Sampler,{Filter::Linear,Address::Clamp}}};auto avgPipeline=d->createPipeline(avgDesc);
+        std::unique_ptr<rme::avg::Runner> story;rme::avg::Canvas avgCanvas;Texture avgTexture{};BindingGroup avgGroup{};
+        uint64_t avgDrawn=0;uint32_t avgW=0,avgH=0;int avgHover=-1,avgDrawnHover=-2;std::vector<std::array<int,4>> avgChoices;
+        // Menus: 0 none, 1 title screen, 2 Esc menu. menuPreview shows a screen in the editor (2D mode).
+        rme::avg::MenuDesign menus;int menuMode=0,menuPreview=-1;uint64_t menuRevision=1,layerKey=0;
+        auto setMenus=[&](const std::string&text){menus=text.empty()?rme::avg::MenuDesign{}:rme::avg::MenuDesign::parse(text,"");menuText=text;++menuRevision;};
         rme::rs::State spectrumState;
         rme::rs::Medium mediumState;std::unique_ptr<rme::rs::Volume> volumeRenderer;
         std::vector<rme::Vertex> volumeVertices;std::vector<uint32_t> volumeIndices;uint64_t volumeTarget=0,volumeRevision=0;
@@ -893,7 +912,33 @@ int wmain(int argc, wchar_t **argv)
             throw std::runtime_error("此构建未启用 MMD");
 #endif
         };
-        auto loadEditorAsset=[&](const std::string&incoming){
+#ifdef RME_HAS_MONO
+        struct Importer{std::string name,entry;std::unique_ptr<rme::script::MonoHost> host;std::vector<std::string> extensions;};
+        std::vector<Importer> importers;
+#endif
+        std::string editMessage;
+        auto loadEditorAsset=[&](const std::string&original){
+#ifdef RME_HAS_MONO
+            {
+                auto path=rme::editor::utf8(std::filesystem::absolute(std::filesystem::u8path(original)).lexically_normal());auto ext=lower(rme::editor::utf8(std::filesystem::u8path(path).extension()));
+                for(auto&importer:importers)if(std::find(importer.extensions.begin(),importer.extensions.end(),ext)!=importer.extensions.end()){
+                    auto meshes=importer.host->import(path);
+                    if(auto log=importer.host->takeLog();!log.empty())std::cout<<"[plugin-log] "<<log<<std::flush;
+                    auto folder=std::filesystem::u8path(project().root())/L"Assets"/L"Imported"/std::filesystem::u8path(path).stem();
+                    std::vector<rme::editor::Object> objects;for(size_t i=0;i<meshes.size();++i)objects.push_back(rme::editor::meshObject(meshes[i].name,meshes[i].positions,meshes[i].triangles,meshes[i].color,rme::editor::utf8(folder/("mesh_"+std::to_string(i+1)+".obj")),meshes[i].normals,meshes[i].uvs,meshes[i].texture));
+                    if(objects.empty())throw std::runtime_error(importer.name+" 没有产生任何网格");
+                    auto before=world.placements;std::vector<uint64_t> ids;
+                    try{for(auto&o:objects)ids.push_back(world.placements.add(o));world.syncPlacements();}catch(...){world.placements=std::move(before);world.syncPlacements();throw;}
+                    world.placements.select(ids);project().import(path);refreshEditor();
+                    size_t triangles=0;for(auto&m:meshes)triangles+=m.triangles.size()/3;
+                    editMessage=importer.name+"：导入 "+std::to_string(ids.size())+" 个网格，"+std::to_string(triangles)+" 个三角形";
+                    std::cout<<"[plugin-import] plugin="<<importer.name<<" meshes="<<ids.size()<<" triangles="<<triangles<<std::endl;
+                    return;
+                }
+            }
+#endif
+            auto incoming=rme::editor::resolveModelPath(original);
+            if(incoming!=original)editMessage="已识别为 GIMI 模组："+rme::editor::utf8(std::filesystem::u8path(incoming).filename());
             const auto path=rme::editor::utf8(std::filesystem::absolute(std::filesystem::u8path(incoming)).lexically_normal());
             auto ext=lower(rme::editor::utf8(std::filesystem::u8path(path).extension()));
             if(ext==".wav"||ext==".flac"||ext==".mp3"){rme::SpatialSound settings;settings.position=world.placements.selected().empty()?rme::Vec3{0,1,0}:world.placements.pivot();if(!audio().playSpatialFile(path,settings))throw std::runtime_error("无法播放音频资源");std::cout<<"[editor-audio] preview="<<path<<std::endl;}
@@ -928,6 +973,19 @@ int wmain(int argc, wchar_t **argv)
             }
             else if(ext==".png"||ext==".jpg"||ext==".jpeg"||ext==".dds"){auto image=rme::editor::loadTexture(path);std::cout<<"[editor-texture] "<<image.width<<'x'<<image.height<<std::endl;}
             else if(ext==".cs"||ext==".rmeplugin") { /* Register only; execution requires explicit plugin enable. */ }
+            else if(ext==".unity"||ext==".prefab"){
+                // Baked meshes go under the project so it stays self-contained.
+                auto name=std::filesystem::u8path(path).stem();
+                auto folder=std::filesystem::u8path(project().root())/L"Assets"/L"Unity"/name;
+                auto imported=rme::editor::importUnityScene(path,rme::editor::utf8(folder));
+                auto before=world.placements;std::vector<uint64_t> ids;
+                try{for(auto&o:imported.objects)ids.push_back(world.placements.add(o));world.syncPlacements();}catch(...){world.placements=std::move(before);world.syncPlacements();throw;}
+                world.placements.select(ids);
+                for(auto&n:imported.notes)std::cout<<"[unity] note: "<<n<<std::endl;
+                std::string summary="已导入 Unity 场景："+std::to_string(ids.size())+" 个物体，"+std::to_string(imported.meshFiles)+" 个网格";
+                if(!imported.notes.empty()){summary+="；"+std::to_string(imported.notes.size())+" 条说明：";for(size_t i=0;i<imported.notes.size()&&i<8;++i)summary+="\n· "+imported.notes[i];}
+                editMessage=summary;std::cout<<"[unity] objects="<<ids.size()<<" meshes="<<imported.meshFiles<<" notes="<<imported.notes.size()<<std::endl;
+            }
             else {world.importModel(path);orbit.follow({0,1,0});std::cout<<"[editor-model] loaded="<<path<<std::endl;}
             project().import(path);refreshEditor();
         };
@@ -1048,7 +1106,7 @@ int wmain(int argc, wchar_t **argv)
         gui->gameplay(characterAsset,gameAssembly,{characterClips.idle,characterClips.walk,characterClips.run});gui->playState(playing);
         auto previousCamera=orbit.state();
         auto captureProject=[&](){
-            rme::editor::ProjectDocument doc;doc.character=characterAsset;doc.gameplayAssembly=gameAssembly;doc.locomotionClips={characterClips.idle,characterClips.walk,characterClips.run};doc.spectrum=spectrumState;doc.lighting=world.lights;doc.medium=mediumState;doc.root=project().root();doc.activeMotion=activeMotion;doc.activePose=activePose;doc.scene=rme::editor::utf8(std::filesystem::absolute(std::filesystem::u8path(scene)).lexically_normal());doc.objects=world.placements.objects();doc.selection=world.placements.selected();doc.sceneModelsIncluded=world.editorScene;doc.camera=orbit.state();doc.clip=motionClip;doc.motionTime=motionTime;doc.motionPlaying=motionPlaying;doc.worldTime=worldClock.seconds();doc.timeScale=worldClock.scale();doc.placementMode=placeMode;doc.plane=placementPlane;doc.snap=placementSnap;doc.streaming=world.streamConfig();
+            rme::editor::ProjectDocument doc;doc.avgScript=avgScript;doc.avgEnabled=avgEnabled;doc.menuDesign=menuText;doc.character=characterAsset;doc.gameplayAssembly=gameAssembly;doc.locomotionClips={characterClips.idle,characterClips.walk,characterClips.run};doc.spectrum=spectrumState;doc.lighting=world.lights;doc.medium=mediumState;doc.root=project().root();doc.activeMotion=activeMotion;doc.activePose=activePose;doc.scene=rme::editor::utf8(std::filesystem::absolute(std::filesystem::u8path(scene)).lexically_normal());doc.objects=world.placements.objects();doc.selection=world.placements.selected();doc.sceneModelsIncluded=world.editorScene;doc.camera=orbit.state();doc.clip=motionClip;doc.motionTime=motionTime;doc.motionPlaying=motionPlaying;doc.worldTime=worldClock.seconds();doc.timeScale=worldClock.scale();doc.placementMode=placeMode;doc.plane=placementPlane;doc.snap=placementSnap;doc.streaming=world.streamConfig();
 #ifdef RME_HAS_PARTICLES
             auto&config=sparksOptions.config;doc.particlePhysics={config.floor,config.gravity,config.drag,config.bounce,config.friction,config.burst?1.f:0.f};doc.particleCapacity=config.capacity;doc.particleSeed=config.seed;doc.particleRate=config.rate;doc.particleOrigin=config.origin;doc.particleSmoke=config.smoke;doc.particleMeshCollision=config.meshCollision;
 #endif
@@ -1104,6 +1162,7 @@ int wmain(int argc, wchar_t **argv)
 #ifdef RME_HAS_PARTICLES
             sparks=std::move(candidateSparks);sparksOptions.config=candidateConfig;sparksOptions.enabled=bool(sparks);
 #endif
+            avgScript=doc.avgScript;avgEnabled=doc.avgEnabled;gui->avg(avgScript,avgEnabled);setMenus(doc.menuDesign);gui->menus(menuText);
             character=std::move(candidateCharacter);characterAsset=candidateCharacterPath;if(!(playing&&frame==0&&doc.gameplayAssembly.empty()))gameAssembly=doc.gameplayAssembly;characterClips={doc.locomotionClips[0],doc.locomotionClips[1],doc.locomotionClips[2]};gameplayScene=std::move(candidateGameplayScene);
             if(!playing){characterPosition={gameplayScene.spawn.x,gameplayScene.floorY+.03f,gameplayScene.spawn.y};characterYaw=0;}if(character)character->reset(characterPosition,characterYaw);
             gui->gameplay(characterAsset,gameAssembly,doc.locomotionClips);
@@ -1164,7 +1223,7 @@ int wmain(int argc, wchar_t **argv)
 #ifdef RME_HAS_PARTICLES
                 if(changed(S::Particles)){auto&c=sparksOptions.config;c.floor=doc.particlePhysics[0];c.gravity=doc.particlePhysics[1];c.drag=doc.particlePhysics[2];c.bounce=doc.particlePhysics[3];c.friction=doc.particlePhysics[4];c.burst=doc.particlePhysics[5]!=0;c.capacity=doc.particleCapacity;c.seed=doc.particleSeed;c.rate=doc.particleRate;c.smoke=doc.particleSmoke;c.meshCollision=doc.particleMeshCollision;c.origin=emitterObjectId?world.placements.object(emitterObjectId).placement.position:doc.particleOrigin;if(sparks)rebuildSparks();}
 #endif
-                if(changed(S::Gameplay)){d->graphicsQueue().waitIdle();character=std::move(candidate);characterAsset=doc.character;gameAssembly=doc.gameplayAssembly;characterClips={doc.locomotionClips[0],doc.locomotionClips[1],doc.locomotionClips[2]};gui->gameplay(characterAsset,gameAssembly,doc.locomotionClips);}
+                if(changed(S::Gameplay)){avgScript=doc.avgScript;avgEnabled=doc.avgEnabled;gui->avg(avgScript,avgEnabled);setMenus(doc.menuDesign);gui->menus(menuText);d->graphicsQueue().waitIdle();character=std::move(candidate);characterAsset=doc.character;gameAssembly=doc.gameplayAssembly;characterClips={doc.locomotionClips[0],doc.locomotionClips[1],doc.locomotionClips[2]};gui->gameplay(characterAsset,gameAssembly,doc.locomotionClips);}
                 if(changed(S::Motion)){restoreBones();motionClip=doc.clip;motionTime=std::min(motionTime,motionClip.duration);applyClip();
 #ifdef RME_HAS_MMD
                     if(mmdModel)mmdModel->seek(float(motionTime));
@@ -1196,8 +1255,9 @@ int wmain(int argc, wchar_t **argv)
             else return false;return true;
         };
         if(!startupProjectFile.empty())openEditorProject(startupProjectFile);
+        gui->avg(avgScript,avgEnabled);
+        try{setMenus(menuText);}catch(const std::exception&e){std::cerr<<"[menu] "<<e.what()<<std::endl;menus={};}gui->menus(menuText);
 
-        std::string editMessage;
         auto isImage=[](const std::string&path){auto e=lower(rme::editor::utf8(std::filesystem::u8path(path).extension()));return e==".png"||e==".jpg"||e==".jpeg"||e==".dds";};
         // Primitives written before texture coordinates existed are refreshed, unless the user edited them.
         auto upgradePrimitive=[&](const std::string&source){
@@ -1251,7 +1311,7 @@ int wmain(int argc, wchar_t **argv)
         auto assetKind=[&](const std::string&path){
             auto e=lower(rme::editor::utf8(std::filesystem::u8path(path).extension()));
             if(isImage(path))return 1;if(e==".mtl"||e==".rmemat")return 2;
-            if(e==".obj"||e==".dff"||e==".ini"||e==".gltf"||e==".glb"||e==".vrm"||e==".pmx"||e==".pmd"||e==".rmeprefab")return 3;
+            if(e==".obj"||e==".fbx"||e==".unity"||e==".prefab"||e==".dff"||e==".ini"||e==".buf"||e==".ib"||e==".gltf"||e==".glb"||e==".vrm"||e==".pmx"||e==".pmd"||e==".rmeprefab")return 3;
             return 0;
         };
         auto isModelObject=[&](const DropPoint&p){return p.object&&world.placements.object(*p.object).kind=="model";};
@@ -1373,6 +1433,24 @@ int wmain(int argc, wchar_t **argv)
                     throw std::runtime_error("粒子模块不可用");
 #endif
                 }
+                else if(plugin.kind=="importer"){
+#ifdef RME_HAS_MONO
+                    std::erase_if(importers,[&](auto&i){return i.entry==plugin.entry;});
+                    if(enable){
+                        auto entry=plugin.entry;
+                        if(lower(rme::editor::utf8(std::filesystem::u8path(entry).extension()))==".cs")
+                            entry=rme::script::MonoHost::compile(entry,rme::editor::utf8(std::filesystem::u8path(project().root())/L"Plugins"/L".build"/std::filesystem::u8path(plugin.name)));
+                        Importer importer{plugin.name,plugin.entry,std::make_unique<rme::script::MonoHost>(entry),{}};
+                        std::istringstream list(importer.host->extensions());std::string e;
+                        while(std::getline(list,e,';'))if(!e.empty())importer.extensions.push_back(lower(e[0]=='.'?e:"."+e));
+                        if(importer.extensions.empty())throw std::runtime_error("导入插件没有声明扩展名");
+                        std::cout<<"[editor-plugin] importer="<<plugin.name<<" extensions="<<importer.host->extensions()<<std::endl;
+                        importers.push_back(std::move(importer));
+                    }
+#else
+                    throw std::runtime_error("此构建没有 Mono，无法运行导入插件");
+#endif
+                }
                 else if(plugin.kind=="editor"){
 #ifdef RME_HAS_MONO
                     if(!mmdModel)throw std::runtime_error("请先导入 MMD 模型作为脚本目标");scriptEditor->show(enable);
@@ -1393,11 +1471,11 @@ int wmain(int argc, wchar_t **argv)
             else if(action.type==A::InstallPlugin){
                 namespace fs=std::filesystem;auto source=fs::weakly_canonical(fs::absolute(fs::u8path(action.text)));if(!fs::is_regular_file(source))throw std::invalid_argument("插件文件不存在");
                 auto extension=lower(rme::editor::utf8(source.extension()));std::string name=rme::editor::utf8(source.stem());fs::path entry=source;
-                if(extension==".rmeplugin"){std::ifstream f(source);std::string k,value,kind;while(f>>k){f>>std::quoted(value);if(k=="entry")entry=source.parent_path()/fs::u8path(value);else if(k=="name")name=value;else if(k=="kind")kind=value;}if(kind!="mono")throw std::invalid_argument("外部插件目前支持 kind mono");}
+                if(extension==".rmeplugin"){std::ifstream f(source);std::string k,value,kind;while(f>>k){f>>std::quoted(value);if(k=="entry")entry=source.parent_path()/fs::u8path(value);else if(k=="name")name=value;else if(k=="kind")kind=value;}if(kind!="mono"&&kind!="importer")throw std::invalid_argument("外部插件支持 kind mono 或 importer");}
                 else if(extension!=".cs")throw std::invalid_argument("插件安装支持 .cs 或 .rmeplugin");
                 auto e=lower(rme::editor::utf8(entry.extension()));if((e!=".cs"&&e!=".dll")||!fs::is_regular_file(entry))throw std::invalid_argument("无效插件入口");
                 auto folder=fs::u8path(project().path("Plugins/"+rme::editor::utf8(source.stem())));if(fs::exists(folder)||fs::exists(folder.parent_path()/(source.stem().wstring()+L".rmeplugin")))throw std::invalid_argument("同名插件已经安装");fs::create_directories(folder);
-                fs::copy_file(entry,folder/entry.filename());std::ostringstream manifest;manifest<<"name "<<std::quoted(name)<<"\nkind mono\nentry "<<std::quoted(rme::editor::utf8(folder.filename()/entry.filename()))<<'\n';
+                fs::copy_file(entry,folder/entry.filename());std::string kind="mono";if(extension==".rmeplugin"){std::ifstream f(source);std::string k,value;while(f>>k>>std::quoted(value))if(k=="kind")kind=value;}std::ostringstream manifest;manifest<<"name "<<std::quoted(name)<<"\nkind "<<kind<<"\nentry "<<std::quoted(rme::editor::utf8(folder.filename()/entry.filename()))<<'\n';
                 if(!rme::writeTextAtomically(rme::editor::utf8(folder.parent_path()/(source.stem().wstring()+L".rmeplugin")),manifest.str()))throw std::runtime_error("插件清单保存失败");
                 refreshEditor();std::cout<<"[editor-plugin] installed="<<name<<std::endl;
             }
@@ -1439,7 +1517,7 @@ int wmain(int argc, wchar_t **argv)
         std::string quickSave=saveGame.empty()?(loadGame.empty()?absoluteUtf8("../out/session.rmegame"):loadGame):saveGame;
         auto configureGameplay=[&](const rme::gui::Action&action){
             if(playing)throw std::runtime_error("请先停止游玩，再修改角色配置");
-            auto asset=action.text.empty()?rme::editor::utf8(packaged?executableRoot/L"content/assets/robot.glb":std::filesystem::path(RME_SAMPLE_CHARACTER)):absoluteUtf8(action.text);
+            auto asset=!action.text.empty()?rme::editor::resolveModelPath(absoluteUtf8(action.text)):std::string{};asset=action.text.empty()?rme::editor::utf8(packaged?executableRoot/L"content/assets/robot.glb":std::filesystem::path(RME_SAMPLE_CHARACTER)):absoluteUtf8(action.text);
             auto assembly=action.extra.empty()?std::string{}:absoluteUtf8(action.extra);
             if(!assembly.empty()&&!std::filesystem::is_regular_file(std::filesystem::u8path(assembly)))throw std::invalid_argument("Gameplay 程序集不存在");
             // Replacing the figure from the asset list has no clip numbers; derive them from the model.
@@ -1450,6 +1528,17 @@ int wmain(int argc, wchar_t **argv)
             gui->gameplay(characterAsset,gameAssembly,{clips.idle,clips.walk,clips.run});projectDirty=projectDirty||changed;
             std::cout<<"[studio-play] configured character="<<characterAsset<<std::endl;
         };
+        size_t storyLines=0;bool storyChoosing=false;
+        auto startStory=[&]{
+            story.reset();avgHover=-1;
+            if(!avgEnabled||avgScript.empty())return;
+            story=std::make_unique<rme::avg::Runner>(rme::avg::Script::load(avgScript));
+            std::cout<<"[avg] started="<<avgScript<<std::endl;
+        };
+        int menuChoice=-1;
+        auto holdWorld=[&](bool hold){if(hold==paused)return;paused=hold;if(paused){resumeScale=worldClock.scale();worldClock.setScale(0);}else worldClock.setScale(resumeScale>0?resumeScale:1);};
+        // The title screen comes first when it is designed; otherwise the story starts at once.
+        auto beginPlay=[&]{menuMode=0;avgHover=-1;if(menus.title.enabled){menuMode=1;avgHover=0;holdWorld(true);story.reset();std::cout<<"[menu] title"<<std::endl;}else startStory();};
         auto togglePlay=[&](const rme::gui::Action&action){
             if(playing){
                 if(!editSnapshot)throw std::runtime_error("此游玩会话没有编辑快照，请使用 F12 退出");
@@ -1471,6 +1560,7 @@ int wmain(int argc, wchar_t **argv)
                 if(sparks){d->graphicsQueue().waitIdle();sparks->reset();}
 #endif
                 projectDirty=editWasDirty;editSnapshot.reset();preview->setGameplayControls(false);gui->playState(false);refreshEditor();
+                story.reset();avgHover=-1;menuMode=0;
                 std::cout<<"[studio-play] stopped restored_objects="<<world.placements.objects().size()<<std::endl;return;
             }
             if(networkOptions.enabled)throw std::runtime_error("请先退出联机会话，再开始本地游玩");
@@ -1478,6 +1568,7 @@ int wmain(int argc, wchar_t **argv)
             throw std::runtime_error("此构建没有启用 Bullet 物理");
 #else
             configureGameplay(action);
+            if(avgEnabled&&!avgScript.empty())rme::avg::Script::load(avgScript);
             auto snapshot=captureProject();rme::SceneDocument source;if(!rme::readSceneDocument(scene,source))throw std::runtime_error("无法读取游玩场景");
             rme::Vec3 feet{source.spawn.x,source.floorY+.03f,source.spawn.y};auto candidatePhysics=makePlayPhysics(source,feet);
 #ifdef RME_HAS_MONO
@@ -1491,9 +1582,12 @@ int wmain(int argc, wchar_t **argv)
 #endif
             if(runtimeAudio)runtimeAudio->stopAllSpatial();
             playing=true;paused=false;if(worldClock.scale()==0)worldClock.setScale(1);resumeScale=worldClock.scale();preview->setGameplayControls(true);gui->playState(true);syncPhysicsObjects();
+            beginPlay();
             std::cout<<"[studio-play] started objects="<<world.placements.objects().size()<<std::endl;
 #endif
         };
+        // A runtime started with --play tells its story at once.
+        if(playing)try{beginPlay();}catch(const std::exception&e){std::cerr<<"[avg] "<<e.what()<<std::endl;if(runtimeMode)throw;}
         bool leaveRequested=false;
         double leaveStarted=0,guiNextStatus=0;
         // Presented frame rate over half-second samples, independent of world time and pausing.
@@ -1534,6 +1628,33 @@ int wmain(int argc, wchar_t **argv)
             {
                 if (message.message == WM_QUIT)
                     quit = true;
+                if(menuMode&&playing&&message.hwnd==hwnd){
+                    auto&buttons=(menuMode==1?menus.title:menus.pause).buttons;
+                    auto hit=[&]{POINT p{GET_X_LPARAM(message.lParam),GET_Y_LPARAM(message.lParam)};for(size_t i=0;i<avgChoices.size();++i){auto&r=avgChoices[i];if(p.x>=r[0]&&p.x<r[2]&&p.y>=r[1]&&p.y<r[3])return int(i);}return -1;};
+                    bool used=true;
+                    if(message.message==WM_MOUSEMOVE){if(auto i=hit();i>=0)avgHover=i;used=false;}
+                    else if(message.message==WM_LBUTTONDOWN){SetFocus(hwnd);if(auto i=hit();i>=0)menuChoice=i;}
+                    else if(message.message==WM_KEYDOWN&&!(message.lParam&(1ll<<30))&&!buttons.empty()){
+                        int n=int(buttons.size());
+                        if(message.wParam==VK_UP||message.wParam=='W')avgHover=(std::max(avgHover,0)+n-1)%n;
+                        else if(message.wParam==VK_DOWN||message.wParam=='S')avgHover=(avgHover+1)%n;
+                        else if(message.wParam==VK_RETURN||message.wParam==VK_SPACE)menuChoice=std::max(avgHover,0);
+                        else used=message.wParam!=VK_ESCAPE;
+                    }
+                    else used=message.message==WM_LBUTTONUP||message.message==WM_LBUTTONDBLCLK||message.message==WM_RBUTTONDOWN;
+                    if(used)continue;
+                }
+                if(story&&!story->finished()&&playing&&message.hwnd==hwnd){
+                    auto at=[&]{return POINT{GET_X_LPARAM(message.lParam),GET_Y_LPARAM(message.lParam)};};
+                    auto hit=[&](POINT p){for(size_t i=0;i<avgChoices.size();++i){auto&r=avgChoices[i];if(p.x>=r[0]&&p.x<r[2]&&p.y>=r[1]&&p.y<r[3])return int(i);}return -1;};
+                    bool used=true;
+                    if(message.message==WM_MOUSEMOVE)avgHover=story->choosing()?hit(at()):-1,used=false;
+                    else if(message.message==WM_LBUTTONDOWN){if(story->choosing()){if(auto i=hit(at());i>=0)story->choose(size_t(i));}else story->advance();SetFocus(hwnd);}
+                    else if(message.message==WM_KEYDOWN&&!(message.lParam&(1ll<<30))&&(message.wParam==VK_SPACE||message.wParam==VK_RETURN)){if(story->choosing()){if(avgHover>=0)story->choose(size_t(avgHover));}else story->advance();}
+                    else if(message.message==WM_KEYDOWN&&message.wParam>='1'&&message.wParam<='9'&&story->choosing())story->choose(size_t(message.wParam-'1'));
+                    else used=message.message==WM_LBUTTONUP||message.message==WM_LBUTTONDBLCLK;
+                    if(used){avgHover=story->choosing()?avgHover:-1;continue;}
+                }
                 if(gui->message(&message))continue;
 #ifdef RME_HAS_MONO
                 if (scriptEditor->message(&message))
@@ -1548,7 +1669,35 @@ int wmain(int argc, wchar_t **argv)
             const double realDelta=monotonic.sample();
             float dt=float(realDelta);
             preview->updateKeys(dt);
-            if(playing){auto&input=preview->actions();if(input.wasPressed(rme::Key::Pause)){paused=!paused;if(paused){resumeScale=worldClock.scale();worldClock.setScale(0);}else worldClock.setScale(resumeScale);SetWindowTextW(hwnd,runtimeMode?(paused?windowTitle+L" — 暂停":windowTitle).c_str():(paused?L"RME Play — Paused (Esc resume / F9 save / F10 load)":L"RME Play — Esc pause / F9 save / F10 load"));std::cout<<"[play] paused="<<paused<<std::endl;}try{if(input.wasPressed(rme::Key::SaveGame))rme::runtime::saveSession(quickSave,sessionSnapshot());if(input.wasPressed(rme::Key::LoadGame))restoreSession(rme::runtime::loadSession(quickSave));}catch(const std::exception&e){gui->feedback(e.what(),true);std::cerr<<"[play-save] "<<e.what()<<std::endl;}if(input.wasPressed(rme::Key::Quit)&&exitNow())break;}
+            if(story&&!story->finished()){
+                bool fast=playing&&preview->focused()&&(GetKeyState(VK_CONTROL)&0x8000);
+                try{story->update(realDelta,fast);}catch(const std::exception&e){gui->feedback(e.what(),true);story.reset();}
+                if(story){
+                    for(auto&sound:story->takeSounds())try{rme::SpatialSound settings;settings.position=orbit.eye();audio().playSpatialFile(sound,settings);}catch(const std::exception&e){std::cerr<<"[avg] sound: "<<e.what()<<std::endl;}
+                    auto&history=story->history();
+                    for(;storyLines<history.size();++storyLines)std::cout<<"[avg] line speaker="<<history[storyLines].first<<" text="<<history[storyLines].second<<std::endl;
+                    if(story->finished()){std::cout<<"[avg] finished"<<std::endl;storyLines=0;}
+                    if(story->choosing()!=storyChoosing){storyChoosing=story->choosing();if(storyChoosing)std::cout<<"[avg] choice options="<<story->view().choices.size()<<std::endl;}
+                }
+            }
+            if(playing&&menuChoice>=0&&menuMode){
+                auto&screen=menuMode==1?menus.title:menus.pause;auto choice=size_t(menuChoice);menuChoice=-1;
+                if(choice<screen.buttons.size())try{
+                    auto action=screen.buttons[choice].action;std::cout<<"[menu] action="<<action<<std::endl;
+                    if(action=="start"){menuMode=0;holdWorld(false);characterPosition={gameplayScene.spawn.x,gameplayScene.floorY+.03f,gameplayScene.spawn.y};characterYaw=0;if(character)character->reset(characterPosition,0);startStory();}
+                    else if(action=="resume"){menuMode=0;holdWorld(false);}
+                    else if(action=="continue"||action=="load"){if(!std::filesystem::exists(std::filesystem::u8path(quickSave)))throw std::runtime_error("还没有存档");restoreSession(rme::runtime::loadSession(quickSave));menuMode=0;holdWorld(false);}
+                    else if(action=="save"){rme::runtime::saveSession(quickSave,sessionSnapshot());gui->feedback("进度已保存");}
+                    else if(action=="title"){story.reset();menuMode=1;avgHover=0;holdWorld(true);}
+                    else if(action=="quit"){if(runtimeMode){if(exitNow())break;}else{rme::gui::Action stop{rme::gui::ActionType::TogglePlay};togglePlay(stop);gui->feedback("已退出游玩");}}
+                }catch(const std::exception&e){gui->feedback(e.what(),true);std::cerr<<"[menu] "<<e.what()<<std::endl;}
+            }
+            if(playing&&menus.pause.enabled&&menuMode!=1&&preview->actions().wasPressed(rme::Key::Pause)){
+                if(menuMode==2){menuMode=0;holdWorld(false);}else{menuMode=2;avgHover=0;holdWorld(true);}
+                std::cout<<"[menu] pause="<<(menuMode==2)<<std::endl;
+            }
+            else if(playing&&menuMode==1){}
+            else if(playing){auto&input=preview->actions();if(input.wasPressed(rme::Key::Pause)){paused=!paused;if(paused){resumeScale=worldClock.scale();worldClock.setScale(0);}else worldClock.setScale(resumeScale);SetWindowTextW(hwnd,runtimeMode?(paused?windowTitle+L" — 暂停":windowTitle).c_str():(paused?L"RME Play — Paused (Esc resume / F9 save / F10 load)":L"RME Play — Esc pause / F9 save / F10 load"));std::cout<<"[play] paused="<<paused<<std::endl;}try{if(input.wasPressed(rme::Key::SaveGame))rme::runtime::saveSession(quickSave,sessionSnapshot());if(input.wasPressed(rme::Key::LoadGame))restoreSession(rme::runtime::loadSession(quickSave));}catch(const std::exception&e){gui->feedback(e.what(),true);std::cerr<<"[play-save] "<<e.what()<<std::endl;}if(input.wasPressed(rme::Key::Quit)&&exitNow())break;}
             for(auto& action:gui->takeActions())try {
                 guiNextStatus=0;
                 using A=rme::gui::ActionType;
@@ -1570,7 +1719,24 @@ int wmain(int argc, wchar_t **argv)
 #endif
                     continue;
                 }
+                if(action.type==A::MenuPreview){if(!action.text.empty())setMenus(action.text);menuPreview=int(action.value);avgHover=-1;continue;}
+                if(action.type==A::ConfigureMenu){recordEdit("菜单设计",0,false,[&]{setMenus(action.text);projectDirty=true;});gui->feedback("菜单设计已应用，可保存到项目");continue;}
+                if(action.type==A::ConfigureAvg||action.type==A::NewAvgScript){
+                    recordEdit("AVG 设置",0,action.type==A::NewAvgScript,[&]{
+                        std::string file=action.text;
+                        if(action.type==A::NewAvgScript){
+                            auto folder=std::filesystem::u8path(project().root())/L"Scripts";std::filesystem::create_directories(folder);
+                            auto path=folder/L"Story.rmeavg";for(int n=2;std::filesystem::exists(path);++n)path=folder/(L"Story"+std::to_wstring(n)+L".rmeavg");
+                            if(!rme::writeTextAtomically(rme::editor::utf8(path),rme::avg::sampleScript()))throw std::runtime_error("无法写入示例剧本");
+                            file=rme::editor::utf8(path);project().import(file);
+                        }
+                        if(!file.empty()){file=absoluteUtf8(file);rme::avg::Script::load(file);}
+                        avgScript=file;avgEnabled=action.value!=0&&!file.empty();gui->avg(avgScript,avgEnabled);refreshEditor();projectDirty=true;
+                    });
+                    gui->feedback(avgEnabled?"AVG 剧本已启用，开始游玩时运行：":"AVG 剧本未启用");continue;
+                }
                 if(action.type==A::ConfigureGameplay){recordEdit(editLabel(action.type),0,false,[&]{configureGameplay(action);});gui->feedback("游玩人物："+rme::editor::utf8(std::filesystem::u8path(characterAsset).filename())+"（可保存到项目）");continue;}
+                if(playing&&(action.type==A::MenuPreview))continue;
                 if(playing&&action.type!=A::CloseEditor&&action.type!=A::TimeScale&&action.type!=A::ResetCamera&&action.type!=A::TogglePreview)throw std::runtime_error("请先停止游玩，再修改或保存项目");
                 if(action.type==A::DragAsset){if(!playing)gui->hint(dragHint(action));continue;}
                 if(action.type==A::Undo||action.type==A::Redo){stepHistory(action.type==A::Redo);continue;}
@@ -1679,7 +1845,7 @@ int wmain(int argc, wchar_t **argv)
 #endif
                 float characterStep=1.f/rme::time::frequency,actualSpeed=0;
 #ifdef RME_HAS_PHYSICS
-                if(physics){auto&input=preview->actions();auto forward=orbit.state().target-orbit.eye();forward.y=0;forward=rme::normalize(forward);auto right=rme::cross(forward,{0,1,0});auto direction=playScripted?rme::Vec3{playX,0,playZ}:forward*input.axis(rme::Key::Back,rme::Key::Forward)+right*input.axis(rme::Key::StrafeLeft,rme::Key::StrafeRight);float magnitude=rme::length(direction);if(magnitude>1)direction=direction*(1/magnitude);float speed=input.active(rme::Key::Sprint)?5.f:2.f;auto before=physics->position(UINT64_MAX);physics->moveCharacter(UINT64_MAX,direction*(speed*characterStep));if(tick==0&&input.wasPressed(rme::Key::Interact))physics->jump(UINT64_MAX);physics->step(characterStep);characterPosition=physics->position(UINT64_MAX);auto delta=characterPosition-before;delta.y=0;auto measured=delta*(1/characterStep);locomotionVelocity=locomotionVelocity+(measured-locomotionVelocity)*(1-std::exp(-12.f*characterStep));actualSpeed=rme::length(locomotionVelocity);if(actualSpeed>.08f)characterYaw=std::atan2(locomotionVelocity.x,locomotionVelocity.z);orbit.follow(characterPosition+rme::Vec3{0,.9f,0});}
+                if(physics){auto&input=preview->actions();auto forward=orbit.state().target-orbit.eye();forward.y=0;forward=rme::normalize(forward);auto right=rme::cross(forward,{0,1,0});auto direction=playScripted?rme::Vec3{playX,0,playZ}:forward*input.axis(rme::Key::Back,rme::Key::Forward)+right*input.axis(rme::Key::StrafeLeft,rme::Key::StrafeRight);if(story&&!story->finished())direction={};float magnitude=rme::length(direction);if(magnitude>1)direction=direction*(1/magnitude);float speed=input.active(rme::Key::Sprint)?5.f:2.f;auto before=physics->position(UINT64_MAX);physics->moveCharacter(UINT64_MAX,direction*(speed*characterStep));if(tick==0&&input.wasPressed(rme::Key::Interact))physics->jump(UINT64_MAX);physics->step(characterStep);characterPosition=physics->position(UINT64_MAX);auto delta=characterPosition-before;delta.y=0;auto measured=delta*(1/characterStep);locomotionVelocity=locomotionVelocity+(measured-locomotionVelocity)*(1-std::exp(-12.f*characterStep));actualSpeed=rme::length(locomotionVelocity);if(actualSpeed>.08f)characterYaw=std::atan2(locomotionVelocity.x,locomotionVelocity.z);orbit.follow(characterPosition+rme::Vec3{0,.9f,0});}
 #endif
                 if(character)character->update(characterPosition,characterYaw,actualSpeed,characterStep);
 #ifdef RME_HAS_MONO
@@ -1872,6 +2038,19 @@ int wmain(int argc, wchar_t **argv)
                 auto graded=graph.importTexture("RS output",spectrumTexture,false);
                 graph.addPass("Rendering Spectrum",{rme::FrameGraph::read(shown),rme::FrameGraph::write(graded)},[&](CommandList&){Rendering r;r.colors={{spectrumTexture}};c.beginRendering(r);c.setPipeline(spectrumPipeline);c.setBindings(spectrumGroup);auto constants=spectrumState.constants();c.setConstants(bytes(constants));c.draw(3);c.endRendering();});
                 shown=graded;shownTexture=spectrumTexture;
+            }
+            const rme::avg::MenuScreen*screen=menuMode==1?&menus.title:menuMode==2?&menus.pause:!playing&&menuPreview>=0?(menuPreview?&menus.pause:&menus.title):nullptr;
+            bool storyShown=story&&!story->finished()&&!screen;
+            if((screen||storyShown)&&w&&h){
+                auto key=(screen?menuRevision*16+uint64_t(screen==&menus.pause?2:1):0)^(storyShown?story->revision()<<20:0);
+                if(key!=layerKey||avgW!=w||avgH!=h||avgHover!=avgDrawnHover){
+                    auto image=screen?avgCanvas.drawMenu(*screen,w,h,avgHover):avgCanvas.draw(story->view(),w,h,avgHover);avgChoices=image.choices;
+                    auto texture=d->createTexture({w,h,1,1,Format::RGBA8,TextureUsage::Sampled,"AVG layer"},std::as_bytes(std::span(image.rgba)));
+                    if(avgGroup)d->destroy(avgGroup);if(avgTexture)d->destroy(avgTexture);
+                    avgTexture=texture;Binding binding{0,avgTexture};avgGroup=d->createBindings(avgPipeline,std::span(&binding,1));
+                    layerKey=key;avgW=w;avgH=h;avgDrawnHover=avgHover;
+                }
+                graph.addPass("AVG layer",{rme::FrameGraph::write(shown)},[&](CommandList&){c.transition(avgTexture,ResourceState::ShaderRead);Rendering r;r.colors={{shownTexture,{0,0,0,1},false}};c.beginRendering(r);c.setPipeline(avgPipeline);c.setBindings(avgGroup);c.draw(3);c.endRendering();});
             }
             if(auto rectangle=preview->selectionRectangle()) {
                 auto border=*rectangle;std::array<float,4> normalized{std::min(border[0],border[2]),std::min(border[1],border[3]),std::max(border[0],border[2]),std::max(border[1],border[3])};

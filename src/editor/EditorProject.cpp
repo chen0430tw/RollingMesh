@@ -32,7 +32,7 @@ std::string ext(const fs::path &p) {
 std::string kind(const fs::path &p) {
   auto e = ext(p);
   if (e == ".obj" || e == ".dff" || e == ".ini" || e == ".pmx" || e == ".pmd" ||
-      e == ".gltf" || e == ".glb" || e == ".vrm")
+      e == ".gltf" || e == ".glb" || e == ".vrm" || e == ".fbx")
     return "model";
   if (e == ".mtl" || e == ".rmemat")
     return "material";
@@ -42,6 +42,13 @@ std::string kind(const fs::path &p) {
     return "texture";
   if(e==".rmeprefab")return "prefab";
   if(e==".wav"||e==".flac"||e==".mp3")return "audio";
+  if (e == ".unity" || e == ".prefab")
+    return "scene";
+  // Files read by importer plugins (Minecraft structures and schematics).
+  if (e == ".nbt" || e == ".schem" || e == ".odr" || e == ".mesh")
+    return "data";
+  if (e == ".rmeavg")
+    return "story";
   if (e == ".cs" || e == ".rmeplugin")
     return "plugin";
   throw std::invalid_argument("不支持的资源格式: " + e);
@@ -292,8 +299,8 @@ std::vector<Plugin> Project::plugins() const {
         std::getline(f, ignored);
       }
     }
-    require(!p.name.empty() && p.kind == "mono" && !p.entry.empty(),
-            "插件需要 name / kind mono / entry");
+    require(!p.name.empty() && (p.kind == "mono" || p.kind == "importer") && !p.entry.empty(),
+            "插件需要 name / kind（mono 或 importer）/ entry");
     auto target =
         fs::weakly_canonical(e.path().parent_path() / fromUtf8(p.entry));
     auto rel = target.lexically_relative(root_);

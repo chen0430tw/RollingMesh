@@ -1,5 +1,8 @@
 #define NOMINMAX
 #include "rme/editor/GameExport.hpp"
+#include "rme/avg/Avg.hpp"
+#include "rme/avg/Menu.hpp"
+#include "rme/asset/FbxImport.hpp"
 #include "rme/runtime/LaunchConfig.hpp"
 #include "rme/net/Network.hpp"
 #include "../../third_party/cgltf/cgltf.h"
@@ -73,6 +76,8 @@ struct Assets {
             std::istringstream source(text(path));std::string line;
             auto trim=[](std::string value){auto first=value.find_first_not_of(" \t\r");if(first==std::string::npos)return std::string{};return value.substr(first,value.find_last_not_of(" \t\r")-first+1);};
             while(std::getline(source,line)){auto separator=line.find('=');if(separator==std::string::npos)continue;auto key=lower(trim(line.substr(0,separator)));if(key!="filename"&&key!="include")continue;auto value=trim(line.substr(separator+1));auto comment=value.find(';');if(comment!=std::string::npos)value=trim(value.substr(0,comment));if(value.size()>=2&&value.front()=='"'&&value.back()=='"')value=value.substr(1,value.size()-2);reference(path.parent_path(),value);}
+        }else if(extension==".fbx"){for(auto&part:loadFbx(utf8(path)))if(!part.texture.empty())add(fromUtf8(part.texture));
+        }else if(extension==".rmeavg"){for(auto&file:avg::Script::load(utf8(path)).references())add(fromUtf8(file));
         }else if(extension==".rmeprefab"){
             auto prefab=editor::readPrefab(utf8(path));auto asset=[&](const std::string&value){if(!value.empty()){auto input=fromUtf8(value);add(input.is_relative()?legacyDirectory/input:input);}};
             for(auto&member:prefab.members){asset(member.source);asset(member.motion);if(member.material)asset(member.material->texture);if(member.import){asset(member.import->asset);asset(member.import->texture);}}
@@ -91,7 +96,7 @@ struct Assets {
     fs::path mapped(const std::string&file)const{if(file.empty())return {};auto input=fromUtf8(file);auto it=destinations.find(canonicalPath(input.is_relative()?legacyDirectory/input:input));require(it!=destinations.end(),"unplanned dependency: "+file);return it->second;}
 };
 void licenses(const fs::path&root,const fs::path&output){
-    copyFile(root/"LICENSE",output/"LICENSE");for(auto vendor:{"directxmath","cgltf","stb","bullet","saba","ozz","enet"}){auto directory=root/"third_party"/vendor;if(fs::is_directory(directory))for(auto&file:fs::directory_iterator(directory)){auto name=lower(utf8(file.path().filename()));if(file.is_regular_file()&&(name.rfind("license",0)==0||name.rfind("licence",0)==0||name.rfind("copying",0)==0))copyFile(file.path(),output/"licenses"/(std::string(vendor)+"-"+utf8(file.path().filename())));}}
+    copyFile(root/"LICENSE",output/"LICENSE");for(auto vendor:{"directxmath","cgltf","stb","bullet","saba","ozz","enet","ufbx"}){auto directory=root/"third_party"/vendor;if(fs::is_directory(directory))for(auto&file:fs::directory_iterator(directory)){auto name=lower(utf8(file.path().filename()));if(file.is_regular_file()&&(name.rfind("license",0)==0||name.rfind("licence",0)==0||name.rfind("copying",0)==0))copyFile(file.path(),output/"licenses"/(std::string(vendor)+"-"+utf8(file.path().filename())));}}
     auto header=text(root/"third_party/miniaudio/miniaudio.h");auto begin=header.rfind("This software is available as a choice of the following licenses.");require(begin!=std::string::npos,"missing miniaudio license");auto end=header.find("*/",begin);require(end!=std::string::npos,"invalid miniaudio license");write(output/"licenses/miniaudio-LICENSE",header.substr(begin,end-begin));
 }
 size_t manifest(const fs::path&directory){
@@ -138,7 +143,8 @@ void game(const editor::ProjectDocument&source,const Options&options){
     for(auto&object:source.objects)require(object.kind!="mmd"||features["mmd"]==1,"this runtime was built without MMD support");
     auto doc=source;SceneDocument scene;require(readSceneDocument(doc.scene,scene),"cannot parse source scene");Assets assets;assets.legacyDirectory=root/"vulkan";
     auto add=[&](const std::string&file){if(!file.empty())assets.add(fromUtf8(file));};
-    add(doc.character);add(doc.activeMotion);add(doc.activePose);add(doc.gameplayAssembly);
+    if(!doc.menuDesign.empty())for(auto&file:avg::MenuDesign::parse(doc.menuDesign,"").references())add(file);
+    add(doc.character);add(doc.avgScript);add(doc.activeMotion);add(doc.activePose);add(doc.gameplayAssembly);
     auto itemFiles=[&](SceneItem&item){if(item.type!=SceneItemType::Box){if(fromUtf8(item.asset).is_relative())item.asset=utf8(canonicalPath(root/"vulkan"/fromUtf8(item.asset)));add(item.asset);}if(!item.texture.empty()){if(fromUtf8(item.texture).is_relative())item.texture=utf8(canonicalPath(root/"vulkan"/fromUtf8(item.texture)));add(item.texture);}};
     for(auto&item:scene.items)itemFiles(item);
     for(auto&object:doc.objects){add(object.source);add(object.motion);if(object.material)add(object.material->texture);if(object.import)itemFiles(*object.import);}
@@ -170,7 +176,8 @@ void game(const editor::ProjectDocument&source,const Options&options){
     scene.assetRoot="..";network.assetRoot.clear();
     for(auto&item:scene.items)rewriteItem(item);
     for(auto&object:doc.objects){mapped(object.source);mapped(object.motion);if(object.material)mapped(object.material->texture);if(object.import){mapped(object.import->asset);mapped(object.import->texture);}}
-    mapped(doc.character);mapped(doc.activeMotion);mapped(doc.activePose);mapped(doc.gameplayAssembly);doc.root=utf8(stage/"content");doc.scene=utf8(stage/"content/scenes/main.rmscene");
+    if(!doc.menuDesign.empty()){auto menus=avg::MenuDesign::parse(doc.menuDesign,"");for(auto*screen:{&menus.title,&menus.pause})mapped(screen->background);doc.menuDesign=menus.save("");}
+    mapped(doc.avgScript);mapped(doc.character);mapped(doc.activeMotion);mapped(doc.activePose);mapped(doc.gameplayAssembly);doc.root=utf8(stage/"content");doc.scene=utf8(stage/"content/scenes/main.rmscene");
     require(saveSceneDocument(doc.scene,scene),"cannot cook scene");require(saveSceneDocument(utf8(stage/"content/scenes/network.rmscene"),network),"cannot cook network world");
     require(!online||network.items.size()<=1024,"network collision budget exceeds 1024 boxes");
     editor::saveProject(utf8(stage/"content/game.rmeproj"),doc);
