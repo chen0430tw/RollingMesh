@@ -3,6 +3,8 @@
 #include "rme/avg/AvgCanvas.hpp"
 #include "rme/avg/Menu.hpp"
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 using namespace rme::avg;
@@ -63,6 +65,23 @@ int main() {
       loop = true;
     }
     check(loop, "a jump loop without lines is reported");
+    // bgm / ambient: start with a volume, stop; files must exist; volume range is checked.
+    auto music = std::filesystem::temp_directory_path() / "rme_avg_music.wav";
+    std::ofstream(music, std::ios::binary) << "RIFF";
+    auto musicPath = std::string(reinterpret_cast<const char *>(music.u8string().c_str()));
+    Runner tune(Script::parse("bgm " + musicPath + " 0.5\nambient " + musicPath + "\n> 一\nbgm stop\n> 二\n", ""));
+    auto cues = tune.takeMusic();
+    check(cues.size() == 2 && cues[0].channel == 0 && cues[0].path == musicPath && cues[0].volume == .5 &&
+              cues[1].channel == 1 && cues[1].volume == 1,
+          "bgm and ambient start with their volumes");
+    tune.advance();
+    tune.advance();
+    cues = tune.takeMusic();
+    check(cues.size() == 1 && cues[0].channel == 0 && cues[0].path.empty(), "bgm stop stops the music");
+    check(Script::parse("bgm " + musicPath + "\n", "").references().size() == 1, "music files are script references");
+    check(fails("bgm missing.wav\n", "找不到文件") && fails("bgm " + musicPath + " 2\n", "音量") && fails("ambient\n", "第 1 行"),
+          "bad music lines name the problem");
+    std::filesystem::remove(music);
     Canvas canvas;
     Runner shown(Script::parse("莉莉：画面\nchoice 选？\n* 一 -> a\n* 二 -> a\nlabel a\n", ""));
     shown.advance();

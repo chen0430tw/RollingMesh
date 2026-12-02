@@ -15,6 +15,7 @@ struct EngineSettings {
   std::array<int, 4> window{};          // x, y, width, height of the restored Studio window; width 0 = default
   bool maximized = false, panelsCollapsed = false;
   int panel = -1;                       // last tool panel page, -1 = default
+  int collapsedGroups = 0;              // folded navigation groups, one bit each
   std::set<std::string> enabledPlugins; // manifest paths, plus "builtin:<kind>" for built-in modules
 
   static std::string folder();          // created on demand

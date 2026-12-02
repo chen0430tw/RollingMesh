@@ -131,7 +131,7 @@ def precompile(jobs,cache,budget,report=None):
 
 def engine_jobs(source_dir,output_dir,dxc,vkdxc):
     jobs=[]
-    for name in ('scene','fullscreen','tonemap','compute','live2d','blend','mmd','sparks','sparks_sim','preview','editor_overlay','spectrum','scene_lit','mmd_lit','spectrum_field','spectrum_volume','skin','scene_cull','scene_ao','scene_ao_blur','scene_ao_composite','scene_shadow','scene_shadow_lit','skin_depth','mmd_depth','mmd_hdr','avg'):
+    for name in ('scene','fullscreen','tonemap','compute','live2d','blend','mmd','sparks','sparks_sim','preview','editor_overlay','spectrum','scene_lit','mmd_lit','spectrum_field','spectrum_volume','skin','scene_cull','scene_ao','scene_ao_blur','scene_ao_composite','scene_shadow','scene_shadow_lit','skin_depth','mmd_depth','mmd_hdr','avg','stack'):
         source='fullscreen'if name=='tonemap'else name
         stages=['cs']if name in ('compute','sparks_sim','spectrum_field','scene_cull')else ['vs','ps']
         for stage in stages:

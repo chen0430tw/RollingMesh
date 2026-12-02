@@ -14,6 +14,7 @@
 #include "rme/editor/Primitives.hpp"
 #include "rme/editor/StudioProject.hpp"
 #include "rme/editor/EngineSettings.hpp"
+#include "rme/stack/StackRenderer.hpp"
 #include "rme/geometry/ProceduralMesh.hpp"
 #include "rme/io/AtomicFile.hpp"
 #include <map>
@@ -347,6 +348,19 @@ public:
             <<" ready_peak="<<s.peakReadyBytes<<" gpu_peak="<<s.peakResidentBytes<<" max_uploads="<<maxUploads
             <<" max_upload_bytes="<<maxUploadBytes<<" oversized="<<oversized<<" distance_scans="<<distanceScans<<std::endl;
     }
+    // Model-space data (no placement) for 2.5D baking, and the key a bake is cached under.
+    std::string stackKey(const rme::editor::Object& object,const rme::stack::Options& o) {
+        std::ostringstream k;k<<object.source;
+        if(object.import){auto&i=*object.import;k<<'|'<<i.asset<<'|'<<i.texture<<'|'<<i.fit<<'|'<<i.yawDegrees<<'|'<<i.color.r<<'|'<<i.color.g<<'|'<<i.color.b;}
+        if(object.material){auto&m=*object.material;k<<"|m"<<m.color[0]<<','<<m.color[1]<<','<<m.color[2]<<','<<m.color[3]<<','<<m.texture;}
+        k<<"|v"<<o.voxel<<'|'<<o.maxSize<<(o.sideScroll?"|side":"");return k.str();
+    }
+    rme::stream::Asset dataFor(const rme::editor::Object& object,bool placed) {
+        if(placed)return dataFor(object);
+        auto unplaced=object;unplaced.placement={};return dataFor(unplaced);
+    }
+    bool hideModels=false;
+    bool showLightMarkers=true;   // editor-only light gizmos; off in Play and in exported games
     rme::stream::Asset dataFor(const rme::editor::Object& object) {
         std::ostringstream recipe;recipe<<object.source;
         if(object.import){auto&i=*object.import;recipe<<'|'<<i.asset<<'|'<<i.texture<<'|'<<i.fit<<'|'<<i.yawDegrees<<'|'<<i.metallic<<'|'<<i.roughness<<'|'<<i.color.r<<'|'<<i.color.g<<'|'<<i.color.b;}
@@ -399,8 +413,8 @@ public:
       Batch next;if(!markers.mesh.vertices.empty())add(next,markers,{});for(auto&draw:next.draws)draw.pc.material[3]=1;release(lightMarkers);lightMarkers=std::move(next);
     }
     template<class Visit> void forEachDraw(Visit visit){
-        auto batch=[&](Batch&b){if(b.owner){if(b.owner==volumeTarget)return;if(!std::any_of(placements.objects().begin(),placements.objects().end(),[&](auto&o){return o.id==b.owner;}))return;if(edited.contains(b.owner)&&&edited.at(b.owner)!=&b)return;}for(auto&draw:b.draws)if(draw.count)visit(draw);};
-        batch(base);for(auto&[_,b]:resident)batch(b);for(auto&[_,b]:edited)batch(b);batch(lightMarkers);batch(selectionLines);
+        auto batch=[&](Batch&b){if(b.owner){if(b.owner==volumeTarget||hideModels)return;if(!std::any_of(placements.objects().begin(),placements.objects().end(),[&](auto&o){return o.id==b.owner;}))return;if(edited.contains(b.owner)&&&edited.at(b.owner)!=&b)return;}for(auto&draw:b.draws)if(draw.count)visit(draw);};
+        batch(base);for(auto&[_,b]:resident)batch(b);for(auto&[_,b]:edited)batch(b);if(showLightMarkers)batch(lightMarkers);batch(selectionLines);
     }
     rme::FrameGraph::Resource cull(rme::FrameGraph&graph,const float*vp,float pixels){std::vector<rme::GpuDrawCandidate> candidates;forEachDraw([&](Draw&draw){auto candidate=draw.candidate;if(!lodEnabled)candidate.maximum[3]=1;candidates.push_back(candidate);});if(candidates.empty())return UINT32_MAX;culling.prepare(candidates);return culling.addPass(graph,vp,pixels);}
     void cullingReport(){if(!gpuDriven)return;auto args=culling.readArguments();uint64_t visible=0,indices=0;for(auto&a:args){visible+=a.instanceCount!=0;if(a.instanceCount)indices+=a.indexCount;}std::cout<<"[gpu-scene] draws="<<args.size()<<" visible="<<visible<<" triangles="<<indices/3<<std::endl;}
@@ -448,6 +462,7 @@ int wmain(int argc, wchar_t **argv)
         bool runtimeMode=false;std::string networkScene;
         // AVG story played with the game: script file and whether Play runs it.
         std::string avgScript;bool avgEnabled=false;
+        double playJumpAt=-1,playClock=0;bool scriptedJumped=false;
         // Designed title / Esc menus (RME_UI text).
         std::string menuText;
         Backend backend = Backend::Vulkan;
@@ -495,6 +510,8 @@ int wmain(int argc, wchar_t **argv)
             if(a.rfind("--game-script=",0)==0){gameAssembly=absoluteUtf8(a.substr(14));continue;}
             if(a.rfind("--save-game=",0)==0){saveGame=absoluteUtf8(a.substr(12));continue;}
             if(a.rfind("--load-game=",0)==0){loadGame=absoluteUtf8(a.substr(12));continue;}
+            // Scripted jump for automated checks: once, the given seconds after Play starts.
+            if(a.rfind("--play-jump=",0)==0){playJumpAt=std::atof(a.substr(12).c_str());if(!(playJumpAt>=0&&playJumpAt<3600))throw std::invalid_argument("play-jump requires seconds in [0,3600)");continue;}
             if(a.rfind("--play-input=",0)==0){std::istringstream input(a.substr(13));char comma,extra;if(!(input>>playX>>comma>>playZ)||comma!=','||(input>>extra)||!std::isfinite(playX)||!std::isfinite(playZ)||std::abs(playX)>1||std::abs(playZ)>1)throw std::invalid_argument("play-input requires x,z in [-1,1]");playScripted=true;continue;}
             if(a=="--no-ao"){aoEnabled=false;continue;}
             if(a=="--no-shadows"){sunEnabled=false;continue;}
@@ -591,7 +608,7 @@ int wmain(int argc, wchar_t **argv)
             try{settings=rme::editor::EngineSettings::load();}catch(const std::exception&e){std::cerr<<"[settings] "<<e.what()<<std::endl;useSettings=false;}
             if(useSettings){
                 if(!backendGiven&&settings.backend=="d3d12")backend=Backend::D3D12;
-                guiOptions.layout={settings.window,settings.maximized,settings.panelsCollapsed,settings.panel};
+                guiOptions.layout={settings.window,settings.maximized,settings.panelsCollapsed,settings.panel,settings.collapsedGroups};
                 std::error_code missing;
                 if(!explicitScene&&guiOptions.project.empty()&&!settings.lastProject.empty()&&std::filesystem::is_regular_file(std::filesystem::u8path(settings.lastProject),missing))
                     guiOptions.project=settings.lastProject;
@@ -863,6 +880,22 @@ int wmain(int argc, wchar_t **argv)
         double networkReport = 0;
         std::vector<rme::net::PlayerState> networkPlayers;
         auto gui=std::make_unique<rme::gui::Window>(hwnd,guiOptions,hidden);
+        // 2.5D sprite stacking: settings saved with the project; slices baked when first drawn.
+        rme::stack::Options stackOptions;std::unique_ptr<rme::stack::Renderer> stacks;std::set<std::string> failedStacks;
+        std::optional<float> sideLane; // depth the character keeps while side-scrolling
+        // Music and sound effects of the project; music runs while playing.
+        rme::editor::ProjectAudio projectAudio;bool musicRunning=false;float stepTravel=0;
+        auto playEffect=[&](const std::string&file,rme::Vec3 at,const char*what){
+            if(file.empty())return;
+            try{rme::SpatialSound s;s.position=at;s.volume=projectAudio.effectsVolume;if(audio().playSpatialFile(file,s))std::cout<<"[sound] effect="<<what<<std::endl;}
+            catch(const std::exception&e){std::cerr<<"[sound] "<<what<<": "<<e.what()<<std::endl;}
+        };
+        auto viewCamera=[&](float aspect){
+            auto s=orbit.state();
+            // Screen up is the horizontal view direction, which stays defined looking straight down (90 degrees).
+            if(stackOptions.enabled)return rme::Camera::orthographic(orbit.eye(),s.target,{-std::sin(orbit.yaw()),0,-std::cos(orbit.yaw())},2*s.distance*std::tan(s.fov*.5f),aspect,-1000,1500);
+            return rme::Camera(orbit.eye(),s.target,{0,1,0},s.fov,aspect,.05f,1500);
+        };
         std::unique_ptr<rme::editor::Project> editorProject;
         uint64_t mmdObjectId=0,emitterObjectId=0,placementRevision=UINT64_MAX;
         rme::Vec3 dragOffset{};
@@ -891,6 +924,7 @@ int wmain(int argc, wchar_t **argv)
         };
         auto saveSettings=[&]{if(!useSettings)return;try{settings.save();}catch(const std::exception&e){std::cerr<<"[settings] "<<e.what()<<std::endl;}};
         std::vector<rme::gui::Action> injectedActions;
+        bool controllerLoaded=false;   // the last loadEditorAsset took an MMD controller model
         auto refreshEditor=[&]() {
             rme::gui::Content content;auto& p=project();content.root=p.root();content.assets=p.assets();content.files=p.files();content.plugins=allPlugins();content.keys=motionClip.keys;content.objects=world.placements.objects();content.selection=world.placements.selected();if(!content.selection.empty())content.selectionTransform=world.placements.selectionPlacement();placementRevision=world.placements.revision();
 #ifdef RME_HAS_MMD
@@ -975,7 +1009,18 @@ int wmain(int argc, wchar_t **argv)
             else if(ext==".vmd"||ext==".vpd"||ext==".rmeanim"){loadEditorMotion(path);return;}
             else if(ext==".pmx"||ext==".pmd") {
 #ifdef RME_HAS_MMD
-                auto model=std::make_unique<rme::mmd::Model>(path);model->place({0,0,0},2.4f);
+                auto model=std::make_unique<rme::mmd::Model>(path);
+                // A controller model (e.g. ray-mmd's ray_controller.pmx) has no visible material:
+                // its morphs are sliders for effects. It joins the effect controls and leaves the
+                // current character alone instead of replacing it with an invisible one.
+                if(std::none_of(model->materials().begin(),model->materials().end(),[](auto&m){return m.diffuse[3]>0;})){
+                    auto name=rme::editor::utf8(std::filesystem::u8path(path).filename());controller=path;controllerModel=std::move(model);controllerLoaded=true;
+                    controls->bindModel(name,*controllerModel);if(objectEffect)objectEffect->setControlObjects(controls,mmdObjectName);
+                    auto morphs=controllerModel->morphNames();std::string sample;for(size_t i=0;i<morphs.size()&&i<6;++i)sample+=(i?"、":"")+morphs[i];
+                    editMessage=name+" 是控制器模型：没有可见网格（材质全部透明），在 MMD 里也不显示。已作为效果控制器载入（"+std::to_string(morphs.size())+" 个控制项"+(sample.empty()?"":"："+sample+(morphs.size()>6?"…":""))+"），用于调节 ray-mmd 等效果；当前人物保持不变。";
+                    std::cout<<"[editor-mmd] controller="<<path<<" morphs="<<morphs.size()<<std::endl;project().import(path);refreshEditor();return;
+                }
+                model->place({0,0,0},2.4f);
                 auto renderer=std::make_unique<rme::mmd::Renderer>(*d,*model,runtimeShaderDirectory,Format::RGBA16Float);
                 d->graphicsQueue().waitIdle();
 #ifdef RME_HAS_MONO
@@ -1134,7 +1179,7 @@ int wmain(int argc, wchar_t **argv)
         gui->gameplay(characterAsset,gameAssembly,{characterClips.idle,characterClips.walk,characterClips.run});gui->playState(playing);
         auto previousCamera=orbit.state();
         auto captureProject=[&](){
-            rme::editor::ProjectDocument doc;doc.avgScript=avgScript;doc.avgEnabled=avgEnabled;doc.menuDesign=menuText;doc.character=characterAsset;doc.gameplayAssembly=gameAssembly;doc.locomotionClips={characterClips.idle,characterClips.walk,characterClips.run};doc.spectrum=spectrumState;doc.lighting=world.lights;doc.medium=mediumState;doc.root=project().root();doc.activeMotion=activeMotion;doc.activePose=activePose;doc.scene=rme::editor::utf8(std::filesystem::absolute(std::filesystem::u8path(scene)).lexically_normal());doc.objects=world.placements.objects();doc.selection=world.placements.selected();doc.sceneModelsIncluded=world.editorScene;doc.camera=orbit.state();doc.clip=motionClip;doc.motionTime=motionTime;doc.motionPlaying=motionPlaying;doc.worldTime=worldClock.seconds();doc.timeScale=worldClock.scale();doc.placementMode=placeMode;doc.plane=placementPlane;doc.snap=placementSnap;doc.streaming=world.streamConfig();
+            rme::editor::ProjectDocument doc;doc.avgScript=avgScript;doc.avgEnabled=avgEnabled;doc.menuDesign=menuText;doc.stack=stackOptions;doc.audio=projectAudio;doc.character=characterAsset;doc.gameplayAssembly=gameAssembly;doc.locomotionClips={characterClips.idle,characterClips.walk,characterClips.run};doc.spectrum=spectrumState;doc.lighting=world.lights;doc.medium=mediumState;doc.root=project().root();doc.activeMotion=activeMotion;doc.activePose=activePose;doc.scene=rme::editor::utf8(std::filesystem::absolute(std::filesystem::u8path(scene)).lexically_normal());doc.objects=world.placements.objects();doc.selection=world.placements.selected();doc.sceneModelsIncluded=world.editorScene;doc.camera=orbit.state();doc.clip=motionClip;doc.motionTime=motionTime;doc.motionPlaying=motionPlaying;doc.worldTime=worldClock.seconds();doc.timeScale=worldClock.scale();doc.placementMode=placeMode;doc.plane=placementPlane;doc.snap=placementSnap;doc.streaming=world.streamConfig();
 #ifdef RME_HAS_PARTICLES
             auto&config=sparksOptions.config;doc.particlePhysics={config.floor,config.gravity,config.drag,config.bounce,config.friction,config.burst?1.f:0.f};doc.particleCapacity=config.capacity;doc.particleSeed=config.seed;doc.particleRate=config.rate;doc.particleOrigin=config.origin;doc.particleSmoke=config.smoke;doc.particleMeshCollision=config.meshCollision;
 #endif
@@ -1190,7 +1235,7 @@ int wmain(int argc, wchar_t **argv)
 #ifdef RME_HAS_PARTICLES
             sparks=std::move(candidateSparks);sparksOptions.config=candidateConfig;sparksOptions.enabled=bool(sparks);
 #endif
-            avgScript=doc.avgScript;avgEnabled=doc.avgEnabled;gui->avg(avgScript,avgEnabled);setMenus(doc.menuDesign);gui->menus(menuText);
+            avgScript=doc.avgScript;avgEnabled=doc.avgEnabled;gui->avg(avgScript,avgEnabled);setMenus(doc.menuDesign);gui->menus(menuText);stackOptions=doc.stack;gui->stack(stackOptions);failedStacks.clear();projectAudio=doc.audio;gui->audio(projectAudio);
             character=std::move(candidateCharacter);characterAsset=candidateCharacterPath;if(!(playing&&frame==0&&doc.gameplayAssembly.empty()))gameAssembly=doc.gameplayAssembly;characterClips={doc.locomotionClips[0],doc.locomotionClips[1],doc.locomotionClips[2]};gameplayScene=std::move(candidateGameplayScene);
             if(!playing){characterPosition={gameplayScene.spawn.x,gameplayScene.floorY+.03f,gameplayScene.spawn.y};characterYaw=0;}if(character)character->reset(characterPosition,characterYaw);
             gui->gameplay(characterAsset,gameAssembly,doc.locomotionClips);
@@ -1266,7 +1311,7 @@ int wmain(int argc, wchar_t **argv)
 #ifdef RME_HAS_PARTICLES
                 if(changed(S::Particles)){auto&c=sparksOptions.config;c.floor=doc.particlePhysics[0];c.gravity=doc.particlePhysics[1];c.drag=doc.particlePhysics[2];c.bounce=doc.particlePhysics[3];c.friction=doc.particlePhysics[4];c.burst=doc.particlePhysics[5]!=0;c.capacity=doc.particleCapacity;c.seed=doc.particleSeed;c.rate=doc.particleRate;c.smoke=doc.particleSmoke;c.meshCollision=doc.particleMeshCollision;c.origin=emitterObjectId?world.placements.object(emitterObjectId).placement.position:doc.particleOrigin;if(sparks)rebuildSparks();}
 #endif
-                if(changed(S::Gameplay)){avgScript=doc.avgScript;avgEnabled=doc.avgEnabled;gui->avg(avgScript,avgEnabled);setMenus(doc.menuDesign);gui->menus(menuText);d->graphicsQueue().waitIdle();character=std::move(candidate);characterAsset=doc.character;gameAssembly=doc.gameplayAssembly;characterClips={doc.locomotionClips[0],doc.locomotionClips[1],doc.locomotionClips[2]};gui->gameplay(characterAsset,gameAssembly,doc.locomotionClips);}
+                if(changed(S::Gameplay)){avgScript=doc.avgScript;avgEnabled=doc.avgEnabled;gui->avg(avgScript,avgEnabled);stackOptions=doc.stack;gui->stack(stackOptions);projectAudio=doc.audio;gui->audio(projectAudio);setMenus(doc.menuDesign);gui->menus(menuText);d->graphicsQueue().waitIdle();character=std::move(candidate);characterAsset=doc.character;gameAssembly=doc.gameplayAssembly;characterClips={doc.locomotionClips[0],doc.locomotionClips[1],doc.locomotionClips[2]};gui->gameplay(characterAsset,gameAssembly,doc.locomotionClips);}
                 if(changed(S::Motion)){restoreBones();motionClip=doc.clip;motionTime=std::min(motionTime,motionClip.duration);applyClip();
 #ifdef RME_HAS_MMD
                     if(mmdModel)mmdModel->seek(float(motionTime));
@@ -1295,7 +1340,7 @@ int wmain(int argc, wchar_t **argv)
             else if(action.type==A::OpenProject)openEditorProject(action.text);
             else if(action.type==A::RegisterProject){rme::gui::registerProjectFiles();gui->feedback("已登记 .rmeproj 打开方式；已有默认应用时请在 Windows 选择 RME。");}
             else if(action.type==A::CloseEditor){if(allowProjectChange()){quit=true;
-                if(useSettings){auto l=gui->layout();settings.window=l.window;settings.maximized=l.maximized;settings.panelsCollapsed=l.panelsCollapsed;settings.panel=l.panel;
+                if(useSettings){auto l=gui->layout();settings.window=l.window;settings.maximized=l.maximized;settings.panelsCollapsed=l.panelsCollapsed;settings.panel=l.panel;settings.collapsedGroups=l.collapsedGroups;
                     settings.backend=backend==Backend::D3D12?"d3d12":"vulkan";if(!activeProjectFile.empty())settings.lastProject=activeProjectFile;saveSettings();std::cout<<"[settings] saved="<<rme::editor::EngineSettings::file()<<std::endl;}}}
             else return false;return true;
         };
@@ -1350,7 +1395,7 @@ int wmain(int argc, wchar_t **argv)
         // What lies under a viewport position, for dragged assets.
         struct DropPoint{std::optional<uint64_t> object;std::optional<rme::Vec3> ground;};
         auto dropPoint=[&](double u,double v){
-            RECT view{};GetClientRect(hwnd,&view);auto state=orbit.state();rme::Camera camera(orbit.eye(),state.target,{0,1,0},state.fov,float(std::max(1L,view.right))/std::max(1L,view.bottom),.05f,1500);
+            RECT view{};GetClientRect(hwnd,&view);auto state=orbit.state();auto camera=viewCamera(float(std::max(1L,view.right))/std::max(1L,view.bottom));
             auto ray=rme::editor::viewRay(camera,float(u),float(v));DropPoint out;out.object=world.placements.pick(ray);float t=0;if(rme::rayVsGround(ray,placementPlane,t)&&t<300)out.ground=ray.origin+ray.dir*t;return out;
         };
         auto assetKind=[&](const std::string&path){
@@ -1380,7 +1425,9 @@ int wmain(int argc, wchar_t **argv)
                 if(lower(rme::editor::utf8(std::filesystem::u8path(action.text).extension()))==".rmeprefab"){rme::editor::Placement where;if(p.ground)where.position=*p.ground;loadPrefab(action.text,where);}
                 else{
                     upgradePrimitive(action.text);
-                    loadEditorAsset(action.text);auto id=world.placements.selected().at(0);
+                    controllerLoaded=false;loadEditorAsset(action.text);
+                    if(controllerLoaded){refreshEditor();return true;}   // a controller adds nothing to place
+                    auto id=world.placements.selected().at(0);
                     if(p.ground){world.placements.placeSelection(*p.ground,placementSnap);world.syncPlacements();syncDynamicPlacement();}
                     else if(world.placements.object(id).kind=="model")placeFree(id,world.placements.object(id).name);
                 }
@@ -1388,7 +1435,7 @@ int wmain(int argc, wchar_t **argv)
             }
             else loadEditorAsset(action.text);
             // Dropping already shows where things go; keep the view still.
-            if(p.ground||p.object)orbit.restore(camera);
+            if(p.ground||p.object)orbit.set(camera);
             std::cout<<"[editor-drop] kind="<<kind<<" object="<<(p.object?*p.object:0);if(p.ground)std::cout<<" at="<<p.ground->x<<','<<p.ground->z;std::cout<<std::endl;
         };
         auto editorAction=[&](const rme::gui::Action&action){
@@ -1621,6 +1668,7 @@ int wmain(int argc, wchar_t **argv)
 #ifdef RME_HAS_PHYSICS
                 physics.reset();physicsObjects.clear();
 #endif
+                std::cout<<"[studio-play] last position="<<characterPosition.x<<','<<characterPosition.y<<','<<characterPosition.z<<std::endl;
                 playing=false;paused=false;locomotionVelocity={};characterPosition={gameplayScene.spawn.x,gameplayScene.floorY+.03f,gameplayScene.spawn.y};characterYaw=0;if(character)character->reset(characterPosition,0);
                 worldClock.adopt(snapshot.worldTime);worldClock.setScale(snapshot.timeScale);orbit.restore(snapshot.camera);previousCamera=snapshot.camera;motionTime=snapshot.motionTime;motionPlaying=snapshot.motionPlaying;
 #ifdef RME_HAS_MMD
@@ -1653,7 +1701,7 @@ int wmain(int argc, wchar_t **argv)
             if(runtimeAudio)runtimeAudio->stopAllSpatial();
             playing=true;paused=false;if(worldClock.scale()==0)worldClock.setScale(1);resumeScale=worldClock.scale();preview->setGameplayControls(true);gui->playState(true);syncPhysicsObjects();
             beginPlay();
-            std::cout<<"[studio-play] started objects="<<world.placements.objects().size()<<std::endl;
+            std::cout<<"[studio-play] started objects="<<world.placements.objects().size()<<" position="<<characterPosition.x<<','<<characterPosition.y<<','<<characterPosition.z<<std::endl;
 #endif
         };
         // A runtime started with --play tells its story at once.
@@ -1744,16 +1792,21 @@ int wmain(int argc, wchar_t **argv)
                 try{story->update(realDelta,fast);}catch(const std::exception&e){gui->feedback(e.what(),true);story.reset();}
                 if(story){
                     for(auto&sound:story->takeSounds())try{rme::SpatialSound settings;settings.position=orbit.eye();audio().playSpatialFile(sound,settings);}catch(const std::exception&e){std::cerr<<"[avg] sound: "<<e.what()<<std::endl;}
+                    for(auto&cue:story->takeMusic())try{
+                        unsigned channel=cue.channel?rme::AudioSystem::MusicAmbient:rme::AudioSystem::MusicBgm;
+                        if(cue.path.empty()){if(runtimeAudio)runtimeAudio->stopMusic(channel);std::cout<<"[avg] music channel="<<channel<<" stop"<<std::endl;}
+                        else if(audio().playMusic(cue.path,float(cue.volume),true,.5f,channel))std::cout<<"[avg] music channel="<<channel<<" play="<<cue.path<<std::endl;
+                    }catch(const std::exception&e){std::cerr<<"[avg] music: "<<e.what()<<std::endl;}
                     auto&history=story->history();
                     for(;storyLines<history.size();++storyLines)std::cout<<"[avg] line speaker="<<history[storyLines].first<<" text="<<history[storyLines].second<<std::endl;
                     if(story->finished()){std::cout<<"[avg] finished"<<std::endl;storyLines=0;}
-                    if(story->choosing()!=storyChoosing){storyChoosing=story->choosing();if(storyChoosing)std::cout<<"[avg] choice options="<<story->view().choices.size()<<std::endl;}
+                    if(story->choosing()!=storyChoosing){storyChoosing=story->choosing();if(storyChoosing)std::cout<<"[avg] choice options="<<story->view().choices.size()<<std::endl;else playEffect(projectAudio.menu,orbit.eye(),"menu");}
                 }
             }
             if(playing&&menuChoice>=0&&menuMode){
                 auto&screen=menuMode==1?menus.title:menus.pause;auto choice=size_t(menuChoice);menuChoice=-1;
                 if(choice<screen.buttons.size())try{
-                    auto action=screen.buttons[choice].action;std::cout<<"[menu] action="<<action<<std::endl;
+                    auto action=screen.buttons[choice].action;std::cout<<"[menu] action="<<action<<std::endl;playEffect(projectAudio.menu,orbit.eye(),"menu");
                     if(action=="start"){menuMode=0;holdWorld(false);characterPosition={gameplayScene.spawn.x,gameplayScene.floorY+.03f,gameplayScene.spawn.y};characterYaw=0;if(character)character->reset(characterPosition,0);startStory();}
                     else if(action=="resume"){menuMode=0;holdWorld(false);}
                     else if(action=="continue"||action=="load"){if(!std::filesystem::exists(std::filesystem::u8path(quickSave)))throw std::runtime_error("还没有存档");restoreSession(rme::runtime::loadSession(quickSave));menuMode=0;holdWorld(false);}
@@ -1808,6 +1861,53 @@ int wmain(int argc, wchar_t **argv)
                     gui->feedback(avgEnabled?"AVG 剧本已启用，开始游玩时运行：":"AVG 剧本未启用");continue;
                 }
                 if(action.type==A::ConfigureGameplay){recordEdit(editLabel(action.type),0,false,[&]{configureGameplay(action);});gui->feedback("游玩人物："+rme::editor::utf8(std::filesystem::u8path(characterAsset).filename())+"（可保存到项目）");continue;}
+                if(action.type==A::ApplyAudio){
+                    auto&args=action.arguments;auto&v=action.values;if(args.size()!=5||v.size()!=4)throw std::invalid_argument("无效音乐与音效参数");
+                    rme::editor::ProjectAudio next;std::string*paths[]={&next.bgm,&next.ambient,&next.jump,&next.footstep,&next.menu};
+                    const char*names[]={"BGM","环境音","跳跃音效","脚步音效","菜单音效"};
+                    for(size_t i=0;i<5;++i){
+                        if(args[i].empty())continue;auto file=absoluteUtf8(args[i]);auto ext=lower(rme::editor::utf8(std::filesystem::u8path(file).extension()));
+                        if(!std::filesystem::is_regular_file(std::filesystem::u8path(file)))throw std::invalid_argument(std::string(names[i])+"文件不存在："+args[i]);
+                        if(ext!=".wav"&&ext!=".flac"&&ext!=".mp3")throw std::invalid_argument(std::string(names[i])+"须为 WAV / FLAC / MP3");
+                        *paths[i]=file;
+                    }
+                    next.bgmVolume=float(v[0]);next.bgmLoop=v[1]!=0;next.ambientVolume=float(v[2]);next.effectsVolume=float(v[3]);next.validate();
+                    recordEdit("音乐与音效",0,false,[&]{projectAudio=next;projectDirty=true;});gui->audio(projectAudio);
+                    if(playing&&runtimeAudio){musicRunning=false;}   // restart the music with the new settings
+                    std::cout<<"[audio-settings] bgm="<<projectAudio.bgm<<" ambient="<<projectAudio.ambient<<" jump="<<!projectAudio.jump.empty()<<" footstep="<<!projectAudio.footstep.empty()<<" menu="<<!projectAudio.menu.empty()<<std::endl;
+                    gui->feedback("音乐与音效已应用：开始游玩时播放（可保存到项目）");continue;
+                }
+                if(action.type==A::PreviewMusic){
+                    auto file=absoluteUtf8(action.text);unsigned channel=action.second!=0?rme::AudioSystem::MusicAmbient:rme::AudioSystem::MusicBgm;
+                    if(!audio().playMusic(file,float(action.value),true,.3f,channel))throw std::runtime_error("无法播放："+action.text);
+                    std::cout<<"[audio-preview] channel="<<channel<<" file="<<file<<std::endl;gui->feedback("试听中：点「停止试听」结束");continue;
+                }
+                if(action.type==A::StopPreview){if(runtimeAudio){runtimeAudio->stopMusic(rme::AudioSystem::MusicBgm);runtimeAudio->stopMusic(rme::AudioSystem::MusicAmbient);}std::cout<<"[audio-preview] stopped"<<std::endl;continue;}
+                if(action.type==A::ApplyStack){
+                    auto&v=action.values;if(v.size()!=6)throw std::invalid_argument("无效 2.5D 参数");
+                    rme::stack::Options next;next.enabled=v[0]!=0;next.sideScroll=v[5]!=0;next.voxel=float(v[1]);next.maxSize=int(v[2]);next.shade=float(v[3]);next.pitchDegrees=float(v[4]);next.validate();
+                    recordEdit("2.5D 设置",0,false,[&]{stackOptions=next;failedStacks.clear();projectDirty=true;});gui->stack(stackOptions);
+                    std::cout<<"[stack] enabled="<<stackOptions.enabled<<" voxel="<<stackOptions.voxel<<" max="<<stackOptions.maxSize<<" shade="<<stackOptions.shade<<" pitch="<<stackOptions.pitchDegrees<<" side="<<stackOptions.sideScroll<<std::endl;
+                    gui->feedback(!stackOptions.enabled?"2.5D 模式已关闭":stackOptions.sideScroll?"2.5D 横向卷轴已开启：侧视正交镜头，模型沿纵深切片；游玩时左右移动、空格跳跃（可保存到项目）":"2.5D 模式已开启：俯视正交镜头，模型按切片堆叠显示（可保存到项目）");continue;
+                }
+                if(action.type==A::ExportStack){
+                    rme::ImportedModel merged;std::vector<rme::TxdTexture> images;size_t parts=0;
+                    for(auto id:world.placements.selected()){
+                        auto&o=world.placements.object(id);if(o.kind!="model")continue;auto data=world.dataFor(o);
+                        auto prefix=std::to_string(parts++)+":";uint32_t base=uint32_t(merged.mesh.vertices.size()),first=uint32_t(merged.mesh.triangles.size()*3);
+                        merged.mesh.vertices.insert(merged.mesh.vertices.end(),data.model.mesh.vertices.begin(),data.model.mesh.vertices.end());
+                        for(auto t:data.model.mesh.triangles){t.a+=base;t.b+=base;t.c+=base;merged.mesh.triangles.push_back(t);}
+                        auto surfaces=data.model.surfaces;if(surfaces.empty())surfaces.push_back({0,uint32_t(data.model.mesh.triangles.size()*3),""});
+                        for(auto s:surfaces){s.firstIndex+=first;if(!s.texture.empty())s.texture=prefix+s.texture;merged.surfaces.push_back(s);}
+                        for(auto image:data.images){image.name=prefix+image.name;images.push_back(std::move(image));}
+                    }
+                    if(!parts)throw std::invalid_argument("所选对象中没有静态模型");
+                    auto slices=rme::stack::bake(merged,images,stackOptions);
+                    int columns=std::min(slices.layers,std::max(1,16384/slices.width));
+                    rme::stack::savePng(action.text,rme::stack::sheet(slices,stackOptions.shade,columns));
+                    std::cout<<"[stack-export] file="<<action.text<<" parts="<<parts<<" layer="<<slices.width<<'x'<<slices.depth<<" layers="<<slices.layers<<" columns="<<columns<<" voxel="<<slices.voxel<<std::endl;
+                    gui->feedback("切片图已导出："+action.text+"（每层 "+std::to_string(slices.width)+"×"+std::to_string(slices.depth)+"，共 "+std::to_string(slices.layers)+" 层，每行 "+std::to_string(columns)+" 层，底层在左上）");continue;
+                }
                 if(playing&&(action.type==A::MenuPreview))continue;
                 if(playing&&action.type!=A::CloseEditor&&action.type!=A::TimeScale&&action.type!=A::ResetCamera&&action.type!=A::TogglePreview)throw std::runtime_error("请先停止游玩，再修改或保存项目");
                 if(action.type==A::DragAsset){if(!playing)gui->hint(dragHint(action));continue;}
@@ -1840,7 +1940,7 @@ int wmain(int argc, wchar_t **argv)
             gui->history(history.undo()?history.undo()->label:"",history.redo()?history.redo()->label:"");
             preview->editorTools(gui->created()&&!networkOptions.enabled&&!playing,placeMode);
             for(auto&event:preview->takeSelections())try {
-                RECT view{};GetClientRect(hwnd,&view);auto eye=orbit.eye();auto state=orbit.state();rme::Camera camera(eye,state.target,{0,1,0},state.fov,float(std::max(1L,view.right))/std::max(1L,view.bottom),.05f,1500);
+                RECT view{};GetClientRect(hwnd,&view);auto eye=orbit.eye();auto state=orbit.state();auto camera=viewCamera(float(std::max(1L,view.right))/std::max(1L,view.bottom));
                 auto rect=event.rect;
                 if(event.kind==rme::preview::SelectionEvent::Kind::Press){++gesture;auto ray=rme::editor::viewRay(camera,rect[0],rect[1]);auto id=world.placements.pick(ray);float t=0;bool selected=id&&std::find(world.placements.selected().begin(),world.placements.selected().end(),*id)!=world.placements.selected().end();bool drag=id&&!event.additive&&(selected||!placeMode)&&rme::rayVsGround(ray,placementPlane,t);if(drag&&!selected)world.placements.select(std::span(&*id,1));preview->objectDrag(drag);if(drag)dragOffset=world.placements.pivot()-(ray.origin+ray.dir*t);continue;}
                 if(event.kind==rme::preview::SelectionEvent::Kind::Rectangle)world.placements.selectRect(camera,{rect[0],rect[1],rect[2],rect[3]},event.additive);
@@ -1862,7 +1962,7 @@ int wmain(int argc, wchar_t **argv)
                     const auto& actions=preview->actions();
                     float x=actions.axis(rme::Key::StrafeLeft,rme::Key::StrafeRight);
                     float z=actions.axis(rme::Key::Back,rme::Key::Forward);
-                    auto forward = orbit.state().target - orbit.eye(); forward.y = 0; forward = rme::normalize(forward);
+                    auto forward = rme::Vec3{-std::sin(orbit.yaw()), 0, -std::cos(orbit.yaw())}; // from the yaw: defined even looking straight down
                     auto right = rme::cross(forward, {0,1,0});
                     auto direction = forward*z + right*x;
                     float scale = std::max(1.f, rme::length(direction));
@@ -1899,7 +1999,7 @@ int wmain(int argc, wchar_t **argv)
                 networkOptions.enabled=false;networkOptions.host=false;leaveRequested=false;preview->setGameplayControls(false);
                 gui->feedback("已断开会话");std::cout<<"[gui-network] left"<<std::endl;
             }
-            if(runtimeAudio){auto state=orbit.state();runtimeAudio->setListener({orbit.eye(),state.target-orbit.eye()});runtimeAudio->setPaused(playing&&worldClock.scale()==0);runtimeAudio->collectVoices();if(!audioDevice){std::vector<float> scratch(size_t(std::clamp(realDelta,0.,.1)*48000)*2);if(!scratch.empty())runtimeAudio->render(scratch.data(),uint32_t(scratch.size()/2));}}
+            if(runtimeAudio){auto state=orbit.state();runtimeAudio->setListener({orbit.eye(),state.target-orbit.eye()});{bool hold=playing&&worldClock.scale()==0&&menuMode==0;/* title / Esc menus hold the world, not the music */if(hold!=runtimeAudio->paused()){runtimeAudio->setPaused(hold);std::cout<<"[audio] paused="<<hold<<std::endl;}}runtimeAudio->collectVoices();if(!audioDevice){std::vector<float> scratch(size_t(std::clamp(realDelta,0.,.1)*48000)*2);if(!scratch.empty())runtimeAudio->render(scratch.data(),uint32_t(scratch.size()/2));}}
             if(networkClient && networkClient->connection()==rme::net::Connection::Connected)
                 worldFrame=worldClock.follow(realDelta,networkClient->worldSeconds());
             else worldFrame=worldClock.advance(realDelta,limit?std::optional<double>(1./60):std::nullopt);
@@ -1917,7 +2017,12 @@ int wmain(int argc, wchar_t **argv)
 #endif
                 float characterStep=1.f/rme::time::frequency,actualSpeed=0;
 #ifdef RME_HAS_PHYSICS
-                if(physics){auto&input=preview->actions();auto forward=orbit.state().target-orbit.eye();forward.y=0;forward=rme::normalize(forward);auto right=rme::cross(forward,{0,1,0});auto direction=playScripted?rme::Vec3{playX,0,playZ}:forward*input.axis(rme::Key::Back,rme::Key::Forward)+right*input.axis(rme::Key::StrafeLeft,rme::Key::StrafeRight);if(story&&!story->finished())direction={};float magnitude=rme::length(direction);if(magnitude>1)direction=direction*(1/magnitude);float speed=input.active(rme::Key::Sprint)?5.f:2.f;auto before=physics->position(UINT64_MAX);physics->moveCharacter(UINT64_MAX,direction*(speed*characterStep));if(tick==0&&input.wasPressed(rme::Key::Interact))physics->jump(UINT64_MAX);physics->step(characterStep);characterPosition=physics->position(UINT64_MAX);auto delta=characterPosition-before;delta.y=0;auto measured=delta*(1/characterStep);locomotionVelocity=locomotionVelocity+(measured-locomotionVelocity)*(1-std::exp(-12.f*characterStep));actualSpeed=rme::length(locomotionVelocity);if(actualSpeed>.08f)characterYaw=std::atan2(locomotionVelocity.x,locomotionVelocity.z);orbit.follow(characterPosition+rme::Vec3{0,.9f,0});}
+                if(physics){auto&input=preview->actions();auto forward=rme::Vec3{-std::sin(orbit.yaw()),0,-std::cos(orbit.yaw())};auto right=rme::cross(forward,{0,1,0});auto direction=playScripted?rme::Vec3{playX,0,playZ}:forward*input.axis(rme::Key::Back,rme::Key::Forward)+right*input.axis(rme::Key::StrafeLeft,rme::Key::StrafeRight);
+                    // 2.5D side-scrolling: only left / right along the screen, on the lane where play started.
+                    bool lane=stackOptions.enabled&&stackOptions.sideScroll;if(lane){direction=right*(playScripted?playX:input.axis(rme::Key::StrafeLeft,rme::Key::StrafeRight));if(!sideLane)sideLane=physics->position(UINT64_MAX).z;}if(story&&!story->finished())direction={};float magnitude=rme::length(direction);if(magnitude>1)direction=direction*(1/magnitude);float speed=input.active(rme::Key::Sprint)?5.f:2.f;auto before=physics->position(UINT64_MAX);physics->moveCharacter(UINT64_MAX,direction*(speed*characterStep));playClock+=characterStep;bool scriptedJump=playJumpAt>=0&&!scriptedJumped&&playClock>=playJumpAt;if(scriptedJump)scriptedJumped=true;
+                    if((tick==0&&input.wasPressed(rme::Key::Interact))||scriptedJump){if(physics->grounded(UINT64_MAX))playEffect(projectAudio.jump,physics->position(UINT64_MAX),"jump");physics->jump(UINT64_MAX);}physics->step(characterStep);characterPosition=physics->position(UINT64_MAX);if(lane&&sideLane&&std::abs(characterPosition.z-*sideLane)>1e-4f){characterPosition.z=*sideLane;physics->position(UINT64_MAX,characterPosition);}auto delta=characterPosition-before;delta.y=0;auto measured=delta*(1/characterStep);locomotionVelocity=locomotionVelocity+(measured-locomotionVelocity)*(1-std::exp(-12.f*characterStep));actualSpeed=rme::length(locomotionVelocity);
+                    // One footstep per stride while walking on the ground (shorter strides when running).
+                    if(physics->grounded(UINT64_MAX)&&actualSpeed>.4f){stepTravel+=rme::length(delta);float stride=actualSpeed>3.f?.9f:.6f;if(stepTravel>=stride){stepTravel=0;playEffect(projectAudio.footstep,characterPosition,"footstep");}}else if(actualSpeed<=.4f)stepTravel=0;if(actualSpeed>.08f)characterYaw=std::atan2(locomotionVelocity.x,locomotionVelocity.z);orbit.follow(characterPosition+rme::Vec3{0,.9f,0});}
 #endif
                 if(character)character->update(characterPosition,characterYaw,actualSpeed,characterStep);
 #ifdef RME_HAS_MONO
@@ -1985,8 +2090,37 @@ int wmain(int argc, wchar_t **argv)
                 d->resize(w, h);
                 targets(w, h);
             }
+            // Project music starts with Play (also in exported games) and stops with it.
+            if(playing!=musicRunning){
+                musicRunning=playing;
+                if(playing){
+                    if(!projectAudio.bgm.empty()&&audio().playMusic(projectAudio.bgm,projectAudio.bgmVolume,projectAudio.bgmLoop,.5f,rme::AudioSystem::MusicBgm))std::cout<<"[bgm] play="<<projectAudio.bgm<<std::endl;
+                    if(!projectAudio.ambient.empty()&&audio().playMusic(projectAudio.ambient,projectAudio.ambientVolume,true,1.f,rme::AudioSystem::MusicAmbient))std::cout<<"[ambient] play="<<projectAudio.ambient<<std::endl;
+                }else if(runtimeAudio&&(runtimeAudio->musicPlaying()||runtimeAudio->musicPlaying(rme::AudioSystem::MusicAmbient))){
+                    runtimeAudio->stopMusic(rme::AudioSystem::MusicBgm);runtimeAudio->stopMusic(rme::AudioSystem::MusicAmbient);std::cout<<"[bgm] stop"<<std::endl;
+                }
+            }
+            orbit.lockPitch(stackOptions.enabled?stackOptions.pitchDegrees*3.14159265f/180:-1.f);
+            orbit.lockYaw(stackOptions.enabled&&stackOptions.sideScroll,0);   // side view: looking along -z, +x to the right
+            if(!playing||!(stackOptions.enabled&&stackOptions.sideScroll))sideLane.reset();
+            if(!playing){playClock=0;scriptedJumped=false;}
+            world.hideModels=stackOptions.enabled;
+            world.showLightMarkers=!playing&&!runtimeMode;
+            if(stackOptions.enabled){
+                if(!stacks)stacks=std::make_unique<rme::stack::Renderer>(*d,runtimeShaderDirectory);
+                std::set<std::string> used;
+                for(auto&o:world.placements.objects()){
+                    if(o.kind!="model")continue;auto key=world.stackKey(o,stackOptions);used.insert(key);
+                    if(stacks->has(key)||failedStacks.contains(key))continue;
+                    try{auto started=std::chrono::steady_clock::now();auto data=world.dataFor(o,false);auto slices=rme::stack::bake(data.model,data.images,stackOptions);stacks->upload(key,slices);
+                        std::cout<<"[stack] baked="<<o.name<<" size="<<slices.width<<'x'<<slices.depth<<" layers="<<slices.layers<<" voxel="<<slices.voxel<<" surface="<<slices.surface<<" filled="<<slices.filled
+                                 <<" ms="<<std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count()<<std::endl;}
+                    catch(const std::exception&e){failedStacks.insert(key);gui->feedback(std::string("2.5D 切片失败：")+o.name+"："+e.what(),true);}
+                }
+                stacks->retain(used);
+            }else if(stacks&&stacks->count())stacks->retain({});
             auto eye=orbit.eye();const auto& view=orbit.state();
-            rme::Camera camera(eye,view.target,{0,1,0},view.fov,float(w)/h,.05f,1500);
+            auto camera=viewCamera(float(w)/h);
             float vp[16];
             camera.viewProj(vp);
             auto f = d->beginFrame();
@@ -2013,6 +2147,7 @@ int wmain(int argc, wchar_t **argv)
             if(mmdRenderer){mmdRenderer->setLighting(world.lights);mmdRenderer->setSunShadow(world.sunTexture,world.sunBuffer);}
 #endif
             world.prepare(c);
+            if(stackOptions.enabled&&stacks)stacks->prepare(c);
             if(character)character->prepare(c,world.lights,world.sunTexture,world.sunBuffer);
             if (networkView) networkView->prepare(c, networkPlayers, networkClient->id());
 
@@ -2057,6 +2192,8 @@ int wmain(int argc, wchar_t **argv)
                               r.depth = depth;
                               c.beginRendering(r);
                               world.render(c, vp, eye);
+                              if(stackOptions.enabled&&stacks)for(auto&o:world.placements.objects())if(o.kind=="model"&&o.id!=world.volumeTarget)
+                                  stacks->draw(c,vp,world.stackKey(o,stackOptions),o.placement.position,o.placement.yaw,o.placement.scale,stackOptions.shade);
                               if(character)character->draw(c,vp,eye,float(h)/(2*std::tan(view.fov*.5f)));
                               if (networkView) networkView->draw(c, vp, eye);
                               c.endRendering();
@@ -2253,6 +2390,7 @@ int wmain(int argc, wchar_t **argv)
         mmdModel.reset();
 #endif
         volumeRenderer.reset();d->destroy(mediumTexture);
+        stacks.reset();
         gui.reset();
         world.cullingReport();
         if(character)std::cout<<"[skin-lod] base_triangles="<<character->baseTriangles()<<" triangles="<<character->triangles()<<" levels="<<character->lodLevels()<<std::endl;

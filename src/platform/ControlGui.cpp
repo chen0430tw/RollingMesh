@@ -128,6 +128,10 @@ struct Window::Impl {
   HFONT font = nullptr, boldFont = nullptr, titleFont = nullptr;
   HWND title = nullptr;
   std::vector<HWND> navHeadings;
+  std::array<bool, 4> navCollapsed{};
+  static constexpr unsigned navGroupOf(unsigned page) {
+    return page == 9 || page == 11 || page == 0 ? 0 : page >= 3 && page <= 6 ? 1 : page == 10 || page == 12 ? 2 : 3;
+  }
   std::vector<std::string> treeFiles;
   std::vector<uint64_t> observedSelection;
   std::string undoLabel, redoLabel;
@@ -403,9 +407,13 @@ struct Window::Impl {
     for (unsigned i = 0; i < panels.size(); ++i)
       tabs[i] = control(hwnd, L"BUTTON", pageName(i), WorldTab + i, 0, 0, 10,
                         10, WS_TABSTOP | BS_OWNERDRAW);
+    // Group headers: they hold no page of their own; a click folds or unfolds the group.
+    unsigned groupId = NavGroupFirst;
     for (auto group : {L"场景", L"资产", L"画面", L"项目"})
-      navHeadings.push_back(
-          control(hwnd, L"STATIC", group, 0, 0, 0, 10, 10));
+      navHeadings.push_back(control(hwnd, L"BUTTON", group, groupId++, 0, 0, 10, 10,
+                                    WS_TABSTOP | BS_OWNERDRAW));
+    for (unsigned g = 0; g < 4; ++g)
+      navCollapsed[g] = (startLayout.collapsedGroups >> g) & 1;
     title = control(hwnd, L"STATIC", L"", 0, 0, 0, 10, 10);
     SendMessageW(title, WM_SETFONT, reinterpret_cast<WPARAM>(titleFont), TRUE);
     summary = control(hwnd, L"STATIC", L"引擎准备中…", 0, 14, 52, 360, 42);
@@ -834,6 +842,11 @@ struct Window::Impl {
       result = TRUE;
       return true;
     }
+    if (m == WM_DRAWITEM && w >= NavGroupFirst && w <= NavGroupLast) {
+      drawGroup(*reinterpret_cast<DRAWITEMSTRUCT *>(l));
+      result = TRUE;
+      return true;
+    }
     if (m == WM_DRAWITEM && ((w >= WorldTab && w <= MediumTab) ||
                              w == DockAssets || w == DockOutput)) {
       drawTab(*reinterpret_cast<DRAWITEMSTRUCT *>(l));
@@ -841,6 +854,49 @@ struct Window::Impl {
       return true;
     }
     return false;
+  }
+  // A small muted caption with a rule above it and a fold arrow on the right, so it
+  // reads as a section title rather than a page button.
+  void drawGroup(const DRAWITEMSTRUCT &d) {
+    unsigned g = d.CtlID - NavGroupFirst;
+    auto r = d.rcItem;
+    FillRect(d.hDC, &r, frameBrush);
+    if (g > 0) {
+      auto line = CreateSolidBrush(lineColor);
+      RECT rule{r.left + px(12), r.top, r.right - px(10), r.top + std::max(1, px(1))};
+      FillRect(d.hDC, &rule, line);
+      DeleteObject(line);
+    }
+    bool hot = (d.itemState & ODS_SELECTED) != 0;
+    auto old = SelectObject(d.hDC, boldFont);
+    SetBkMode(d.hDC, TRANSPARENT);
+    SetTextColor(d.hDC, hot ? RGB(45, 48, 54) : mutedText);
+    RECT label = r;
+    label.left += px(12);
+    label.top += px(3);
+    auto caption = text(d.hwndItem);
+    DrawTextW(d.hDC, caption.c_str(), -1, &label, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    // Fold arrow: a small filled triangle, right for folded, down for open.
+    int cx = r.right - px(18), cy = (r.top + px(3) + r.bottom) / 2, a = px(4);
+    POINT tri[3];
+    if (navCollapsed[g])
+      tri[0] = {cx - a / 2, cy - a}, tri[1] = {cx - a / 2, cy + a}, tri[2] = {cx + a, cy};
+    else
+      tri[0] = {cx - a, cy - a / 2}, tri[1] = {cx + a, cy - a / 2}, tri[2] = {cx, cy + a};
+    auto brush = CreateSolidBrush(mutedText);
+    auto pen = CreatePen(PS_SOLID, 1, mutedText);
+    auto ob = SelectObject(d.hDC, brush), op = SelectObject(d.hDC, pen);
+    Polygon(d.hDC, tri, 3);
+    SelectObject(d.hDC, ob);
+    SelectObject(d.hDC, op);
+    DeleteObject(brush);
+    DeleteObject(pen);
+    SelectObject(d.hDC, old);
+    if ((d.itemState & ODS_FOCUS) && !(d.itemState & ODS_NOFOCUSRECT)) {
+      auto focus = d.rcItem;
+      InflateRect(&focus, -px(2), -px(2));
+      DrawFocusRect(d.hDC, &focus);
+    }
   }
   void drawTab(const DRAWITEMSTRUCT &d) {
     bool dock = d.CtlID == DockAssets || d.CtlID == DockOutput;
@@ -1796,6 +1852,53 @@ struct Window::Impl {
       if(INT_PTR(ShellExecuteW(hwnd,L"open",L"notepad.exe",(L"\""+path+L"\"").c_str(),nullptr,SW_SHOWNORMAL))<=32)throw std::runtime_error("无法打开记事本");
       return true;
     }
+    if(id==BrowseBgm||id==BrowseAmbient||id==BrowseJump||id==BrowseStep||id==BrowseMenuSound){
+      // A chosen file takes effect at once (no separate Apply needed).
+      if(browse(0, id==BrowseBgm?BgmPath:id==BrowseAmbient?AmbientPath:id==BrowseJump?JumpSound:id==BrowseStep?StepSound:MenuSound))
+        return editorCommand(AudioApply);
+      return true;
+    }
+    if(id==AudioApply){
+      Action a{ActionType::ApplyAudio};
+      for(unsigned field:{BgmPath,AmbientPath,JumpSound,StepSound,MenuSound})a.arguments.push_back(utf8(text(item(0,field))));
+      a.values={number(item(0,BgmVolume)),SendMessageW(item(0,BgmLoop),BM_GETCHECK,0,0)==BST_CHECKED?1.0:0.0,number(item(0,AmbientVolume)),number(item(0,EffectsVolume))};
+      for(unsigned i:{0u,2u,3u})if(!(a.values[i]>=0&&a.values[i]<=1))throw std::invalid_argument("音量须在 0..1 之间");
+      queue(std::move(a));return true;
+    }
+    if(id==PreviewBgm||id==PreviewAmbient){
+      bool ambient=id==PreviewAmbient;auto file=utf8(text(item(0,ambient?AmbientPath:BgmPath)));
+      if(file.empty())throw std::invalid_argument(ambient?"请先选择环境音文件":"请先选择 BGM 文件");
+      double volume=number(item(0,ambient?AmbientVolume:BgmVolume));if(!(volume>=0&&volume<=1))throw std::invalid_argument("音量须在 0..1 之间");
+      queue({ActionType::PreviewMusic,volume,ambient?1.0:0.0,file});return true;
+    }
+    if(id==StopAudioPreview){queue({ActionType::StopPreview});return true;}
+    if(id==StackApply||id==StackEnabled||id==StackSide){
+      // The checkboxes apply at once, with the numbers currently in the fields.
+      bool side=SendMessageW(item(0,StackSide),BM_GETCHECK,0,0)==BST_CHECKED;
+      // A side view wants a low camera: switching to it moves the untouched top-down default down.
+      if(id==StackSide&&side&&text(item(0,StackPitch))==L"50")set(item(0,StackPitch),L"10");
+      if(id==StackSide&&!side&&text(item(0,StackPitch))==L"10")set(item(0,StackPitch),L"50");
+      Action a{ActionType::ApplyStack};
+      a.values={SendMessageW(item(0,StackEnabled),BM_GETCHECK,0,0)==BST_CHECKED?1.0:0.0,number(item(0,StackVoxel)),number(item(0,StackMaxSize)),number(item(0,StackShade)),number(item(0,StackPitch)),side?1.0:0.0};
+      stack::Options o;o.enabled=a.values[0]!=0;o.voxel=float(a.values[1]);o.maxSize=int(a.values[2]);o.shade=float(a.values[3]);o.pitchDegrees=float(a.values[4]);o.sideScroll=side;
+      if(a.values[2]!=std::floor(a.values[2]))throw std::invalid_argument("2.5D：最大分辨率须为整数");
+      try{o.validate();}catch(...){if(id==StackEnabled||id==StackSide)SendMessageW(item(0,id),BM_SETCHECK,SendMessageW(item(0,id),BM_GETCHECK,0,0)==BST_CHECKED?BST_UNCHECKED:BST_CHECKED,0);throw;}
+      queue(std::move(a));return true;
+    }
+    if(id==StackExport){
+      if(content.selection.empty())throw std::invalid_argument("请先在场景中选择要导出的模型");
+      wchar_t file[32768]=L"slices.png";
+      for(auto&o:content.objects)if(o.id==content.selection.front()){auto name=wide(o.name);auto dot=name.find_last_of(L'.');if(dot!=std::wstring::npos&&dot>0)name.resize(dot);for(auto&c:name)if(wcschr(L"\\/:*?\"<>|",c))c=L'_';name+=L"_slices.png";if(name.size()<32000)wcscpy_s(file,name.c_str());break;}
+      OPENFILENAMEW dialog{sizeof(dialog)};dialog.hwndOwner=suite?suite:hwnd;dialog.lpstrFile=file;dialog.nMaxFile=32768;dialog.lpstrFilter=L"PNG 图片\0*.png\0";dialog.lpstrDefExt=L"png";
+      // A full default path: Windows otherwise prefers the folder it last used over lpstrInitialDir.
+      auto folder=wide(content.root);
+      if(!folder.empty()){std::replace(folder.begin(),folder.end(),L'/',L'\\');auto full=folder+L"\\"+std::wstring(file);if(full.size()<32000)wcscpy_s(file,full.c_str());}
+      dialog.Flags=OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
+      // Automated checks name the file in RME_TEST_SAVE_AS instead of driving the dialog.
+      if(auto answer=_wgetenv(L"RME_TEST_SAVE_AS");answer&&*answer){queue({ActionType::ExportStack,0,0,utf8(answer)});return true;}
+      if(GetSaveFileNameW(&dialog))queue({ActionType::ExportStack,0,0,utf8(file)});
+      return true;
+    }
     if(id==ApplyGameplay||id==TogglePlay){
       Action a{id==ApplyGameplay?ActionType::ConfigureGameplay:ActionType::TogglePlay};
       a.text=utf8(text(item(0,CharacterPath)));a.extra=utf8(text(item(0,GameplayAssembly)));
@@ -1843,6 +1946,37 @@ struct Window::Impl {
            3);
     row(0, 28, {{button(0, L"应用游玩设置", ApplyGameplay)}});
     note(0, L"停止游玩后恢复对象、相机与时间。应用设置后可保存到项目。");
+    heading(0, L"音乐与音效");
+    row(0, 18, {{caption(0, L"背景音乐 BGM（WAV / FLAC / MP3）")}}, false, 2);
+    pathRow(0, L"", BgmPath, BrowseBgm);
+    {
+      auto label = caption(0, L"音量 0..1");
+      auto volume = edit(0, L"0.8", BgmVolume);
+      row(0, 26, {{label, 72}, {volume, 70}, {checkbox(0, L"循环播放", BgmLoop)}});
+      SendMessageW(item(0, BgmLoop), BM_SETCHECK, BST_CHECKED, 0);
+    }
+    row(0, 18, {{caption(0, L"环境音（循环，例如风声、雨声）")}}, false, 2);
+    pathRow(0, L"", AmbientPath, BrowseAmbient);
+    {
+      auto label = caption(0, L"音量 0..1");
+      row(0, 26, {{label, 72}, {edit(0, L"0.6", AmbientVolume), 70}});
+    }
+    row(0, 18, {{caption(0, L"跳跃音效")}}, false, 2);
+    pathRow(0, L"", JumpSound, BrowseJump);
+    row(0, 18, {{caption(0, L"脚步音效（每走一步）")}}, false, 2);
+    pathRow(0, L"", StepSound, BrowseStep);
+    row(0, 18, {{caption(0, L"菜单 / 选项点击音效")}}, false, 2);
+    pathRow(0, L"", MenuSound, BrowseMenuSound);
+    {
+      auto label = caption(0, L"音效音量 0..1");
+      row(0, 26, {{label, 110}, {edit(0, L"1", EffectsVolume), 70}});
+    }
+    // Apply gets a row of its own so its label is never cut; the previews share the next row.
+    row(0, 30, {{button(0, L"应用音乐与音效", AudioApply)}});
+    auto previewBgm = button(0, L"试听 BGM", PreviewBgm);
+    auto previewAmbient = button(0, L"试听环境音", PreviewAmbient);
+    buttons(0, {previewBgm, previewAmbient, button(0, L"停止试听", StopAudioPreview)});
+    note(0, L"开始游玩时播放 BGM 与环境音，停止游玩时停下；音效在跳跃、走路和点选菜单时播放。随项目保存与导出。AVG 剧本可用 bgm / ambient / sound 命令切换。");
     heading(0, L"AVG / Galgame 剧本");
     row(0, 24, {{checkbox(0, L"开始游玩时运行剧本（对话期间人物不移动）", AvgEnabled)}});
     pathRow(0, L"", AvgScript, BrowseAvg);
@@ -1884,6 +2018,18 @@ struct Window::Impl {
     heading(0, L"视图");
     auto camera = button(0, L"重置相机", CameraReset);
     buttons(0, {camera, button(0, L"切换预览", Preview)});
+    heading(0, L"2.5D 切片模式");
+    row(0, 24, {{checkbox(0, L"启用 2.5D（俯视正交镜头 + 模型切片堆叠）", StackEnabled)}});
+    row(0, 24, {{checkbox(0, L"横向卷轴（侧视、沿纵深切片；游玩只能左右移动与跳跃）", StackSide)}});
+    fields(0,
+           {{L"切片厚度（米）", L"0.04", StackVoxel},
+            {L"最大分辨率", L"256", StackMaxSize},
+            {L"底层亮度 0..1", L"0.45", StackShade},
+            {L"俯角 0–90 度", L"50", StackPitch}},
+           2);
+    auto applyStack = button(0, L"应用 2.5D 设置", StackApply);
+    buttons(0, {applyStack, button(0, L"导出所选切片图…", StackExport)});
+    note(0, L"勾选或取消立即生效；改数字后点「应用」。每个模型沿高度切成若干层，逐层叠起，越低越暗。镜头固定俯角，只能水平旋转与缩放，关闭后回到原来的 3D 视角。导出把所选对象合成一张切片序列 PNG（底层在左）。");
 
     heading(1, L"流送状态");
     row(1, 100, {{make(1, L"STATIC", L"资源加载状态", StreamStatus)}});
@@ -2837,9 +2983,12 @@ struct Window::Impl {
         {9, 11, 0}, {3, 4, 5, 6}, {10, 12}, {7, 8, 1, 2}};
     int y = top + px(4);
     for (unsigned g = 0; g < 4; ++g) {
-      MoveWindow(navHeadings[g], px(12), y + px(4), nav - px(14), px(18), TRUE);
-      y += px(24);
+      MoveWindow(navHeadings[g], 0, y, nav, px(26), TRUE);
+      y += px(26);
       for (auto i : groups[g]) {
+        ShowWindow(tabs[i], navCollapsed[g] ? SW_HIDE : SW_SHOW);
+        if (navCollapsed[g])
+          continue;
         MoveWindow(tabs[i], 0, y, nav, px(28), TRUE);
         y += px(28);
       }
@@ -2898,6 +3047,10 @@ struct Window::Impl {
   }
   void select(unsigned index) {
     selected = index;
+    if (index < panels.size() && navCollapsed[navGroupOf(index)] && hwnd) {
+      navCollapsed[navGroupOf(index)] = false;
+      layout();
+    }
     set(title, pageName(index));
     for (auto t : tabs)
       InvalidateRect(t, nullptr, TRUE);
@@ -3010,6 +3163,13 @@ struct Window::Impl {
       return;
     if (id >= WorldTab && id <= MediumTab) {
       select(id - WorldTab);
+      return;
+    }
+    if (id >= NavGroupFirst && id <= NavGroupLast) {
+      auto g = id - NavGroupFirst;
+      navCollapsed[g] = !navCollapsed[g];
+      layout();
+      std::cout << "[gui-nav] group=" << g << " collapsed=" << navCollapsed[g] << std::endl;
       return;
     }
     try {
@@ -3294,6 +3454,27 @@ void Window::avg(const std::string &script, bool enabled) {
   set(impl->item(0, AvgScript), wide(script));
   SendMessageW(impl->item(0, AvgEnabled), BM_SETCHECK, enabled ? BST_CHECKED : BST_UNCHECKED, 0);
 }
+void Window::audio(const editor::ProjectAudio &a) {
+  set(impl->item(0, BgmPath), wide(a.bgm));
+  set(impl->item(0, AmbientPath), wide(a.ambient));
+  set(impl->item(0, JumpSound), wide(a.jump));
+  set(impl->item(0, StepSound), wide(a.footstep));
+  set(impl->item(0, MenuSound), wide(a.menu));
+  auto put = [&](unsigned id, double v) { std::wostringstream s; s << v; set(impl->item(0, id), s.str()); };
+  put(BgmVolume, a.bgmVolume);
+  put(AmbientVolume, a.ambientVolume);
+  put(EffectsVolume, a.effectsVolume);
+  SendMessageW(impl->item(0, BgmLoop), BM_SETCHECK, a.bgmLoop ? BST_CHECKED : BST_UNCHECKED, 0);
+}
+void Window::stack(const stack::Options &o) {
+  SendMessageW(impl->item(0, StackEnabled), BM_SETCHECK, o.enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+  SendMessageW(impl->item(0, StackSide), BM_SETCHECK, o.sideScroll ? BST_CHECKED : BST_UNCHECKED, 0);
+  auto put = [&](unsigned id, double v) { std::wostringstream s; s << v; set(impl->item(0, id), s.str()); };
+  put(StackVoxel, o.voxel);
+  put(StackMaxSize, o.maxSize);
+  put(StackShade, o.shade);
+  put(StackPitch, o.pitchDegrees);
+}
 void Window::menus(const std::string &design) {
   try {
     impl->menuDraft = design.empty() ? avg::MenuDesign{} : avg::MenuDesign::parse(design, "");
@@ -3334,6 +3515,9 @@ Layout Window::layout() const {
   }
   l.panelsCollapsed = !(impl->hwnd && IsWindowVisible(impl->hwnd));
   l.panel = int(impl->selected);
+  l.collapsedGroups = 0;
+  for (unsigned g = 0; g < 4; ++g)
+    l.collapsedGroups |= int(impl->navCollapsed[g]) << g;
   return l;
 }
 bool Window::created() const { return impl->registered; }

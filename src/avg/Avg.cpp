@@ -191,6 +191,32 @@ Script Script::parse(const std::string &text, const std::string &file) {
     } else if (word == "sound") {
       st = {K::Sound, resolve(rest)};
       mustExist(st.a);
+    } else if (word == "bgm" || word == "ambient") {
+      // bgm 文件 [音量]  /  bgm stop  (ambient alike)
+      st = {K::Music};
+      st.b = word;
+      st.value = 1;
+      if (rest != "stop") {
+        std::string file = rest;
+        auto space = rest.find_last_of(" \t");
+        if (space != std::string::npos) {
+          char *end = nullptr;
+          auto tail = rest.substr(space + 1);
+          double v = std::strtod(tail.c_str(), &end);
+          if (end && *end == 0 && !tail.empty()) {
+            if (!(v >= 0 && v <= 1))
+              fail(line, word + " 的音量须在 0..1 之间");
+            st.value = v;
+            file = rest.substr(0, space);
+            while (!file.empty() && (file.back() == ' ' || file.back() == '\t'))
+              file.pop_back();
+          }
+        }
+        if (file.empty())
+          fail(line, word + " 需要音频文件或 stop");
+        st.a = resolve(file);
+        mustExist(st.a);
+      }
     } else if (word == "end" && rest.empty()) {
       st = {K::End};
     } else {
@@ -252,7 +278,7 @@ Script Script::load(const std::string &file) {
 std::vector<std::string> Script::references() const {
   std::vector<std::string> out;
   for (auto &st : statements) {
-    if ((st.kind == Statement::Kind::Background || st.kind == Statement::Kind::Sound) && !st.a.empty())
+    if ((st.kind == Statement::Kind::Background || st.kind == Statement::Kind::Sound || st.kind == Statement::Kind::Music) && !st.a.empty())
       out.push_back(st.a);
     if (st.kind == Statement::Kind::Show)
       out.push_back(st.b);
@@ -319,6 +345,9 @@ void Runner::run() {
     }
     case K::Sound:
       sounds_.push_back(st.a);
+      break;
+    case K::Music:
+      music_.push_back({st.b == "ambient" ? 1u : 0u, st.a, st.value});
       break;
     case K::Wait:
       state_ = State::Wait;
@@ -413,6 +442,11 @@ void Runner::choose(size_t option) {
   view_.prompt.clear();
   run();
 }
+std::vector<Runner::MusicCue> Runner::takeMusic() {
+  std::vector<MusicCue> out;
+  out.swap(music_);
+  return out;
+}
 std::vector<std::string> Runner::takeSounds() {
   std::vector<std::string> out;
   out.swap(sounds_);
@@ -425,7 +459,8 @@ std::string sampleScript() {
 # show 名字 图片 left|center|right    显示立绘；hide 名字 / hide all
 # 名字：台词         有说话人的对白；其他行是旁白；\n 换行
 # choice 提示 + 若干行“* 选项 -> 标签”，label / jump 跳转
-# set 变量 += 1，if 变量 >= 2 -> 标签，wait 秒数，sound 音频，end 结束
+# set 变量 += 1，if 变量 >= 2 -> 标签，wait 秒数，sound 音效，end 结束
+# bgm 音乐 [音量] / bgm stop 换背景音乐；ambient 环境音 [音量] / ambient stop
 
 label start
 > 这里是 RollingMesh 引擎的 AVG 模式。

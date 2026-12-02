@@ -75,6 +75,12 @@ Ray viewRay(const Camera &c, float u, float v) {
   require(std::isfinite(u) && std::isfinite(v), "无效视口坐标");
   auto f = normalize(c.target() - c.eye()), right = normalize(cross(f, c.up())),
        up = cross(right, f);
+  if (c.orthoHeight() > 0) {
+    // Parallel rays: start far behind the eye so everything in view is ahead.
+    float half = c.orthoHeight() * .5f;
+    auto origin = c.eye() + right * ((u * 2 - 1) * half * c.aspect()) + up * ((1 - v * 2) * half);
+    return {origin - f * 1000.f, f};
+  }
   float t = std::tan(c.fovY() * .5f);
   return {c.eye(), normalize(f + right * ((u * 2 - 1) * t * c.aspect()) +
                              up * ((1 - v * 2) * t))};

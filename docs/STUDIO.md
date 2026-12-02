@@ -33,7 +33,7 @@ Mono 实现，骨骼操作仍需加载 MMD 目标。菜单整合不代表新增�
 
 工具栏提供打开、保存、撤销、重做、游玩、暂停、重置相机、预览、脚本和面板开关。布局、撤销和点击选取见 [GUI 说明](GUI.md)。
 
-AVG（视觉小说 / Galgame）剧本的写法与使用见 [AVG 模式](AVG.md)；FBX 与 Unity 场景导入见 [UNITY.md](UNITY.md)；导入插件与 Minecraft NBT 示例见 [PLUGINS.md](PLUGINS.md)。
+AVG（视觉小说 / Galgame）剧本的写法与使用见 [AVG 模式](AVG.md)；FBX 与 Unity 场景导入见 [UNITY.md](UNITY.md)；导入插件与 Minecraft NBT 示例见 [PLUGINS.md](PLUGINS.md)。2.5D 切片模式（模型切片堆叠 + 阴影渐变 + 俯视正交镜头，横向卷轴，可导出切片图）见 [STACK25D.md](STACK25D.md)。
 
 ## 删除资产与场景对象
 

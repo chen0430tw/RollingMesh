@@ -6,6 +6,7 @@
 #include <windows.h>
 #include "SimpleMath.h"
 
+#include <cmath>
 #include <cstring>
 
 namespace rme {
@@ -25,6 +26,27 @@ Camera::Camera(Vec3 eye, Vec3 target, Vec3 up,
         fovYRadians, aspect, zNear, zFar);
     Matrix vp = view * proj;
     std::memcpy(viewProj_, &vp._11, sizeof(float) * 16);
+}
+
+Camera Camera::orthographic(Vec3 eye, Vec3 target, Vec3 up,
+                            float height, float aspect, float zNear, float zFar) {
+    Camera c(eye, target, up, 1.0f, aspect, .05f, 10.0f);
+    // The field of view that frames the same height at the target, for effects
+    // (ambient occlusion radius, LOD) that think in perspective terms.
+    Vec3 d{target.x - eye.x, target.y - eye.y, target.z - eye.z};
+    float distance = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+    c.fovY_ = distance > 1e-6f ? 2 * std::atan(height * .5f / distance) : 1.0f;
+    c.zNear_ = zNear;
+    c.zFar_ = zFar;
+    c.orthoHeight_ = height;
+    Matrix view = Matrix::CreateLookAt(
+        Vector3(eye.x, eye.y, eye.z),
+        Vector3(target.x, target.y, target.z),
+        Vector3(up.x, up.y, up.z));
+    Matrix proj = Matrix::CreateOrthographic(height * aspect, height, zNear, zFar);
+    Matrix vp = view * proj;
+    std::memcpy(c.viewProj_, &vp._11, sizeof(float) * 16);
+    return c;
 }
 
 void Camera::viewProj(float out16[16]) const {

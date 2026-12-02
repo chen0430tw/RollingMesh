@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <cctype>
 #include <map>
+#include <set>
+#include <functional>
 #include <sstream>
 #include <iterator>
 
@@ -584,43 +586,107 @@ ImportedModel loadGimi(const std::string& iniPath) {
     struct Res  { std::string filename, format; int stride = 0; };
     // Ranges come from drawindexed = count, first, base; none means the whole IB.
     struct Range { size_t count = 0, first = 0; long long base = 0; };
-    struct Part { std::string ib, diffuse, lightmap; std::vector<Range> ranges; bool whole = false; };
+    struct Part { std::string ib; std::map<int, std::string> textures; std::vector<Range> ranges; bool whole = false; };
     std::map<std::string, Res> res;
     std::vector<Part> parts;
+    std::set<std::string> vertexBuffers;                    // vbN resources bound in taken branches
+
+    // Merged mods (genshin_merge_mods) keep several variants behind $swapvar and the like:
+    //   if $swapvar == 0  ib = ...Head.0 ...  else if $swapvar == 1  ib = ...Head.1 ...  endif
+    // Conditions are evaluated with the [Constants] start values, so one variant is
+    // read consistently; assignments in branches not taken are ignored.
+    std::map<std::string, double> vars;
+    auto value = [&](std::string token) -> double {
+        token = trimv(token);
+        if (!token.empty() && token[0] == '$') { auto it = vars.find(token); return it == vars.end() ? 0 : it->second; }
+        return std::atof(token.c_str());
+    };
+    std::function<bool(std::string)> truth = [&](std::string c) -> bool {
+        c = trimv(c);
+        if (auto o = c.find("||"); o != std::string::npos) return truth(c.substr(0, o)) || truth(c.substr(o + 2));
+        if (auto a = c.find("&&"); a != std::string::npos) return truth(c.substr(0, a)) && truth(c.substr(a + 2));
+        for (const char* op : {"==", "!=", ">=", "<=", ">", "<"}) {
+            auto at = c.find(op);
+            if (at == std::string::npos) continue;
+            double l = value(c.substr(0, at)), r = value(c.substr(at + std::strlen(op)));
+            std::string o = op;
+            return o == "==" ? l == r : o == "!=" ? l != r : o == ">=" ? l >= r : o == "<=" ? l <= r : o == ">" ? l > r : l < r;
+        }
+        return value(c) != 0;
+    };
+    struct Branch { bool parentActive, taken, active; };
+    std::vector<Branch> branches;
+    auto active = [&] { return branches.empty() || branches.back().active; };
 
     std::string line, section;
     Part cur; bool curHasIb = false;
-    auto flush = [&]{ if (curHasIb && !cur.ib.empty()) parts.push_back(cur); cur = Part{}; curHasIb = false; };
+    auto flush = [&]{ if (curHasIb && !cur.ib.empty()) parts.push_back(cur); cur = Part{}; curHasIb = false; branches.clear(); };
+    auto lower = [](std::string x) { for (auto& ch : x) ch = char(std::tolower((unsigned char)ch)); return x; };
 
     while (std::getline(f, line)) {
         std::string t = trimv(line);
         if (t.empty()) continue;
         if (t[0] == '[') { flush(); section = t.substr(1, t.find(']') - 1); continue; }
+        std::string head = lower(t.substr(0, t.find_first_of(" \t")));
+        if (head == "if") { bool parent = active(); bool ok = parent && truth(t.substr(2)); branches.push_back({parent, ok, ok}); continue; }
+        if (head == "else" || head == "elif") {
+            if (branches.empty()) continue;
+            auto& b = branches.back();
+            std::string rest = trimv(t.substr(head.size()));
+            bool conditional = head == "elif" || lower(rest.substr(0, 2)) == "if";
+            if (conditional && head == "else") rest = trimv(rest.substr(2));
+            bool ok = b.parentActive && !b.taken && (!conditional || truth(rest));
+            b.active = ok; b.taken = b.taken || ok;
+            continue;
+        }
+        if (head == "endif") { if (!branches.empty()) branches.pop_back(); continue; }
         size_t eq = t.find('=');
         if (eq == std::string::npos) continue;
         std::string key = trimv(t.substr(0, eq)), val = trimv(t.substr(eq + 1));
+        if (lower(section) == "constants") {
+            // global persist $swapvar = 0  /  $x = 1
+            auto dollar = key.find('$');
+            if (dollar != std::string::npos) vars[trimv(key.substr(dollar))] = std::atof(val.c_str());
+            continue;
+        }
         bool isRes = section.rfind("Resource", 0) == 0;
         if (isRes) {
             if      (key == "filename") res[section].filename = fixPath(val);
             else if (key == "stride")   res[section].stride   = std::atoi(val.c_str());
             else if (key == "format")   res[section].format   = val;
-        } else {
-            if      (key == "ib")    { cur.ib = val; curHasIb = (val != "null"); }
-            else if (key == "ps-t1") cur.diffuse = val;                 // GIMI: t0=normal, t1=diffuse, t2=lightmap
-            else if (key == "ps-t0" && cur.diffuse.empty()) cur.diffuse = val;
-            else if (key == "ps-t2") cur.lightmap = val;
-            else if (key == "drawindexed") {
-                // Mods often leave parts of the original IB undrawn; only drawn ranges count.
-                Range r; char comma = 0;
-                std::istringstream in(val);
-                if (in >> r.count >> comma >> r.first && comma == ',') {
-                    if (in >> comma >> r.base) {}
-                    cur.ranges.push_back(r);
-                } else cur.whole = true;                              // e.g. drawindexed = auto
-            }
+            continue;
+        }
+        if (!active()) continue;
+        if      (key == "ib")    { cur.ib = val; curHasIb = (val != "null"); }
+        else if (key.rfind("ps-t", 0) == 0 && key.size() > 4 && std::isdigit((unsigned char)key[4])) cur.textures[std::atoi(key.c_str() + 4)] = val;
+        else if (key.size() == 3 && key.rfind("vb", 0) == 0 && std::isdigit((unsigned char)key[2])) vertexBuffers.insert(val);
+        else if (key == "drawindexed") {
+            // Mods often leave parts of the original IB undrawn; only drawn ranges count.
+            Range r; char comma = 0;
+            std::istringstream in(val);
+            if (in >> r.count >> comma >> r.first && comma == ',') {
+                if (in >> comma >> r.base) {}
+                cur.ranges.push_back(r);
+            } else cur.whole = true;                              // e.g. drawindexed = auto
         }
     }
     flush();
+    if (!vars.empty()) {
+        std::printf("[gimi] %s: variant", iniPath.c_str());
+        for (auto& [k, v] : vars) std::printf(" %s=%g", k.c_str(), v);
+        std::printf("\n");
+    }
+    // Colour and lightmap by slot, as the game binds them (Genshin character shader):
+    // ps-t0 normal map, ps-t1 colour, ps-t2 lightmap. Resource and file names are not
+    // trusted: merged mods often keep labels that are off by one slot (a flat normal map
+    // named "Diffuse", the colour atlas named "LightMap"). A part with a single slot
+    // uses it as colour.
+    auto pickTextures = [&](const Part& part, std::string& diffuse, std::string& lightmap) {
+        auto slot = [&](int n) { auto it = part.textures.find(n); return it != part.textures.end() && res.count(it->second) ? it->second : std::string{}; };
+        diffuse = slot(1);
+        if (diffuse.empty()) diffuse = slot(0);
+        lightmap = slot(2);
+    };
 
     auto readAll = [&](const std::string& fn) {
         std::ifstream g(std::filesystem::u8path(baseDir + fn), std::ios::binary);
@@ -632,14 +698,25 @@ ImportedModel loadGimi(const std::string& iniPath) {
     };
 
     // Components: every stride-40 Position buffer, with the Texcoord of the same name.
-    struct Component { std::string name, position, texcoord; uint32_t base = 0; size_t count = 0; };
+    // A variant suffix (".0", ".1") is kept aside so the Texcoord of the same variant is used;
+    // when the ini binds vertex buffers, only those bound in taken branches count.
+    struct Component { std::string name, position, texcoord, suffix; uint32_t base = 0; size_t count = 0; };
     std::vector<Component> components;
-    for (auto& [name, r] : res)
-        if (r.stride == 40 && ends(name, "Position"))
-            components.push_back({name.substr(0, name.size() - 8), name, {}});
-    if (components.empty())          // Unconventional names: the first stride-40 buffer.
+    auto variant = [](const std::string& name) {
+        auto dot = name.find_last_of('.');
+        if (dot == std::string::npos || dot + 1 >= name.size()) return std::string{};
+        for (size_t i = dot + 1; i < name.size(); ++i) if (!std::isdigit((unsigned char)name[i])) return std::string{};
+        return name.substr(dot);
+    };
+    auto bound = [&](const std::string& name) { return vertexBuffers.empty() || vertexBuffers.count(name) > 0; };
+    for (auto& [name, r] : res) {
+        auto suffix = variant(name); auto base = name.substr(0, name.size() - suffix.size());
+        if (r.stride == 40 && ends(base, "Position") && bound(name))
+            components.push_back({base.substr(0, base.size() - 8), name, {}, suffix});
+    }
+    if (components.empty())          // Unconventional names: the first bound stride-40 buffer.
         for (auto& [name, r] : res)
-            if (r.stride == 40) { components.push_back({{}, name, {}}); break; }
+            if (r.stride == 40 && bound(name)) { components.push_back({{}, name, {}, variant(name)}); break; }
     if (components.empty()) { std::printf("[gimi] %s: no stride-40 position buffer\n", iniPath.c_str()); return model; }
 
     for (auto& c : components) {
@@ -653,8 +730,8 @@ ImportedModel loadGimi(const std::string& iniPath) {
             auto data = readAll(r.filename); if (data.size() / size_t(r.stride) != c.count) return false;
             tb = std::move(data); ts = r.stride; c.texcoord = name; return true;
         };
-        if (!(res.count(c.name + "Texcoord") && tryTex(c.name + "Texcoord")))
-            for (auto& [name, r] : res) if (name != c.position && tryTex(name)) break;
+        if (!(res.count(c.name + "Texcoord" + c.suffix) && tryTex(c.name + "Texcoord" + c.suffix)))
+            for (auto& [name, r] : res) if (name != c.position && bound(name) && variant(name) == c.suffix && tryTex(name)) break;
         c.base = uint32_t(model.mesh.vertices.size());
         model.mesh.vertices.resize(c.base + c.count);
         for (size_t i = 0; i < c.count; ++i) {
@@ -670,12 +747,14 @@ ImportedModel loadGimi(const std::string& iniPath) {
 
     // One surface per drawn part; its IB indexes the shared vertices of its component.
     for (const auto& part : parts) {
-        auto itIb = res.find(part.ib); auto itTex = res.find(part.diffuse);
-        auto itLm = res.find(part.lightmap);
+        std::string diffuse, lightmap;
+        pickTextures(part, diffuse, lightmap);
+        auto itIb = res.find(part.ib); auto itTex = res.find(diffuse);
+        auto itLm = res.find(lightmap);
         if (itIb == res.end()) continue;
         const Component* owner = &components.front();
         for (auto& c : components)
-            if (!c.name.empty() && part.ib.rfind(c.name, 0) == 0 && c.name.size() >= owner->name.size()) owner = &c;
+            if (!c.name.empty() && part.ib.rfind(c.name, 0) == 0 && variant(part.ib) == c.suffix && c.name.size() >= owner->name.size()) owner = &c;
         std::vector<uint8_t> ib = readAll(itIb->second.filename);
         bool narrow = itIb->second.format.find("R16") != std::string::npos;
         size_t width = narrow ? 2 : 4, tris = ib.size() / (width * 3);
