@@ -1,9 +1,11 @@
 """Engine settings file across Studio restarts (Vulkan).
 
 Run 1 installs and enables the Minecraft NBT importer (it goes to the engine plugin
-folder), switches to the assets panel and moves the window, then closes.
+folder), switches to the assets panel, folds the 画面 navigation group and moves the
+window, then closes.
 Run 2 starts without --project: the last project reopens, the window comes back where
-it was, and the plugin is enabled again on its own, so an .nbt imports directly.
+it was with the group still folded (a menu jump to one of its pages unfolds it), and
+the plugin is enabled again on its own, so an .nbt imports directly.
 Run 3 opens another project: the engine plugin is listed and restored there too; it is
 disabled, and run 3's close writes that down.
 """
@@ -60,11 +62,18 @@ def main():
         wait(p, lambda: file.exists() and 'MinecraftNbt.rmeplugin' in file.read_text(encoding='utf-8'), 'enabled plugin written down')
         time.sleep(.5); assert '已启用' in names(box)[index], names(box)
         click(gui, 104)                                     # assets panel
+        # Group headers fold their pages: fold 画面 (spectrum 111, optics 113).
+        spectrum = u.GetDlgItem(gui, 111)
+        assert u.IsWindowVisible(spectrum) and u.IsWindowVisible(u.GetDlgItem(gui, 2242)), 'header and pages shown'
+        click(gui, 2242); wait(p, lambda: '[gui-nav] group=2 collapsed=1' in read(), 'fold 画面')
+        assert not u.IsWindowVisible(spectrum) and not u.IsWindowVisible(u.GetDlgItem(gui, 113)), 'folded pages hidden'
+        click(gui, 2241); click(gui, 2241)                    # fold and unfold 资产 again
+        assert u.IsWindowVisible(u.GetDlgItem(gui, 104)), 'unfolded pages shown'
         u.SetWindowPos(shell, None, 60, 40, 1500, 900, 0x14); time.sleep(.5)
         moved = rect(shell)
         close(p, shell, read)
         text = file.read_text(encoding='utf-8')
-        assert 'project "' in text and '第一个项目' in text and 'panel 3' in text and 'backend vulkan' in text, text
+        assert 'project "' in text and '第一个项目' in text and 'panel 3' in text and 'backend vulkan' in text and 'navgroups 4' in text, text
         assert f'window {moved[0]} {moved[1]} {moved[2]} {moved[3]} normal' in text, (moved, text)
 
         # ---- run 2: no project argument ----
@@ -74,6 +83,9 @@ def main():
         assert '[settings] restore plugin=Minecraft NBT' in read()
         assert rect(shell) == moved, (rect(shell), moved)
         assert u.IsWindowVisible(panels['assets']), 'assets panel selected again'
+        assert not u.IsWindowVisible(u.GetDlgItem(gui, 111)), 'folded group remembered'
+        # Opening a page of a folded group (menu 工具面板 > 渲染光谱) unfolds it.
+        u.PostMessageW(shell, 0x111, 111, 0); wait(p, lambda: u.IsWindowVisible(u.GetDlgItem(gui, 111)), 'menu unfolds the group')
         click(gui, 104); write(panels['assets'], 601, nbt); click(panels['assets'], 603)
         wait(p, lambda: '[plugin-import] plugin=Minecraft NBT' in read(), 'import with the remembered plugin')
         close(p, shell, read)

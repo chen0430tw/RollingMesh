@@ -164,24 +164,29 @@ OrbitCamera::OrbitCamera(CameraState s) : state_(s), initial_(s)
     valid(s);
 }
 void OrbitCamera::restore(CameraState s){valid(s);state_=initial_=s;}
+void OrbitCamera::set(CameraState s){valid(s);state_=s;}
 Vec3 OrbitCamera::eye() const
 {
     auto &s = state_;
-    return s.target + Vec3{std::sin(s.yaw) * s.distance * std::cos(s.pitch), s.distance * std::sin(s.pitch),
-                           std::cos(s.yaw) * s.distance * std::cos(s.pitch)};
+    float p = pitch(), y = yaw();
+    return s.target + Vec3{std::sin(y) * s.distance * std::cos(p), s.distance * std::sin(p),
+                           std::cos(y) * s.distance * std::cos(p)};
 }
 void OrbitCamera::rotate(float dx, float dy)
 {
     if (!std::isfinite(dx) || !std::isfinite(dy))
         return;
-    state_.yaw = std::remainder(state_.yaw - dx * .006f, 2 * pi);
-    state_.pitch = std::clamp(state_.pitch + dy * .006f, -limit, limit);
+    if (!yawLocked_)
+        state_.yaw = std::remainder(state_.yaw - dx * .006f, 2 * pi);
+    if (lockedPitch_ < 0)
+        state_.pitch = std::clamp(state_.pitch + dy * .006f, -limit, limit);
 }
 void OrbitCamera::pan(float dx, float dy, unsigned height)
 {
     if (!height || !std::isfinite(dx) || !std::isfinite(dy))
         return;
-    auto forward = normalize(state_.target - eye()), right = normalize(cross(forward, {0, 1, 0})),
+    // Right comes from the yaw, so panning also works when looking straight down.
+    auto forward = normalize(state_.target - eye()), right = Vec3{std::cos(yaw()), 0, -std::sin(yaw())},
          up = normalize(cross(right, forward));
     float s = 2 * state_.distance * std::tan(state_.fov * .5f) / height;
     auto v = state_.target + right * (-dx * s) + up * (dy * s);
@@ -199,8 +204,10 @@ void OrbitCamera::zoom(float steps)
 void OrbitCamera::keys(float horizontal, float vertical, float dolly, float dt)
 {
     dt = std::clamp(dt, 0.f, .1f);
-    state_.yaw = std::remainder(state_.yaw + horizontal * dt, 2 * pi);
-    state_.pitch = std::clamp(state_.pitch + vertical * dt, -limit, limit);
+    if (!yawLocked_)
+        state_.yaw = std::remainder(state_.yaw + horizontal * dt, 2 * pi);
+    if (lockedPitch_ < 0)
+        state_.pitch = std::clamp(state_.pitch + vertical * dt, -limit, limit);
     zoom(dolly * dt * 8);
 }
 

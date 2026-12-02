@@ -18,6 +18,7 @@ struct Statement {
     If,      // a: variable, b: operator, value, target: label
     Wait,    // seconds
     Sound,   // a: path
+    Music,   // a: path (empty stops), b: "bgm" or "ambient", value: volume 0..1
     End
   } kind;
   std::string a, b, target;
@@ -36,7 +37,7 @@ struct Script {
   // labels and missing picture or sound files.
   static Script parse(const std::string &text, const std::string &file);
   static Script load(const std::string &file);
-  // Every picture and sound the script uses, as absolute paths.
+  // Every picture, sound and music file the script uses, as absolute paths.
   std::vector<std::string> references() const;
 };
 // What the player sees right now.
@@ -67,6 +68,14 @@ public:
   // Bumped on every change to the view, so drawing can be cached.
   uint64_t revision() const { return revision_; }
   std::vector<std::string> takeSounds();
+  // bgm / ambient commands since the last call: channel 0 music, 1 ambience; an empty
+  // path stops that channel.
+  struct MusicCue {
+    unsigned channel = 0;
+    std::string path;
+    double volume = 1;
+  };
+  std::vector<MusicCue> takeMusic();
   const std::map<std::string, double> &variables() const { return variables_; }
   // Spoken lines so far: speaker, text.
   const std::vector<std::pair<std::string, std::string>> &history() const {
@@ -84,6 +93,7 @@ private:
   uint64_t revision_ = 1;
   std::map<std::string, double> variables_;
   std::vector<std::string> sounds_;
+  std::vector<MusicCue> music_;
   std::vector<std::pair<std::string, std::string>> history_;
 };
 // A starting script that shows the language; nothing outside the file is needed.

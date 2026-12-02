@@ -61,7 +61,12 @@ inline Sections sections(const ProjectDocument &d) {
                         << std::quoted(d.gameplayAssembly)
                         << d.locomotionClips[0] << ' ' << d.locomotionClips[1]
                         << ' ' << d.locomotionClips[2] << std::quoted(d.avgScript)
-                        << d.avgEnabled << std::quoted(d.menuDesign);
+                        << d.avgEnabled << std::quoted(d.menuDesign) << ' '
+                        << d.stack.enabled << ' ' << d.stack.voxel << ' ' << d.stack.maxSize
+                        << ' ' << d.stack.shade << ' ' << d.stack.pitchDegrees << ' ' << d.stack.sideScroll
+                        << std::quoted(d.audio.bgm) << d.audio.bgmVolume << ' ' << d.audio.bgmLoop << std::quoted(d.audio.ambient)
+                        << d.audio.ambientVolume << std::quoted(d.audio.jump) << std::quoted(d.audio.footstep)
+                        << std::quoted(d.audio.menu) << d.audio.effectsVolume;
   Sections result;
   for (size_t i = 0; i < out.size(); ++i)
     result[i] = out[i].str();
@@ -98,6 +103,8 @@ inline void copySection(Section s, const ProjectDocument &from,
     to.avgScript = from.avgScript;
     to.avgEnabled = from.avgEnabled;
     to.menuDesign = from.menuDesign;
+    to.stack = from.stack;
+    to.audio = from.audio;
     break;
   case Section::Count: break;
   }

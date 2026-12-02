@@ -46,6 +46,26 @@ int main(){
     check(audio.stopVoice(voice)&&!audio.voicePlaying(voice)&&!audio.stopVoice(voice),"stopped handles reject further use");
     auto old=audio.playSpatialFile(path);audio.render(pcm.data(),48000);audio.collectVoices();check(!audio.voicePlaying(old),"completed one-shot voices are reclaimed");
     auto fresh=audio.playSpatialFile(path);check(fresh&&fresh!=old,"voice IDs are not reused after natural completion");audio.stopAllSpatial();check(!audio.voicePlaying(fresh),"scene stop releases all spatial voices");
+    // Background music: streamed, looping, untouched by stopAllSpatial, replaced or stopped on request.
+    auto energyOf=[&](size_t frames){double e=0;for(size_t i=0;i<frames*2;++i)e+=double(pcm[i])*pcm[i];return e;};
+    check(!audio.playMusic("rme_missing_music.wav"),"missing music file fails cleanly");
+    check(audio.playMusic(path,1,true,0)&&audio.musicPlaying()&&audio.musicPath()==path,"music starts");
+    for(int i=0;i<4;++i)audio.render(pcm.data(),24000);
+    check(audio.musicPlaying()&&energyOf(24000)>.01,"looping music keeps playing past the end of the file");
+    audio.stopAllSpatial();audio.render(pcm.data(),4096);check(audio.musicPlaying()&&energyOf(4096)>.001,"stopping scene voices leaves the music");
+    check(audio.playMusic(path,.5f,true)&&audio.musicPlaying(),"the same track only takes the new volume");
+    audio.setMusicVolume(0);audio.render(pcm.data(),4096);check(energyOf(4096)<1e-8,"music volume reaches the mix");
+    // Music keeps its own level under a low master volume; master 0 still mutes everything.
+    audio.setMusicVolume(1);audio.setVolume(.25f);audio.render(pcm.data(),4096);double quietMaster=energyOf(4096);
+    audio.setVolume(1);audio.render(pcm.data(),4096);double fullMaster=energyOf(4096);
+    check(quietMaster>fullMaster*.8&&quietMaster<fullMaster*1.25,"music level does not drop with the master volume");
+    audio.setVolume(0);audio.render(pcm.data(),4096);check(energyOf(4096)<1e-8,"master volume 0 mutes the music too");audio.setVolume(1);
+    audio.stopMusic();audio.render(pcm.data(),4096);check(!audio.musicPlaying()&&audio.musicPath().empty()&&energyOf(4096)<1e-8,"stopped music is silent");
+    // A second channel for ambience runs beside the music with its own volume.
+    check(audio.playMusic(path,1,true,0,rme::AudioSystem::MusicBgm)&&audio.playMusic(path,.5f,true,0,rme::AudioSystem::MusicAmbient)&&audio.musicPlaying(rme::AudioSystem::MusicAmbient),"ambient channel plays beside the music");
+    audio.stopMusic(rme::AudioSystem::MusicBgm);audio.render(pcm.data(),4096);check(!audio.musicPlaying()&&audio.musicPlaying(rme::AudioSystem::MusicAmbient)&&energyOf(4096)>.001,"stopping the music leaves the ambience");
+    audio.stopMusic(rme::AudioSystem::MusicAmbient);check(!audio.playMusic(path,1,true,0,7),"unknown channel is rejected");
+    check(audio.playMusic(path,1,false,0),"one-shot music");for(int i=0;i<4;++i)audio.render(pcm.data(),24000);check(!audio.musicPlaying(),"non-looping music ends");
     audio.shutdown();check(!audio.active()&&!audio.render(pcm.data(),64),"shutdown releases engine and rejects render");
     check(audio.initialize(false),"audio can initialize again after shutdown");
     return failures?1:0;

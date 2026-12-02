@@ -3,6 +3,8 @@
 #include "rme/editor/Placement.hpp"
 #include "rme/render/ParticleField.hpp"
 #include "rme/render/RenderingSpectrum.hpp"
+#include "rme/stack/SpriteStack.hpp"
+#include "rme/editor/ProjectDocument.hpp"
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -17,6 +19,7 @@ struct Layout {
   std::array<int, 4> window{}; // x, y, width, height of the restored window; width 0 = default
   bool maximized = false, panelsCollapsed = false;
   int panel = -1;              // tool panel page, -1 = default
+  int collapsedGroups = 0;     // bit g set: navigation group g (场景, 资产, 画面, 项目) is folded
 };
 struct Options {
   bool enabled = false, report = false, integrated = true;
@@ -49,6 +52,11 @@ enum class ActionType {
   DisablePlugin,
   InstallPlugin,
   RemovePlugin,
+  ApplyStack,      // values: enabled, voxel, maxSize, shade, pitch, side-scroll
+  ExportStack,     // text: PNG path; bakes the selected objects together
+  ApplyAudio,      // arguments: bgm, ambient, jump, footstep, menu; values: bgm volume, loop, ambient volume, effects volume
+  PreviewMusic,    // text: file, value: volume, second: channel (0 music, 1 ambience)
+  StopPreview,
   SelectObjects,
   SelectRegion,
   ApplyPlacement,
@@ -145,6 +153,8 @@ public:
   void gameplay(const std::string& character,const std::string& assembly,const std::array<int,3>& clips);
   void playState(bool playing);
   void avg(const std::string &script, bool enabled);
+  void stack(const stack::Options &);
+  void audio(const editor::ProjectAudio &);
   // RME_UI text of the designed menus (empty: none).
   void menus(const std::string &design);
   void exportBusy(bool busy);
@@ -340,6 +350,32 @@ enum Control : unsigned {
   MenuButtonDown = 1836,
   MenuApply = 1837,
   MenuDefaults = 1838,
+  StackEnabled = 1840,
+  StackVoxel = 1841,
+  StackMaxSize = 1842,
+  StackShade = 1843,
+  StackPitch = 1844,
+  StackApply = 1845,
+  StackExport = 1846,
+  StackSide = 1847,
+  BgmPath = 1850,
+  BrowseBgm = 1851,
+  BgmVolume = 1852,
+  BgmLoop = 1853,
+  AmbientPath = 1854,
+  BrowseAmbient = 1855,
+  AmbientVolume = 1856,
+  JumpSound = 1857,
+  BrowseJump = 1858,
+  StepSound = 1859,
+  BrowseStep = 1860,
+  MenuSound = 1861,
+  BrowseMenuSound = 1862,
+  EffectsVolume = 1863,
+  AudioApply = 1864,
+  PreviewBgm = 1865,
+  PreviewAmbient = 1866,
+  StopAudioPreview = 1867,
   SpectrumTab = 111,
   SpectrumMode = 1400,
   SpectrumEnabled = 1401,
@@ -424,7 +460,9 @@ enum Control : unsigned {
   DockPreview = 2230,
   DockPreviewText = 2231,
   AddPrimitiveFirst = 2220, // one command per editor::primitiveNames entry
-  AddPrimitiveLast = 2225
+  AddPrimitiveLast = 2225,
+  NavGroupFirst = 2240,     // the four navigation group headers: click to fold / unfold
+  NavGroupLast = 2243
 };
 void registerProjectFiles();
 } // namespace rme::gui

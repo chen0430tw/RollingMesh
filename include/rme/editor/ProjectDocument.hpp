@@ -1,10 +1,21 @@
 #pragma once
 #include "rme/editor/Placement.hpp"
+#include "rme/stack/SpriteStack.hpp"
 #include "rme/platform/OrbitCamera.hpp"
 #include "rme/render/ParticleField.hpp"
 #include "rme/render/RenderingSpectrum.hpp"
 #include "rme/runtime/AssetStream.hpp"
 namespace rme::editor {
+// Music and sound effects of a playable project (version 6). Paths are absolute in
+// memory and relative to the project file on disk; empty means none.
+struct ProjectAudio {
+  std::string bgm, ambient;               // looping background music and ambience
+  std::string jump, footstep, menu;       // one-shot effects: jump, each step, menu / choice clicks
+  float bgmVolume = .8f, ambientVolume = .6f, effectsVolume = 1;
+  bool bgmLoop = true;
+  void validate() const;                  // volumes 0..1
+  bool operator==(const ProjectAudio &) const = default;
+};
 struct ProjectDocument {
   std::string root, scene, activeMotion, activePose;
   // Optional playable-character settings. Version 1..3 projects use defaults.
@@ -15,6 +26,9 @@ struct ProjectDocument {
   bool avgEnabled = false;
   // Title and Esc menus as RME_UI text with absolute paths; empty for none.
   std::string menuDesign;
+  // 2.5D sprite-stack mode (version 6).
+  stack::Options stack;
+  ProjectAudio audio;
   stream::Options streaming;
   std::vector<Object> objects;
   std::vector<uint64_t> selection;

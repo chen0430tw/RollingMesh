@@ -144,6 +144,7 @@ void game(const editor::ProjectDocument&source,const Options&options){
     auto doc=source;SceneDocument scene;require(readSceneDocument(doc.scene,scene),"cannot parse source scene");Assets assets;assets.legacyDirectory=root/"vulkan";
     auto add=[&](const std::string&file){if(!file.empty())assets.add(fromUtf8(file));};
     if(!doc.menuDesign.empty())for(auto&file:avg::MenuDesign::parse(doc.menuDesign,"").references())add(file);
+    for(auto*p:{&doc.audio.bgm,&doc.audio.ambient,&doc.audio.jump,&doc.audio.footstep,&doc.audio.menu})add(*p);
     add(doc.character);add(doc.avgScript);add(doc.activeMotion);add(doc.activePose);add(doc.gameplayAssembly);
     auto itemFiles=[&](SceneItem&item){if(item.type!=SceneItemType::Box){if(fromUtf8(item.asset).is_relative())item.asset=utf8(canonicalPath(root/"vulkan"/fromUtf8(item.asset)));add(item.asset);}if(!item.texture.empty()){if(fromUtf8(item.texture).is_relative())item.texture=utf8(canonicalPath(root/"vulkan"/fromUtf8(item.texture)));add(item.texture);}};
     for(auto&item:scene.items)itemFiles(item);
@@ -177,6 +178,7 @@ void game(const editor::ProjectDocument&source,const Options&options){
     for(auto&item:scene.items)rewriteItem(item);
     for(auto&object:doc.objects){mapped(object.source);mapped(object.motion);if(object.material)mapped(object.material->texture);if(object.import){mapped(object.import->asset);mapped(object.import->texture);}}
     if(!doc.menuDesign.empty()){auto menus=avg::MenuDesign::parse(doc.menuDesign,"");for(auto*screen:{&menus.title,&menus.pause})mapped(screen->background);doc.menuDesign=menus.save("");}
+    for(auto*p:{&doc.audio.bgm,&doc.audio.ambient,&doc.audio.jump,&doc.audio.footstep,&doc.audio.menu})mapped(*p);
     mapped(doc.avgScript);mapped(doc.character);mapped(doc.activeMotion);mapped(doc.activePose);mapped(doc.gameplayAssembly);doc.root=utf8(stage/"content");doc.scene=utf8(stage/"content/scenes/main.rmscene");
     require(saveSceneDocument(doc.scene,scene),"cannot cook scene");require(saveSceneDocument(utf8(stage/"content/scenes/network.rmscene"),network),"cannot cook network world");
     require(!online||network.items.size()<=1024,"network collision budget exceeds 1024 boxes");

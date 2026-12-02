@@ -36,6 +36,13 @@ struct AudioSystem::Impl {
     struct Voice{ma_sound sound{};bool ready=false;~Voice(){if(ready)ma_sound_uninit(&sound);}};
     std::map<AudioVoice,std::unique_ptr<Voice>> voices;AudioVoice nextVoice=1;bool paused=false;
     Cue click,success;
+    struct Music{ma_sound sound{};bool ready=false;std::string path;float volume=1;~Music(){if(ready)ma_sound_uninit(&sound);}};
+    // The engine volume (master) is kept low for the built-in cues and the scene voices;
+    // music plays at the volume the project asks for, so its gain undoes the master.
+    float master=.25f;
+    float musicGain(float volume)const{return master>0?volume/master:0.f;}
+    void applyMusicVolumes(){for(auto&m:music)if(m)ma_sound_set_volume(&m->sound,musicGain(m->volume));}
+    std::unique_ptr<Music> music[MusicChannels];
     bool initCue(Cue& cue,float frequency,float duration,bool chord) {
         cue.samples.resize(size_t(duration*48000));
         for(size_t i=0;i<cue.samples.size();++i) {
@@ -66,16 +73,16 @@ bool AudioSystem::initialize(bool device) {
     auto config=ma_engine_config_init();config.channels=2;config.sampleRate=48000;config.noDevice=device?MA_FALSE:MA_TRUE;
     auto result=ma_engine_init(&config,&p.engine);
     if(result!=MA_SUCCESS){std::printf("[audio] initialization unavailable (%d); continuing silently\n",int(result));return false;}
-    p.ready=true;p.device=device;p.paused=false;ma_engine_set_volume(&p.engine,.25f);
+    p.ready=true;p.device=device;p.paused=false;p.master=.25f;ma_engine_set_volume(&p.engine,p.master);
     if(!p.initCue(p.click,880,.06f,false)||!p.initCue(p.success,660,.35f,true)){shutdown();return false;}
     std::printf("[audio] %s ready: 48 kHz stereo\n",device?"WASAPI":"offline mixer");return true;
 }
 void AudioSystem::shutdown() {
     auto& p=*impl_;if(!p.ready)return;
-    ma_engine_stop(&p.engine);p.voices.clear();p.paused=false;p.release(p.click);p.release(p.success);ma_engine_uninit(&p.engine);p.ready=false;
+    ma_engine_stop(&p.engine);p.voices.clear();for(auto&m:p.music)m.reset();p.paused=false;p.release(p.click);p.release(p.success);ma_engine_uninit(&p.engine);p.ready=false;
 }
 bool AudioSystem::active()const{return impl_->ready;}
-void AudioSystem::setVolume(float volume){if(active()&&std::isfinite(volume))ma_engine_set_volume(&impl_->engine,std::clamp(volume,0.0f,1.0f));}
+void AudioSystem::setVolume(float volume){if(active()&&std::isfinite(volume)){impl_->master=std::clamp(volume,0.0f,1.0f);ma_engine_set_volume(&impl_->engine,impl_->master);impl_->applyMusicVolumes();}}
 void AudioSystem::playClick(){impl_->play(impl_->click);}
 void AudioSystem::playSuccess(){impl_->play(impl_->success);}
 bool AudioSystem::playFile(const std::string& path){return active()&&ma_engine_play_sound(&impl_->engine,path.c_str(),nullptr)==MA_SUCCESS;}
@@ -103,6 +110,32 @@ bool AudioSystem::voicePlaying(AudioVoice id)const{auto found=impl_->voices.find
 bool AudioSystem::stopVoice(AudioVoice id){return impl_->voices.erase(id)!=0;}
 void AudioSystem::stopAllSpatial(){impl_->voices.clear();}
 void AudioSystem::collectVoices(){for(auto i=impl_->voices.begin();i!=impl_->voices.end();)if(ma_sound_at_end(&i->second->sound))i=impl_->voices.erase(i);else ++i;}
+bool AudioSystem::playMusic(const std::string&path,float volume,bool looping,float fade,unsigned channel){
+    if(!active()||channel>=MusicChannels||path.empty()||path.find('\0')!=std::string::npos||!std::isfinite(volume)||!std::isfinite(fade))return false;
+    volume=std::clamp(volume,0.f,1.f);
+    auto&m=impl_->music[channel];
+    if(m&&m->path==path&&ma_sound_is_playing(&m->sound)){m->volume=volume;ma_sound_set_volume(&m->sound,impl_->musicGain(volume));ma_sound_set_looping(&m->sound,looping?MA_TRUE:MA_FALSE);return true;}
+    // Streamed from disk on a device; the offline mixer runs faster than real time, so it
+    // decodes up front instead of outrunning the streaming thread.
+    auto next=std::make_unique<Impl::Music>();ma_result result;ma_uint32 flags=(impl_->device?MA_SOUND_FLAG_STREAM:MA_SOUND_FLAG_DECODE)|MA_SOUND_FLAG_NO_SPATIALIZATION;
+    try{
+#ifdef _WIN32
+        auto filename=std::filesystem::u8path(path);result=ma_sound_init_from_file_w(&impl_->engine,filename.c_str(),flags,nullptr,nullptr,&next->sound);
+#else
+        result=ma_sound_init_from_file(&impl_->engine,path.c_str(),flags,nullptr,nullptr,&next->sound);
+#endif
+    }catch(...){return false;}
+    if(result!=MA_SUCCESS)return false;
+    next->ready=true;next->path=path;ma_sound_set_looping(&next->sound,looping?MA_TRUE:MA_FALSE);
+    next->volume=volume;ma_sound_set_volume(&next->sound,impl_->musicGain(volume));
+    if(fade>0)ma_sound_set_fade_in_milliseconds(&next->sound,0,1,ma_uint64(std::clamp(fade,0.f,10.f)*1000));   // the fader is its own gain stage
+    if(ma_sound_start(&next->sound)!=MA_SUCCESS)return false;
+    m=std::move(next);return true;
+}
+void AudioSystem::stopMusic(unsigned channel){if(channel<MusicChannels)impl_->music[channel].reset();}
+bool AudioSystem::musicPlaying(unsigned channel)const{if(channel>=MusicChannels)return false;auto&m=impl_->music[channel];return active()&&m&&ma_sound_is_playing(&m->sound);}
+const std::string& AudioSystem::musicPath(unsigned channel)const{static const std::string none;if(channel>=MusicChannels)return none;auto&m=impl_->music[channel];return m&&ma_sound_is_playing(&m->sound)?m->path:none;}
+void AudioSystem::setMusicVolume(float volume,unsigned channel){if(channel>=MusicChannels)return;auto&m=impl_->music[channel];if(m&&std::isfinite(volume)){m->volume=std::clamp(volume,0.f,1.f);ma_sound_set_volume(&m->sound,impl_->musicGain(m->volume));}}
 void AudioSystem::setPaused(bool value){if(!active()||value==impl_->paused)return;if(impl_->device&&(value?ma_engine_stop(&impl_->engine):ma_engine_start(&impl_->engine))!=MA_SUCCESS)return;impl_->paused=value;}
 bool AudioSystem::paused()const{return impl_->paused;}
 

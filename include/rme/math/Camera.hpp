@@ -16,6 +16,10 @@ class Camera {
 public:
     Camera(Vec3 eye, Vec3 target, Vec3 up,
            float fovYRadians, float aspect, float zNear, float zFar);
+    // Orthographic: `height` world units fill the viewport vertically; zNear may be
+    // negative so geometry behind the eye along the view axis is kept.
+    static Camera orthographic(Vec3 eye, Vec3 target, Vec3 up,
+                               float height, float aspect, float zNear, float zFar);
 
     // Project a world-space point to screen-space (x, y) plus depth.
     //   x in [0, screenW]
@@ -39,6 +43,8 @@ public:
     float aspect() const { return aspect_; }
     float zNear() const { return zNear_; }
     float zFar()  const { return zFar_; }
+    float orthoHeight() const { return orthoHeight_; }   // 0 for a perspective camera
+    // For an orthographic camera fovY() is the angle that frames orthoHeight() at the target.
 
 private:
     Vec3 eye_;
@@ -48,6 +54,7 @@ private:
     float aspect_{};
     float zNear_{};
     float zFar_{};
+    float orthoHeight_{};
 
     // Cached view*proj as row-major 4x4 floats.
     // 64 bytes; rebuilt into a SimpleMath::Matrix inside project().

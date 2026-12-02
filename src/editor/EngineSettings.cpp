@@ -74,6 +74,8 @@ EngineSettings EngineSettings::load() {
       }
     } else if (key == "panel")
       ok = bool(row >> s.panel) && s.panel >= 0 && s.panel < 64;
+    else if (key == "navgroups")
+      ok = bool(row >> s.collapsedGroups) && s.collapsedGroups >= 0 && s.collapsedGroups < 16;
     else if (key == "panels") {
       std::string state;
       ok = bool(row >> state);
@@ -109,6 +111,8 @@ void EngineSettings::save() const {
   if (panel >= 0)
     out << "panel " << panel << '\n';
   out << "panels " << (panelsCollapsed ? "collapsed" : "shown") << '\n';
+  if (collapsedGroups)
+    out << "navgroups " << collapsedGroups << '\n';
   for (auto &p : enabledPlugins)
     out << "plugin " << std::quoted(p) << '\n';
   if (!writeTextAtomically(file(), out.str()))
