@@ -1,4 +1,5 @@
 #include "rme/anime/Timeline.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -96,6 +97,59 @@ int main() {
   check(sheet.find("帧,秒+帧,箱子,镜头,笑い") != std::string::npos, "timesheet heading");
   check(sheet.find("\n1,0+0,1,1,\n") != std::string::npos, "first row shows drawings 1");
   check(sheet.find("\n2,0+1,|,|,\n") != std::string::npos, "tween frames marked");
+
+  // タメ / ツメ: Tame lingers (below linear at mid-tween), Tsume runs ahead (above it).
+  check(ease(Ease::Tame, .5f) < .2f && ease(Ease::Tsume, .5f) > .8f, "tame / tsume curves");
+  check(easeFromName("tame") == Ease::Tame && std::string(easeName(Ease::Tsume)) == "tsume", "tame / tsume names");
+
+  // Per-track exposure: the camera on 1s, the box on 3s.
+  {
+    Timeline k;
+    k.frames = 30;
+    auto box = k.ensure("object:1", "box");
+    k.put(box, {0, Ease::Linear, {0, 0, 0, 0, 1}});
+    k.put(box, {29, Ease::Linear, {29, 0, 0, 0, 1}});
+    k.tracks[box].onN = 3;
+    check(near((*k.sample(k.tracks[box], 4))[0], 3), "track on 3s holds frame 3 at frame 4");
+    check(k.mixedExposure() && k.held(4) && !k.held(3), "held frames follow the track exposure");
+    auto cam2 = k.ensure("camera", "cam");
+    k.put(cam2, {0, Ease::Linear, {0, 0, 0, 0, 0, 5, 1}});
+    k.put(cam2, {29, Ease::Linear, {0, 0, 0, 1, 0, 5, 1}});
+    check(!k.held(4), "a track on 1s makes every frame new");
+    // Bake to held keys: every 3 frames, keeping the turning point of a there-and-back move.
+    k.put(box, {10, Ease::Linear, {10, 0, 0, 0, 1}});
+    k.put(box, {29, Ease::Linear, {0, 0, 0, 0, 1}});
+    auto n = k.bake(box, 4);
+    auto &baked = k.tracks[box].keys;
+    check(n == baked.size() && baked.front().ease == Ease::Hold && k.tracks[box].onN == 0, "bake gives held keys");
+    check(std::any_of(baked.begin(), baked.end(), [](auto &key) { return key.frame == 10; }), "bake keeps the extreme");
+    check(near((*k.sample(k.tracks[box], 13))[0], (*k.sample(k.tracks[box], 12))[0]), "baked motion holds between keys");
+    // 撮影 track drives the look; layers and 色指定 round trip in version 3.
+    auto photo = k.ensure("photo", "撮影");
+    k.put(photo, {0, Ease::Linear, {0, 0, 0}});
+    k.put(photo, {10, Ease::Linear, {2, .5f, 1}});
+    auto look = k.style(5);
+    check(near(look.glow, 1) && near(look.diffusion, .25f) && near(look.para, .5f), "photo track animates the look");
+    k.render.shadow = {.5f, .4f, .9f};
+    k.render.highlight = .7f;
+    k.render.ink = {.3f, 0, 0};
+    k.render.trace = .6f;
+    k.render.paraAngle = 45;
+    k.exportLayers = k.celsOver3d = true;
+    k.tracks[cam2].onN = 2;
+    auto again = parseTimeline(timelineText(k));
+    check(near(again.render.shadow[2], .9f) && near(again.render.highlight, .7f) && near(again.render.ink[0], .3f) &&
+              near(again.render.trace, .6f) && near(again.render.paraAngle, 45),
+          "look round trip");
+    check(again.exportLayers && again.celsOver3d && again.tracks[1].onN == 2, "layers and track exposure round trip");
+    // Version 2 files (no look lines, no track exposure) still read.
+    auto old = parseTimeline("rmetimeline 2\nfps 24 frames 10 on 2\nrender 1 1 1.5\nonion 0 2 2 3\nexport 0 0\n"
+                             "paper 1920 1080 0\ntracks 1\n\"cam\" \"camera\" 0 0 1\n 0 linear 0 0 0 0 0 5 1\n");
+    check(old.tracks.size() == 1 && old.tracks[0].onN == 0 && !old.exportLayers && near(old.render.threshold, .05f),
+          "version 2 still reads");
+    k.render.glow = 9;
+    check(throws([&] { k.validate(); }), "glow out of range rejected");
+  }
 
   t.frames = 0;
   check(throws([&] { t.validate(); }), "empty timeline rejected");

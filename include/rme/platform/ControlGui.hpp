@@ -109,7 +109,9 @@ enum class ActionType {
   AnimeMode2D,      // value = 1 hand-drawn cel mode, 0 3D
   AnimeExpose,      // text = cel layer, value = frame, second = drawing number (0 blank, -1 remove the exposure)
   AnimeLayer,       // text = layer name, extra = "add"
-  AnimeDrawn        // text = layer, value = drawing: the canvas changed a drawing (marks the project unsaved)
+  AnimeDrawn,       // text = layer, value = drawing: the canvas changed a drawing (marks the project unsaved)
+  AnimeLook         // values = shadow rgb, border, highlight, line rgb, colour trace, taper, inner lines,
+                    //          glow, diffusion, gradient, gradient rgb, gradient angle, export layers, cels over 3D
 };
 struct Action {
   ActionType type;
@@ -534,7 +536,36 @@ enum Control : unsigned {
   TlMode2D = 2287,
   MenuLanguageFirst = 2290, // 中文, English, 日本語
   MenuLanguageLast = 2292,
-  MenuCelImport = 2293      // RollingAnime: import an image as a drawing of the current cel layer
+  MenuCelImport = 2293,     // RollingAnime: import an image as a drawing of the current cel layer
+  // RollingAnime look row (色指定, lines, 撮影) under the timeline settings.
+  TlShadeColor = 2294,
+  TlThresholdLabel = 2295,
+  TlThreshold = 2296,
+  TlHighlightLabel = 2297,
+  TlHighlight = 2298,
+  TlInkColor = 2299,
+  TlTraceLabel = 2300,
+  TlTrace = 2301,
+  TlTaperLabel = 2302,
+  TlTaper = 2303,
+  TlInnerLabel = 2304,
+  TlInner = 2305,
+  TlLayers = 2306,
+  TlCelsOver = 2307,
+  TlGlowLabel = 2308,
+  TlGlow = 2309,
+  TlDiffusionLabel = 2310,
+  TlDiffusion = 2311,
+  TlParaLabel = 2312,
+  TlPara = 2313,
+  TlParaColor = 2314,
+  TlAngleLabel = 2315,
+  TlAngle = 2316,
+  TlLookApply = 2317,
+  TlPhotoKey = 2318,
+  TlShadeSwatch = 2319,
+  TlInkSwatch = 2320,
+  TlParaSwatch = 2321
 };
 // RME Studio registers .rmeproj; RollingAnime (anime = true) registers .raeproj.
 void registerProjectFiles(bool anime = false);

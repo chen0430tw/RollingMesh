@@ -3,6 +3,7 @@
 // Flash / Animate layers (keyframes + tweens), RETAS / Clip Studio timesheets
 // (frames exposed on 1s, 2s or 3s) and camera work. CPU only, so it is shared by
 // the editor window, the renderer loop and the tests.
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -10,8 +11,10 @@
 #include <vector>
 
 namespace rme::anime {
-// How the value travels from a key to the next one.
-enum class Ease : uint8_t { Hold, Linear, EaseIn, EaseOut, EaseInOut };
+// How the value travels from a key to the next one. Tame (タメ) lingers at the start and
+// then moves fast; Tsume (ツメ) packs the in-betweens towards the next key.
+enum class Ease : uint8_t { Hold, Linear, EaseIn, EaseOut, EaseInOut, Tame, Tsume };
+constexpr size_t easeCount = 7;
 const char *easeName(Ease);
 std::optional<Ease> easeFromName(std::string_view);
 float ease(Ease, float t);
@@ -28,9 +31,11 @@ struct Key {
 //   "light:<n>"     scene light n (0-based): x y z (direction when directional), r g b, intensity
 //   "cel:<layer>"   2D cel layer: drawing number exposed (0 = blank); always held, never tweened
 //   "camera2d"      2D camera work: pan x, pan y (paper pixels), zoom, rotation (degrees)
+//   "photo"         撮影 effects: glow (透過光), diffusion (ディフュージョン), gradient overlay (パラ)
 struct Track {
   std::string name, target;
   bool hidden = false, locked = false;
+  int onN = 0; // own exposure (1..4: on 1s..4s); 0 follows the timeline
   std::vector<Key> keys; // ascending frames, at most one per frame
 };
 size_t valueWidth(std::string_view target);
@@ -43,6 +48,19 @@ std::string celLayer(std::string_view target); // name after "cel:"
 struct RenderStyle {
   bool toon = true, outline = true;
   float outlineWidth = 1.5f; // pixels at 1080p
+  // 色指定: colour the shaded side takes (times the surface colour), where the light/shadow
+  // border sits (-1..1 on N·L) and how strong the hard highlight is.
+  std::array<float, 3> shadow{.62f, .56f, .78f};
+  float threshold = .05f, highlight = 0;
+  // Lines: colour, how much each line takes the colour of its own surface (色トレス), how much
+  // nearer lines get thicker (0..1) and how strong the inner lines (creases) are (0..2).
+  std::array<float, 3> ink{.02f, .015f, .025f};
+  float trace = .25f, taper = .5f, inner = 1;
+  // 撮影: glow on bright parts, overall soft diffusion, gradient overlay of paraColor
+  // coming from paraAngle degrees (0 = from the top).
+  float glow = 0, diffusion = 0, para = 0;
+  std::array<float, 3> paraColor{1, .72f, .5f};
+  float paraAngle = 0;
 };
 // Ghosts of animated objects before (blue) and after (green) the current frame.
 struct Onion {
@@ -59,6 +77,8 @@ struct Timeline {
   int exportWidth = 0, exportHeight = 0;      // 0 = the viewport (3D) or the paper (2D)
   bool mode2d = false;                        // hand-drawn cel mode
   int paperWidth = 1920, paperHeight = 1080;  // 2D drawing paper
+  bool exportLayers = false;                  // also export colour / line / cel layers as transparent PNGs
+  bool celsOver3d = false;                    // 3D mode: cel layers composited over the 3D picture
 
   int find(std::string_view target) const;
   // Index of the track for target, made (with name) when missing.
@@ -69,6 +89,19 @@ struct Timeline {
   bool setEase(size_t track, int frame, Ease);
   // Frame actually shown for frame under the 1s/2s/3s exposure.
   int exposed(int frame) const;
+  // The same for one track (its own exposure when it has one).
+  int exposed(const Track &, int frame) const;
+  int exposure(const Track &t) const { return t.onN > 0 ? t.onN : onN; }
+  // Some track is exposed on other numbers than the timeline.
+  bool mixedExposure() const;
+  // Frame looks exactly like frame - 1: no track exposes a new drawing on it. (Anything else
+  // following the timeline clock, such as an MMD motion, goes by `exposed`.)
+  bool held(int frame) const;
+  // Look at frame: the render style with the "photo" track applied.
+  RenderStyle style(double frame) const;
+  // Turns the tweened motion of track into held keys every `step` frames (コマ打ち), keeping
+  // the original keys and every turning point (extreme) of the motion. Returns the key count.
+  size_t bake(size_t track, int step);
   double seconds(double frame) const { return frame / fps; }
   // Value of track at frame (exposure applied); empty without keys.
   std::optional<std::vector<float>> sample(const Track &, double frame) const;

@@ -493,3 +493,28 @@ RME Studio\nRollingMesh Engine\n场景、资产、动画、光照、脚本、游
 打开 RollingAnime 项目	Open RollingAnime project	RollingAnime プロジェクトを開く
 RollingAnime 项目 (*.raeproj)\0*.raeproj\0RME 项目 (*.rmeproj)\0*.rmeproj\0\0	RollingAnime project (*.raeproj)\0*.raeproj\0RME project (*.rmeproj)\0*.rmeproj\0\0	RollingAnime プロジェクト (*.raeproj)\0*.raeproj\0RME プロジェクト (*.rmeproj)\0*.rmeproj\0\0
 笔画	stroke	ストローク
+影色…	Shadow colour…	影色…
+明暗交界	Shadow edge	明暗境界
+高光	Highlight	ハイライト量
+线色…	Line colour…	線色…
+色トレス	Colour trace	色トレス
+远近粗细	Depth weight	遠近の強弱
+内线	Inner lines	内側の線
+分层导出	Export layers	レイヤー書き出し
+2D 叠在 3D 上	2D over 3D	3D の上に 2D
+透过光	Glow	透過光
+柔光	Diffusion	ディフュージョン
+渐变	Gradient	パラ
+渐变色…	Gradient colour…	パラ色…
+角度	Angle	角度
+应用风格	Apply look	ルックを適用
+撮影关键帧	Photo key	撮影キー
+タメ	Tame	タメ
+ツメ	Tsume	ツメ
+タメ（蓄势后快出）	Tame (hold, then fast)	タメ（溜めてから速く）
+ツメ（向下一关键帧收紧）	Tsume (pack towards next key)	ツメ（次のキーへ詰める）
+跟随时间轴	Follow the timeline	タイムラインに従う
+本轨道一拍几	Exposure of this track	このトラックのコマ打ち
+转为作画式定格关键帧（コマ打ち）	Convert to held drawings (on Ns)	作画風の止めキーに変換（コマ打ち）
+分层导出（颜色 / 线条 / 赛璐璐层）	Export layers (colour / line / cels)	レイヤー書き出し（色 / 線 / セル）
+撮影关键帧（透过光 / 柔光 / 渐变）	Photo key (glow / diffusion / gradient)	撮影キー（透過光 / ディフュージョン / パラ）

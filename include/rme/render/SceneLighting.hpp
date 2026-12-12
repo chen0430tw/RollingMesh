@@ -38,6 +38,9 @@ static_assert(sizeof(LightData) == 400);
 struct Lighting {
   float ambient = .12f;
   std::vector<Light> lights;
+  // RollingAnime 色指定 for cel shading, packed for the shader (both 0 = the plain toon look):
+  // toonShade = shadow colour as 8-bit r + g*256 + b*65536, toonShape = border and highlight.
+  float toonShade = 0, toonShape = 0;
   Lighting() {
     Light sun;
     sun.directional = true;
@@ -55,7 +58,7 @@ struct Lighting {
   LightData data() const {
     validate();
     LightData d;
-    d.counts = {float(lights.size()), ambient, 0, 0};
+    d.counts = {float(lights.size()), ambient, toonShade, toonShape};
     for (size_t i = 0; i < lights.size(); ++i) {
       auto &l = lights[i];
       auto &r = d.lights[i];
