@@ -6,7 +6,7 @@ namespace rme::editor {
 void createStudioProject(const std::string &file, const std::string &character) {
     namespace fs=std::filesystem;
     const auto path=fs::absolute(fromUtf8(file)).lexically_normal();
-    if(!projectFilename(file)||fs::exists(path))throw std::invalid_argument("请选择一个新的 .rmeproj 文件名");
+    if(!projectFilename(file)||fs::exists(path))throw std::invalid_argument("请选择一个新的 .rmeproj 或 .raeproj 文件名");
     const auto scene=path.parent_path()/"Scenes"/(path.stem().wstring()+L".rmscene");
     if(fs::exists(scene))throw std::invalid_argument("同名初始场景已存在，请选择其他项目名");
     if(!fs::is_regular_file(fromUtf8(character)))throw std::runtime_error("初始角色不存在，请先构建 rme_sample_game");

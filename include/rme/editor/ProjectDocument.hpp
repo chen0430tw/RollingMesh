@@ -18,6 +18,8 @@ struct ProjectAudio {
 };
 struct ProjectDocument {
   std::string root, scene, activeMotion, activePose;
+  // RollingAnime timeline text (anime::timelineText) for undo; kept in Anime/timeline.rmetl, not in the project file.
+  std::string animeTimeline;
   // Optional playable-character settings. Version 1..3 projects use defaults.
   std::string character, gameplayAssembly;
   std::array<int,3> locomotionClips{0,1,2};

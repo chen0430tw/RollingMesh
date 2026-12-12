@@ -1,0 +1,495 @@
+# RollingMesh / RollingAnime UI translations. One entry per line:
+#   Chinese<TAB>English<TAB>Japanese
+# Escapes (\n \t \0) are written as in C++ source. tools/gen_translations.py turns this file
+# into src/platform/Translations.inc; the Chinese text is the key the UI is written in.
+选色…	Pick color…	色を選択…
+RME Editor — 项目工作台	RME Editor — Project Workbench	RME Editor — プロジェクトワークベンチ
+场景	Scene	シーン
+资产	Assets	アセット
+画面	Image	画面
+项目	Project	プロジェクト
+引擎准备中…	Starting engine…	エンジン準備中…
+项目文件 .rmeproj	Project file .rmeproj	プロジェクトファイル .rmeproj
+打开项目	Open project	プロジェクトを開く
+保存项目	Save project	プロジェクトを保存
+另存为…	Save as…	名前を付けて保存…
+关联扩展名	Associate extension	拡張子を関連付け
+F8 显示／隐藏面板	F8 shows / hides the panels	F8 でパネルの表示／非表示
+浏览…	Browse…	参照…
+时间轴	Timeline	タイムライン
+▶ 播放	▶ Play	▶ 再生
+◆ 关键帧	◆ Key	◆ キー
+镜头关键帧	Camera key	カメラキー
+删除关键帧	Delete key	キーを削除
+保持	Hold	ホールド
+线性	Linear	リニア
+缓入	Ease in	イーズイン
+缓出	Ease out	イーズアウト
+缓入缓出	Ease in-out	イーズインアウト
+自动关键帧	Auto key	自動キー
+帧 1 / 120	Frame 1 / 120	フレーム 1 / 120
+帧率	FPS	フレームレート
+总帧数	Frames	総フレーム数
+逐帧（一拍一）	On 1s	1コマ打ち
+一拍二	On 2s	2コマ打ち
+一拍三	On 3s	3コマ打ち
+一拍四	On 4s	4コマ打ち
+应用	Apply	適用
+卡通着色	Toon shading	トゥーンシェード
+描边	Outline	輪郭線
+粗细	Width	太さ
+导出视频…	Export video…	動画を書き出し…
+导出律表…	Export X-sheet…	タイムシートを書き出し…
+MMD 表情	MMD morph	MMD 表情
+表情关键帧	Morph key	表情キー
+光源关键帧	Light key	ライトキー
+洋葱皮	Onion skin	オニオンスキン
+间隔	Spacing	間隔
+导出尺寸	Export size	書き出しサイズ
+2D 作画	2D drawing	2D 作画
+帧 	Frame 	フレーム
+ 秒 + 	 s + 	 秒 +
+ 帧	 f	 コマ
+■ 停止	■ Stop	■ 停止
+需要数字	 needs a number	 には数値が必要です
+洋葱皮间隔	Onion skin spacing	オニオンスキン間隔
+导出宽度	Export width	書き出し幅
+导出高度	Export height	書き出し高さ
+MP4 视频\0*.mp4\0	MP4 video\0*.mp4\0	MP4 動画\0*.mp4\0
+律表 CSV\0*.csv\0	X-sheet CSV\0*.csv\0	タイムシート CSV\0*.csv\0
+打开	Open	開く
+保存	Save	保存
+↶ 撤销	↶ Undo	↶ 元に戻す
+↷ 重做	↷ Redo	↷ やり直し
+▶ 游玩 (F4)	▶ Play (F4)	▶ プレイ (F4)
+暂停世界	Pause world	ワールド一時停止
+重置相机	Reset camera	カメラをリセット
+预览 (F7)	Preview (F7)	プレビュー (F7)
+C# 脚本	C# scripts	C# スクリプト
+收起面板 (F8)	Hide panels (F8)	パネルを隠す (F8)
+就绪	Ready	準備完了
+场景对象	Scene objects	シーンオブジェクト
+光源	Lights	ライト
+＋ 添加	＋ Add	＋ 追加
+输出	Output	出力
+导入…	Import…	読み込み…
+放入场景	Place in scene	シーンに配置
+设为人物	Set as character	キャラクターに設定
+移除	Remove	外す
+筛选资产	Filter assets	アセットを絞り込み
+场景对象  	Scene objects  	シーンオブジェクト
+ · 已选 	 · selected 	 · 選択
+：	: 	：
+撤销	Undo	元に戻す
+重做	Redo	やり直し
+展开面板 (F8)	Show panels (F8)	パネルを表示 (F8)
+RollingAnime — 动画与 3D 动漫编辑器	RollingAnime — Animation & 3D Anime Editor	RollingAnime — アニメーション・3D アニメエディター
+RME Studio — 场景与套装编辑器	RME Studio — Scene & Prefab Editor	RME Studio — シーン・プレハブエディター
+另存 RME 项目	Save RME project as	RME プロジェクトを別名保存
+打开 RME 项目	Open RME project	RME プロジェクトを開く
+RME 项目 (*.rmeproj)\0*.rmeproj\0\0	RME project (*.rmeproj)\0*.rmeproj\0\0	RME プロジェクト (*.rmeproj)\0*.rmeproj\0\0
+可导出 EXE 与资源目录；可选 ZIP。名称不含 .exe，输出须为新目录。	Exports an EXE with its resource folder, optionally zipped. The name has no .exe; the output must be a new folder.	EXE とリソースフォルダーを書き出します（ZIP も可）。名前に .exe は不要、出力先は新しいフォルダーにしてください。
+可导出客户端和独立 ENet 服务器；最多 32 玩家，默认本机测试。	Exports a client and a dedicated ENet server; up to 32 players, local test by default.	クライアントと専用 ENet サーバーを書き出します。最大 32 人、既定はローカルテスト。
+当前缺少 Android 运行时适配，尚不能生成 APK/AAB。	The Android runtime is not ported yet; APK/AAB cannot be built.	Android ランタイム未対応のため APK/AAB はまだ作れません。
+当前缺少 Apple 运行时适配，尚不能生成 IPA。	The Apple runtime is not ported yet; IPA cannot be built.	Apple ランタイム未対応のため IPA はまだ作れません。
+当前缺少 Xbox 平台适配与开发工具接入。	Xbox platform support and dev tools are not integrated yet.	Xbox プラットフォームと開発ツールは未対応です。
+当前缺少 PlayStation 平台适配与开发工具接入。	PlayStation platform support and dev tools are not integrated yet.	PlayStation プラットフォームと開発ツールは未対応です。
+当前缺少 Nintendo Switch 平台适配与开发工具接入。	Nintendo Switch platform support and dev tools are not integrated yet.	Nintendo Switch プラットフォームと開発ツールは未対応です。
+请选择目标	Choose a target	ターゲットを選択
+选择父目录（将建立以游戏名称命名的新目录）	Choose the parent folder (a new folder named after the game is created)	親フォルダーを選択（ゲーム名の新しいフォルダーが作られます）
+PNG 图片\0*.png\0	PNG image\0*.png\0	PNG 画像\0*.png\0
+游玩	Play	プレイ
+开始游玩 (F4)	Start playing (F4)	プレイ開始 (F4)
+游玩人物 GLB / VRM / PMX / OBJ 等（留空用示例）	Player character GLB / VRM / PMX / OBJ… (empty = sample)	プレイキャラクター GLB / VRM / PMX / OBJ など（空欄でサンプル）
+恢复默认人物	Default character	既定のキャラクター
+Gameplay 程序集 DLL（可留空）	Gameplay assembly DLL (optional)	Gameplay アセンブリ DLL（省略可）
+Idle 动作	Idle clip	待機モーション
+Walk 动作	Walk clip	歩きモーション
+Run 动作	Run clip	走りモーション
+应用游玩设置	Apply play settings	プレイ設定を適用
+停止游玩后恢复对象、相机与时间。应用设置后可保存到项目。	Stopping play restores objects, camera and time. Applied settings are saved with the project.	プレイ停止でオブジェクト・カメラ・時間が戻ります。適用した設定はプロジェクトに保存できます。
+音乐与音效	Music and sound	音楽と効果音
+背景音乐 BGM（WAV / FLAC / MP3）	Background music (WAV / FLAC / MP3)	BGM（WAV / FLAC / MP3）
+音量 0..1	Volume 0..1	音量 0..1
+循环播放	Loop	ループ再生
+环境音（循环，例如风声、雨声）	Ambience (looped, e.g. wind or rain)	環境音（ループ、風や雨など）
+跳跃音效	Jump sound	ジャンプ効果音
+脚步音效（每走一步）	Footstep sound (each step)	足音（一歩ごと）
+菜单 / 选项点击音效	Menu click sound	メニュー選択音
+音效音量 0..1	Effects volume 0..1	効果音音量 0..1
+应用音乐与音效	Apply music and sound	音楽と効果音を適用
+试听 BGM	Preview BGM	BGM を試聴
+试听环境音	Preview ambience	環境音を試聴
+停止试听	Stop preview	試聴を停止
+开始游玩时播放 BGM 与环境音，停止游玩时停下；音效在跳跃、走路和点选菜单时播放。随项目保存与导出。AVG 剧本可用 bgm / ambient / sound 命令切换。	BGM and ambience play while playing and stop with it; sounds play on jumps, steps and menu clicks. Saved and exported with the project; AVG scripts switch them with bgm / ambient / sound.	プレイ中は BGM と環境音が流れ、停止で止まります。効果音はジャンプ・歩行・メニュー選択で鳴ります。プロジェクトと一緒に保存・書き出しされ、AVG スクリプトでは bgm / ambient / sound で切り替えます。
+AVG / Galgame 剧本	AVG / visual novel script	AVG / ノベルスクリプト
+开始游玩时运行剧本（对话期间人物不移动）	Run the script when play starts (the character stays still during dialogue)	プレイ開始時にスクリプトを実行（会話中はキャラクターが動きません）
+新建示例剧本	New sample script	サンプルスクリプトを作成
+编辑剧本	Edit script	スクリプトを編集
+试玩剧本	Try script	スクリプトを試す
+点击、空格或回车继续，数字键或点击选项，按住 Ctrl 快进。剧本写法见 docs/AVG.md。	Click, Space or Enter continues; number keys or clicks pick choices; hold Ctrl to skip. See docs/AVG.md.	クリック・Space・Enter で進行、数字キーかクリックで選択、Ctrl 長押しで早送り。書き方は docs/AVG.md。
+主画面 / Esc 菜单（2D）	Title screen / Esc menu (2D)	タイトル画面 / Esc メニュー（2D）
+启用主画面	Title screen	タイトル画面を使う
+启用 Esc 菜单	Esc menu	Esc メニューを使う
+设计：主画面	Design: title screen	デザイン：タイトル画面
+设计：Esc 菜单	Design: Esc menu	デザイン：Esc メニュー
+2D 预览	2D preview	2D プレビュー
+标题	Title	タイトル
+副标题	Subtitle	サブタイトル
+背景图片（留空则显示游戏画面）	Background image (empty = game view)	背景画像（空欄でゲーム画面）
+遮罩 0..1	Dim 0..1	暗さ 0..1
+按钮靠左	Buttons on the left	ボタンを左寄せ
+添加	Add	追加
+删除	Delete	削除
+上移	Up	上へ
+下移	Down	下へ
+应用菜单	Apply menus	メニューを適用
+恢复默认设计	Default design	既定のデザイン
+2D 预览在视口显示所选画面，修改即时可见；应用后随项目保存与导出。游玩时先进主画面，Esc 打开菜单；方向键或鼠标选择。	2D preview shows the chosen screen in the viewport and updates live; applied designs are saved and exported. Play starts on the title screen, Esc opens the menu; arrows or the mouse select.	2D プレビューは選んだ画面をビューに表示し、変更は即座に反映されます。適用するとプロジェクトと一緒に保存・書き出しされます。プレイはタイトル画面から始まり、Esc でメニュー、矢印キーかマウスで選択します。
+世界时间	World time	ワールド時間
+时间倍率（0–8）	Time scale (0–8)	時間倍率（0–8）
+应用倍率	Apply scale	倍率を適用
+联机客户端的时间由服务器控制。相机与资源加载不随世界暂停。	Online clients follow the server's time. The camera and loading keep running while the world is paused.	オンラインのクライアントはサーバーの時間に従います。カメラと読み込みは一時停止中も動きます。
+视图	View	表示
+切换预览	Toggle preview	プレビュー切替
+2.5D 切片模式	2.5D slice mode	2.5D スライスモード
+启用 2.5D（俯视正交镜头 + 模型切片堆叠）	2.5D (top-down orthographic camera + stacked model slices)	2.5D を使う（見下ろし平行投影 + モデルのスライス積層）
+横向卷轴（侧视、沿纵深切片；游玩只能左右移动与跳跃）	Side-scrolling (side view, slices along depth; play moves left / right and jumps)	横スクロール（横から見て奥行き方向にスライス、プレイは左右移動とジャンプのみ）
+切片厚度（米）	Slice thickness (m)	スライス厚（m）
+最大分辨率	Max resolution	最大解像度
+底层亮度 0..1	Bottom brightness 0..1	最下層の明るさ 0..1
+俯角 0–90 度	Pitch 0–90°	俯角 0–90 度
+应用 2.5D 设置	Apply 2.5D settings	2.5D 設定を適用
+导出所选切片图…	Export selected slice sheet…	選択のスライス画像を書き出し…
+勾选或取消立即生效；改数字后点「应用」。每个模型沿高度切成若干层，逐层叠起，越低越暗。镜头固定俯角，只能水平旋转与缩放，关闭后回到原来的 3D 视角。导出把所选对象合成一张切片序列 PNG（底层在左）。	Checkboxes apply at once; after editing numbers press Apply. Each model is cut into height slices stacked up, darker towards the bottom. The camera keeps its pitch and only turns and zooms; turning 2.5D off returns to the 3D view. Export writes the selection as one slice-sequence PNG (bottom slice on the left).	チェックは即時反映、数値は変更後に「適用」。各モデルを高さ方向に切って積み重ね、下ほど暗くなります。カメラは俯角固定で水平回転とズームのみ、オフにすると元の 3D 視点に戻ります。書き出しは選択をスライス連番の PNG 1 枚にまとめます（最下層が左）。
+流送状态	Streaming status	ストリーミング状態
+资源加载状态	Loading status	読み込み状況
+加载半径	Load radius	読み込み半径
+卸载半径	Unload radius	解放半径
+应用加载范围	Apply ranges	範囲を適用
+使用 --stream 启用资产流送。大资源仍可能需要一次完整上传。	Start with --stream to stream assets. Large resources may still need one full upload.	--stream でアセットをストリーミングします。大きなリソースは一度全体のアップロードが必要な場合があります。
+会话状态	Session	セッション
+网络状态	Network status	ネットワーク状態
+服务器地址（host:port）	Server (host:port)	サーバー（host:port）
+加入服务器	Join server	サーバーに参加
+本机开房	Host here	ここでホスト
+断开／关闭房间	Disconnect / close	切断／部屋を閉じる
+开房默认为本机地址；局域网请填写主机监听地址。TCP 示例与此处不混用。	Hosting uses this machine by default; on a LAN enter the host's listening address. The TCP sample is separate.	ホストは既定でこのマシンです。LAN ではホストの待受アドレスを入力してください。TCP サンプルとは別です。
+变换	Transform	トランスフォーム
+尚未选择对象	Nothing selected	未選択
+位置 X	Position X	位置 X
+位置 Y	Position Y	位置 Y
+位置 Z	Position Z	位置 Z
+朝向（度）	Yaw (°)	向き（度）
+缩放	Scale	スケール
+吸附步长	Snap step	スナップ幅
+应用到所选	Apply to selection	選択に適用
+点击摆放	Click to place	クリックで配置
+点击地面摆放	Place on ground click	地面クリックで配置
+平面高度 Y	Plane height Y	平面の高さ Y
+对象与选择	Objects and selection	オブジェクトと選択
+全选	Select all	すべて選択
+清除选择	Clear selection	選択解除
+删除所选对象	Delete selected	選択を削除
+世界范围：最小 XYZ / 最大 XYZ	World box: min XYZ / max XYZ	ワールド範囲：最小 XYZ / 最大 XYZ
+完全包含	Fully inside	完全に含む
+按范围选择	Select in box	範囲で選択
+套装	Prefabs	プレハブ
+保存选中组合	Save selection as prefab	選択をプレハブ保存
+在坐标处实例化	Instantiate at position	座標に配置
+视口左键点选或拖动框选，Shift 增选；仅操作编辑器导入对象。套装包含相对变换、材质、一个 MMD 和一个 Sparks 发射器。	Click or drag a box in the viewport, Shift adds; only editor-imported objects are affected. A prefab keeps relative transforms, materials, one MMD and one Sparks emitter.	ビューでクリックかドラッグ範囲選択、Shift で追加。エディターで読み込んだオブジェクトのみ対象です。プレハブは相対トランスフォーム・マテリアル・MMD 1 体・Sparks エミッター 1 つを含みます。
+风格	Style	スタイル
+启用 RS	Rendering spectrum	RS を使う
+RS-1 粒子点阵（图像风格）	RS-1 Particle dots (stylized)	RS-1 粒子ドット（画像風）
+RS-2 赛璐璐（图像量化）	RS-2 Cel (quantized)	RS-2 セル（量子化）
+RS-3 雕塑（明暗映射）	RS-3 Sculpture (shade mapping)	RS-3 彫刻（陰影マップ）
+RS-4 拟真（保留原渲染）	RS-4 Realistic (original render)	RS-4 リアル（元の描画）
+RS-5 摄影（调色 / 暗角）	RS-5 Photographic (grade / vignette)	RS-5 写真（色調補正 / 周辺減光）
+RS-6 DPFMS（介质面板）	RS-6 DPFMS (medium panel)	RS-6 DPFMS（媒質パネル）
+载入风格预设	Load style preset	スタイルプリセット読込
+参数	Parameters	パラメーター
+原图→风格 0..1	Original→style 0..1	元画像→スタイル 0..1
+曝光 EV -5..5	Exposure EV -5..5	露出 EV -5..5
+饱和度 0..2	Saturation 0..2	彩度 0..2
+对比度 0..2	Contrast 0..2	コントラスト 0..2
+色阶 2..16	Levels 2..16	階調 2..16
+轮廓 0..1	Edges 0..1	輪郭 0..1
+调色盘 0..1	Palette 0..1	パレット 0..1
+三段调色盘 #RRGGBB	Three-tone palette #RRGGBB	3 段パレット #RRGGBB
+暗部	Shadows	シャドウ
+中间调	Midtones	中間調
+亮部	Highlights	ハイライト
+暖色盘	Warm	暖色
+冷色盘	Cool	寒色
+灰阶盘	Gray	グレー
+应用到画面	Apply to image	画面に適用
+恢复原画面	Original image	元の画面に戻す
+滑条实时预览；输入后按 Enter 或应用。光源与介质在各自面板。	Sliders preview live; after typing press Enter or Apply. Lights and media have their own panels.	スライダーはリアルタイム反映。入力後は Enter か適用。ライトと媒質は各パネルで。
+场景光源（最多 8 盏）	Scene lights (up to 8)	シーンライト（最大 8）
+添加点光	Add point light	点光源を追加
+添加方向光	Add directional light	平行光源を追加
+删除所选灯	Delete light	ライトを削除
+光源属性	Light properties	ライトのプロパティ
+启用所选灯	Light enabled	ライトを有効
+朝向光源 X	Towards light X	光源方向 X
+朝向光源 Y	Towards light Y	光源方向 Y
+朝向光源 Z	Towards light Z	光源方向 Z
+红 0..1	Red 0..1	赤 0..1
+绿 0..1	Green 0..1	緑 0..1
+蓝 0..1	Blue 0..1	青 0..1
+强度 0..10000	Intensity 0..10000	強度 0..10000
+点光范围 (m)	Point range (m)	点光源範囲 (m)
+环境光 0..2	Ambient 0..2	環境光 0..2
+应用照明	Apply lighting	照明を適用
+作用于模型与 MMD。点光按距离平方衰减；方向向量指向光源。强度为引擎线性单位。	Affects models and MMD. Point lights fall off with distance squared; the direction points towards the light. Intensity is in linear engine units.	モデルと MMD に作用します。点光源は距離の二乗で減衰し、方向ベクトルは光源を向きます。強度はエンジンのリニア単位です。
+DPFMS 光学介质	DPFMS optical medium	DPFMS 光学媒質
+将所选网格显示为光学介质	Show selected mesh as an optical medium	選択メッシュを光学媒質として表示
+密度 0..20	Density 0..20	密度 0..20
+折射率 1..2.5	Refraction index 1..2.5	屈折率 1..2.5
+散射系数 0..10	Scattering 0..10	散乱係数 0..10
+相位 g -.9...9	Phase g -.9...9	位相 g -.9...9
+核半径 / 模型尺寸	Kernel radius / model size	カーネル半径 / モデルサイズ
+TM 耦合强度 0..10	TM coupling 0..10	TM 結合強度 0..10
+反射模糊 0..1	Reflection blur 0..1	反射ぼかし 0..1
+吸收 R (1/m)	Absorption R (1/m)	吸収 R (1/m)
+吸收 G (1/m)	Absorption G (1/m)	吸収 G (1/m)
+吸收 B (1/m)	Absorption B (1/m)	吸収 B (1/m)
+积分步数 16..64	Steps 16..64	積分ステップ 16..64
+应用到所选网格	Apply to selected mesh	選択メッシュに適用
+所选网格 → 64 个面积采样粒子 → 32³ 密度场。	Selected mesh → 64 area-sampled particles → 32³ density field.	選択メッシュ → 面積サンプル粒子 64 個 → 32³ 密度場。
+Snell / Fresnel + Beer–Lambert + 单次散射；无焦散或多重散射。	Snell / Fresnel + Beer–Lambert + single scattering; no caustics or multiple scattering.	Snell / Fresnel + Beer–Lambert + 単一散乱。コースティクスや多重散乱はありません。
+蒙皮面积、主应变、邻面二面角实时驱动密度与吸收／散射。	Skinned area, principal strain and dihedral angles drive density and absorption / scattering live.	スキン面積・主ひずみ・隣接面の二面角が密度と吸収／散乱をリアルタイムに駆動します。
+资源库	Library	ライブラリ
+打开所选资源	Open selected	選択を開く
+刷新	Refresh	更新
+删除所选资产	Delete asset	アセットを削除
+设为游玩人物	Set as player character	プレイキャラクターに設定
+同时移除该资源的场景实例	Also remove its scene instances	シーン内のインスタンスも削除
+导入	Import	読み込み
+导入并预览	Import and preview	読み込んでプレビュー
+引用导入，原文件与依赖保留在原位置；删除只移除资源登记，勾选时移除场景实例。	Imports by reference: files and dependencies stay where they are. Delete only unregisters the asset (and removes scene instances when checked).	参照読み込み：元ファイルと依存ファイルはその場所に残ります。削除は登録のみ解除し、チェック時はシーンのインスタンスも削除します。
+模型：OBJ / FBX / DFF / GIMI（INI 或 .buf / .ib）/ PMX / PMD / glTF / GLB / VRM\nUnity 场景：.unity / .prefab（文本格式，整场导入）\n材质：MTL / RMEMAT；动作：VMD / VPD / RMEANIM\n音频：WAV / FLAC / MP3（导入即在所选位置预听）	Models: OBJ / FBX / DFF / GIMI (INI or .buf / .ib) / PMX / PMD / glTF / GLB / VRM\nUnity scenes: .unity / .prefab (text format, whole scene)\nMaterials: MTL / RMEMAT; motion: VMD / VPD / RMEANIM\nAudio: WAV / FLAC / MP3 (previewed at the selection on import)	モデル：OBJ / FBX / DFF / GIMI（INI または .buf / .ib）/ PMX / PMD / glTF / GLB / VRM\nUnity シーン：.unity / .prefab（テキスト形式、シーン全体）\nマテリアル：MTL / RMEMAT、モーション：VMD / VPD / RMEANIM\n音声：WAV / FLAC / MP3（読み込むと選択位置で試聴）
+导入材质	Import material	マテリアル読込
+底色 R 0..1	Base R 0..1	ベース R 0..1
+底色 G 0..1	Base G 0..1	ベース G 0..1
+底色 B 0..1	Base B 0..1	ベース B 0..1
+金属度	Metallic	メタリック
+粗糙度	Roughness	ラフネス
+基色纹理 PNG / JPEG / DDS（空白为白纹理）	Base texture PNG / JPEG / DDS (empty = white)	ベーステクスチャ PNG / JPEG / DDS（空欄で白）
+应用到模型	Apply to model	モデルに適用
+保存材质	Save material	マテリアル保存
+参数应用到当前所选静态模型。MTL 读取第一个材质；暂不修改 PMX 内部多材质。	Applies to the selected static model. MTL reads the first material; PMX multi-materials are not changed yet.	選択中の静的モデルに適用します。MTL は最初のマテリアルを読み、PMX の複数マテリアルはまだ変更しません。
+动作	Motion	モーション
+未加载动画模型	No animated model	アニメーションモデルなし
+导入动作	Import motion	モーション読込
+暂停动作	Pause motion	モーション一時停止
+时间 (s)	Time (s)	時間 (s)
+定位	Seek	移動
+时长 (s)	Length (s)	長さ (s)
+骨骼局部旋转关键帧（度，叠加）	Bone local rotation keys (degrees, additive)	ボーンのローカル回転キー（度、加算）
+写入关键帧	Write key	キーを書き込み
+删除此时此骨骼	Delete this bone key	このボーンのキーを削除
+保存动作	Save motion	モーション保存
+启用粒子	Enable particles	パーティクルを使う
+烟雾层	Smoke layer	煙レイヤー
+发射率 /s	Rate /s	放出率 /s
+重力 ±100	Gravity ±100	重力 ±100
+反弹 0..1	Bounce 0..1	反発 0..1
+发射位置 X	Emitter X	放出位置 X
+发射位置 Y	Emitter Y	放出位置 Y
+发射位置 Z	Emitter Z	放出位置 Z
+应用并重建效果	Apply and rebuild	適用して再構築
+重置模拟	Reset simulation	シミュレーションをリセット
+发射率 0..20000。参数写入 GPU 模拟；重建时保留场景碰撞，重置不改参数。	Rate 0..20000. Parameters go to the GPU simulation; rebuilding keeps scene collisions, reset keeps the parameters.	放出率 0..20000。パラメーターは GPU シミュレーションに送られます。再構築でもシーンの衝突は保持し、リセットはパラメーターを変えません。
+项目文件	Project file	プロジェクトファイル
+导出游戏	Export game	ゲームを書き出し
+联机游戏：客户端＋独立服务器	Online game: client + dedicated server	オンラインゲーム：クライアント＋専用サーバー
+Xbox 开发机	Xbox dev kit	Xbox 開発機
+PlayStation 开发机	PlayStation dev kit	PlayStation 開発機
+Nintendo Switch 开发机	Nintendo Switch dev kit	Nintendo Switch 開発機
+检查支持	Check support	対応を確認
+输出目录	Output folder	出力フォルダー
+名称	Name	名前
+生成 ZIP	Make ZIP	ZIP を作成
+导出当前游戏	Export this game	このゲームを書き出し
+内置模块与 Mono 插件	Built-in modules and Mono plugins	内蔵モジュールと Mono プラグイン
+添加插件	Add plugin	プラグイン追加
+移除所选插件	Remove plugin	プラグイン削除
+启用所选	Enable	有効化
+停用所选	Disable	無効化
+重新扫描	Rescan	再スキャン
+未启用脚本插件	No script plugin enabled	スクリプトプラグインなし
+安装	Install	インストール
+安装 C# / 插件清单	Install C# / plugin manifest	C# / プラグインをインストール
+安装到引擎插件文件夹，所有项目都能用；启用过的插件下次启动会自动再启用。	Installs into the engine plugin folder for all projects; enabled plugins are enabled again on the next start.	エンジンのプラグインフォルダーに入れ、全プロジェクトで使えます。有効にしたプラグインは次回起動時も有効になります。
+资源文件\0*.obj;*.fbx;*.unity;*.prefab;*.dff;*.ini;*.buf;*.ib;*.pmx;*.pmd;*.gltf;*.glb;*.vrm;*.mtl;*.rmemat;*.png;*.jpg;*.jpeg;*.dds;*.vmd;*.vpd;*.rmeanim;*.rmeavg;*.cs;*.nbt;*.schem;*.odr;*.mesh;*.wft;*.wdr;*.wdd;*.rmeplugin;*.rmeprefab;*.wav;*.flac;*.mp3\0全部文件\0*.*\0	Asset files\0*.obj;*.fbx;*.unity;*.prefab;*.dff;*.ini;*.buf;*.ib;*.pmx;*.pmd;*.gltf;*.glb;*.vrm;*.mtl;*.rmemat;*.png;*.jpg;*.jpeg;*.dds;*.vmd;*.vpd;*.rmeanim;*.rmeavg;*.cs;*.nbt;*.schem;*.odr;*.mesh;*.wft;*.wdr;*.wdd;*.rmeplugin;*.rmeprefab;*.wav;*.flac;*.mp3\0All files\0*.*\0	アセットファイル\0*.obj;*.fbx;*.unity;*.prefab;*.dff;*.ini;*.buf;*.ib;*.pmx;*.pmd;*.gltf;*.glb;*.vrm;*.mtl;*.rmemat;*.png;*.jpg;*.jpeg;*.dds;*.vmd;*.vpd;*.rmeanim;*.rmeavg;*.cs;*.nbt;*.schem;*.odr;*.mesh;*.wft;*.wdr;*.wdd;*.rmeplugin;*.rmeprefab;*.wav;*.flac;*.mp3\0すべてのファイル\0*.*\0
+移除插件「	Remove plugin "	プラグイン「
+」？\n\n	"?\n\n	」を削除しますか？\n\n
+会从引擎插件文件夹删除，所有项目都不再列出它	It is deleted from the engine plugin folder and no project lists it any more	エンジンのプラグインフォルダーから削除され、どのプロジェクトにも表示されなくなります
+会删除本项目 Plugins 文件夹里的这份副本	The copy in this project's Plugins folder is deleted	このプロジェクトの Plugins フォルダー内のコピーが削除されます
+；你最初安装时选的原文件不受影响。	; the file you originally installed from is not touched.	。最初にインストールした元のファイルは影響を受けません。
+移除插件	Remove plugin	プラグイン削除
+世界 / 游玩	World / Play	ワールド / プレイ
+流式资源	Streaming	ストリーミング
+联机	Network	オンライン
+资产导入	Import	読み込み
+材质	Materials	マテリアル
+粒子	Particles	パーティクル
+文件 / 导出	File / Export	ファイル / 書き出し
+插件	Plugins	プラグイン
+对象 / 套装	Objects	オブジェクト
+渲染光谱	Spectrum	スペクトル
+DPFMS 光学	DPFMS optics	DPFMS 光学
+新建项目…	New project…	新規プロジェクト…
+打开项目…\tCtrl+O	Open project…\tCtrl+O	プロジェクトを開く…\tCtrl+O
+保存项目\tCtrl+S	Save project\tCtrl+S	プロジェクトを保存\tCtrl+S
+另存为…\tCtrl+Shift+S	Save as…\tCtrl+Shift+S	名前を付けて保存…\tCtrl+Shift+S
+导出游戏…	Export game…	ゲームを書き出し…
+关联 .rmeproj 扩展名	Associate .rmeproj files	.rmeproj を関連付け
+退出	Exit	終了
+文件	File	ファイル
+撤销\tCtrl+Z	Undo\tCtrl+Z	元に戻す\tCtrl+Z
+重做\tCtrl+Y	Redo\tCtrl+Y	やり直し\tCtrl+Y
+添加基本体	Add primitive	プリミティブを追加
+导入资产…	Import asset…	アセットを読み込み…
+删除场景所选对象\tDel	Delete selected objects\tDel	選択オブジェクトを削除\tDel
+编辑	Edit	編集
+工具面板	Panels	パネル
+开始 / 停止游玩\tF4	Start / stop playing\tF4	プレイ開始 / 停止\tF4
+C# 脚本编辑器	C# script editor	C# スクリプトエディター
+运行	Run	実行
+打开引擎设定档文件夹	Open settings folder	設定フォルダーを開く
+关于 RollingAnime	About RollingAnime	RollingAnime について
+关于 RME Studio	About RME Studio	RME Studio について
+帮助	Help	ヘルプ
+RollingAnime\n基于 RollingMesh Engine\n关键帧动画、3D 动漫（卡通着色与描边）、2.5D 动画、MMD 动作与表情、视频与律表导出	RollingAnime\nBuilt on RollingMesh Engine\nKeyframe animation, 3D anime (toon shading and outlines), 2.5D animation, hand-drawn 2D cels, MMD motion and morphs, video and X-sheet export	RollingAnime\nRollingMesh Engine ベース\nキーフレームアニメーション、3D アニメ（トゥーンシェードと輪郭線）、2.5D アニメーション、手描き 2D セル、MMD モーションと表情、動画とタイムシートの書き出し
+RME Studio\nRollingMesh Engine\n场景、资产、动画、光照、脚本、游玩与游戏导出	RME Studio\nRollingMesh Engine\nScenes, assets, animation, lighting, scripts, play and game export	RME Studio\nRollingMesh Engine\nシーン、アセット、アニメーション、ライティング、スクリプト、プレイとゲーム書き出し
+ ms · 最慢 	 ms · worst 	 ms · 最遅
+继续世界	Resume world	ワールド再開
+世界时间  	World time  	ワールド時間
+ s\n运行时间  	 s\nRun time  	 s\n実行時間
+ s\n逻辑 tick  	 s\nLogic tick  	 s\nロジック tick
+\n跳过模拟步  	\nSkipped steps  	\nスキップしたステップ
+\n当前倍率  	\nTime scale  	\n現在の倍率
+流式加载  	Streaming  	ストリーミング
+已开启	on	オン
+未开启	off	オフ
+\n驻留资产  	\nResident assets  	\n常駐アセット
+\n排队／读取／待上传  	\nQueued / reading / to upload  	\n待機／読み込み／アップロード待ち
+\n加载失败  	\nFailed  	\n読み込み失敗
+\n逻辑驻留／预算  	\nLogic resident / budget  	\nロジック常駐／予算
+\n本机玩家 ID  	\nLocal player ID  	\nローカルプレイヤー ID
+\n当前玩家数  	\nPlayers  	\nプレイヤー数
+\n校时 RTT  	\nClock RTT  	\n時刻同期 RTT
+播放动作	Play motion	モーション再生
+■ 停止 (F4)	■ Stop (F4)	■ 停止 (F4)
+停止并恢复编辑 (F4)	Stop and restore (F4)	停止して編集に戻る (F4)
+主线 黑	Main line black	主線 黒
+色线 影（红）	Shadow line (red)	色トレス 影（赤）
+色线 高光（蓝）	Highlight line (blue)	色トレス ハイライト（青）
+肤 普通	Skin	肌 ノーマル
+肤 影	Skin shadow	肌 影
+肤 腮红	Skin blush	肌 頬紅
+发 普通	Hair	髪 ノーマル
+发 影	Hair shadow	髪 影
+发 高光	Hair highlight	髪 ハイライト
+眼 白	Eye white	白目
+眼 虹膜	Iris	瞳 虹彩
+眼 虹膜影	Iris shadow	瞳 虹彩影
+眼 瞳	Pupil	瞳孔
+口 内	Mouth inside	口内
+衣 普通	Clothes	服 ノーマル
+衣 影	Clothes shadow	服 影
+领结 红	Ribbon red	リボン 赤
+背景 天空	BG sky	背景 空
+背景 云	BG cloud	背景 雲
+背景 草地	BG grass	背景 草原
+背景 远山	BG mountains	背景 遠山
+自定义	Custom	カスタム
+笔	Pen	ペン
+橡皮	Eraser	消しゴム
+填充	Fill	塗りつぶし
+吸管	Eyedropper	スポイト
+自定义色…	Custom color…	カスタム色…
+手抖修正	Stabilizer	手ブレ補正
+入り抜き	Taper	入り抜き
+补间隙	Close gaps	隙間閉じ
+层	Layer	レイヤー
+新层	New layer	新規レイヤー
+新画	New drawing	新規動画
+空白	Blank	カラ
+删曝光	Unexpose	露出削除
+曝光 #	Expose #	露出 #
+光桌	Light table	ライトテーブル
+导入图片…	Import image…	画像を読み込み…
+镜头 X	Camera X	カメラ X
+旋转	Rotate	回転
+没有赛璐璐层：点「新层」开始作画	No cel layer: press "New layer" to start drawing	セルレイヤーがありません：「新規レイヤー」で描き始めます
+层 	Layer 	レイヤー
+原画 	Drawing 	動画
+空白（下笔即新建原画）	blank (drawing creates a new drawing)	カラ（描くと新しい動画を作成）
+ · 帧 	 · frame 	 · フレーム
+ · 画纸 	 · paper 	 · 用紙
+   Ctrl+Z 撤销笔画 · Ctrl+Y 重做	   Ctrl+Z undo stroke · Ctrl+Y redo	   Ctrl+Z ストロークを戻す · Ctrl+Y やり直し
+镜头	Camera	カメラ
+原画编号	Drawing number	動画番号
+镜头 Y	Camera Y	カメラ Y
+镜头缩放	Camera zoom	カメラズーム
+镜头旋转	Camera rotation	カメラ回転
+图片\0*.png;*.jpg;*.jpeg;*.bmp;*.tga\0	Images\0*.png;*.jpg;*.jpeg;*.bmp;*.tga\0	画像\0*.png;*.jpg;*.jpeg;*.bmp;*.tga\0
+插入关键帧\tF6	Insert key\tF6	キーを挿入\tF6
+删除关键帧\tDelete	Delete key\tDelete	キーを削除\tDelete
+保持（定格到下一关键帧）	Hold (until the next key)	ホールド（次のキーまで静止）
+缓入（慢起）	Ease in (slow start)	イーズイン（ゆっくり始まる）
+缓出（慢停）	Ease out (slow stop)	イーズアウト（ゆっくり止まる）
+补间缓动	Easing	イージング
+隐藏轨道（不播放）	Hide track (not played)	トラックを隠す（再生しない）
+锁定轨道	Lock track	トラックをロック
+删除轨道	Delete track	トラックを削除
+还没有关键帧。选中场景对象后按「◆ 关键帧」(F6/K) 记录位置、朝向与缩放；「镜头关键帧」记录当前视角；MMD 模型的表情用下方滑杆调好后按「表情关键帧」。换到别的帧改动后再记一次，中间的帧会自动补间。	No keys yet. Select scene objects and press "◆ Key" (F6/K) to record position, yaw and scale; "Camera key" records the view; for MMD morphs set the slider below and press "Morph key". Change things on another frame and key again: the frames between are tweened.	まだキーがありません。シーンのオブジェクトを選んで「◆ キー」(F6/K) で位置・向き・スケールを記録、「カメラキー」で現在の視点を記録、MMD の表情は下のスライダーで調整して「表情キー」。別のフレームで変更してもう一度キーを打つと、間のフレームが補間されます。
+一拍	On 	コマ打ち
+逐帧	On 1s	1コマ打ち
+# Added for RollingAnime's own menus, the language menu and the drawing desk icons.
+世界 / 音乐	World / Music	ワールド / 音楽
+动画	Animation	アニメーション
+播放 / 停止	Play / stop	再生 / 停止
+第一帧	First frame	最初のフレーム
+最后一帧	Last frame	最後のフレーム
+上一个关键帧	Previous key	前のキー
+下一个关键帧	Next key	次のキー
+插入关键帧（所选对象）	Key selected objects	選択オブジェクトにキー
+2D 作画模式	2D drawing mode	2D 作画モード
+导出	Export	書き出し
+窗口	Window	ウィンドウ
+语言	Language	言語
+中文	中文 (Chinese)	中文（中国語）
+导入图片到当前层…	Import image to layer…	画像をレイヤーに読み込み…
+笔 (B)	Pen (B)	ペン (B)
+橡皮 (E)	Eraser (E)	消しゴム (E)
+填充 (G)	Paint bucket (G)	塗りつぶし (G)
+吸管 (I)	Eyedropper (I)	スポイト (I)
+新建层	New layer	新規レイヤー
+新建原画	New drawing	新規動画
+在当前帧放空白赛璐璐	Expose a blank cel here	このフレームをカラセルに
+删除这一帧的曝光	Remove this frame's exposure	このフレームの露出を削除
+在当前帧重新曝光原画	Expose drawing # here	このフレームに動画 # を露出
+光桌（前后原画）	Light table (neighbour drawings)	ライトテーブル（前後の動画）
+自定义颜色	Custom color	カスタム色
+记录 2D 镜头关键帧	Key the 2D camera	2D カメラにキー
+方向光	directional	平行光源
+点光	point	点光源
+（关闭）	 (off)	（オフ）
+所选 	Selected 	選択 
+ / 对象 	 / objects 	 / オブジェクト 
+已选素材：	Asset: 	素材：
+（拖到模型上贴图，拖到空地放图片板）	 (drag onto a model to texture it, onto empty ground for a picture board)	（モデルにドラッグでテクスチャ、空いた地面で画像ボード）
+（拖进视口放置，或双击）	 (drag into the viewport to place, or double-click)	（ビューにドラッグして配置、またはダブルクリック）
+模型: 	Model: 	モデル: 
+\n时间 	\nTime 	\n時間 
+请先打开「2D 作画」模式	Turn on "2D drawing" first	先に「2D 作画」モードをオンにしてください
+项目文件 .raeproj	Project file .raeproj	プロジェクトファイル .raeproj
+关联 .raeproj 扩展名	Associate .raeproj files	.raeproj を関連付け
+另存 RollingAnime 项目	Save RollingAnime project as	RollingAnime プロジェクトを別名保存
+打开 RollingAnime 项目	Open RollingAnime project	RollingAnime プロジェクトを開く
+RollingAnime 项目 (*.raeproj)\0*.raeproj\0RME 项目 (*.rmeproj)\0*.rmeproj\0\0	RollingAnime project (*.raeproj)\0*.raeproj\0RME project (*.rmeproj)\0*.rmeproj\0\0	RollingAnime プロジェクト (*.raeproj)\0*.raeproj\0RME プロジェクト (*.rmeproj)\0*.rmeproj\0\0
+笔画	stroke	ストローク

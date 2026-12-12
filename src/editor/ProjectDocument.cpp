@@ -43,7 +43,8 @@ bool projectFilename(const std::string &name) {
   auto ext = utf8(fromUtf8(name).extension());
   for (char &c : ext)
     c = char(std::tolower((unsigned char)c));
-  return ext == ".rmeproj";
+  // .raeproj is RollingAnime's name for the same project format.
+  return ext == ".rmeproj" || ext == ".raeproj";
 }
 void ProjectAudio::validate() const {
   for (float v : {bgmVolume, ambientVolume, effectsVolume})
@@ -120,7 +121,7 @@ void ProjectDocument::validate() const {
           "粒子参数超出范围");
 }
 void saveProject(const std::string &path, const ProjectDocument &doc) {
-  require(projectFilename(path), "项目副档名须为 .rmeproj");
+  require(projectFilename(path), "项目副档名须为 .rmeproj 或 .raeproj");
   doc.validate();
   auto base = fs::weakly_canonical(fs::absolute(fromUtf8(path))).parent_path();
   std::ostringstream f;
@@ -201,7 +202,7 @@ void saveProject(const std::string &path, const ProjectDocument &doc) {
     throw std::runtime_error("项目保存失败: " + path);
 }
 ProjectDocument readProject(const std::string &path) {
-  require(projectFilename(path), "请选择 .rmeproj 项目文件");
+  require(projectFilename(path), "请选择 .rmeproj 或 .raeproj 项目文件");
   std::ifstream f(fromUtf8(path), std::ios::binary);
   require(bool(f), "无法读取项目文件");
   f.seekg(0, std::ios::end);

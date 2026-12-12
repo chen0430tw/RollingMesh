@@ -33,6 +33,22 @@ cmd /c build_msvc.bat
 .\build_msvc\rhi_viewer.exe --backend=d3d12 --preview-only --preview-yaw=30 --preview-pitch=15
 ```
 
+动画程序 **RollingAnime**（`.\build_msvc\RollingAnime.exe`）与 Studio 共用引擎和编辑功能，去掉了游玩、剧本和导出游戏这些做游戏的功能，并另外提供这些功能：
+
+- Flash 式关键帧时间轴，可撤销
+- 卡通着色与描边
+- 3D 洋葱皮
+- 光源关键帧
+- 2.5D 动画
+- MMD 动作与表情关键帧
+- 手绘 2D 赛璐璐作画：笔、油漆桶、光桌、2D 镜头
+- 视频导出：PNG 序列 / ffmpeg MP4，可自定义分辨率
+- 律表导出
+
+Studio 和 RollingAnime 的界面都可以在「语言」菜单里切换中文、English 和日本語。
+
+详见 [RollingAnime](docs/ANIME.md)。
+
 Studio 使用 [`.rmeproj` 项目文件](docs/PROJECTS.md) 保存并恢复场景编辑状态；支持 Ctrl+S 保存、Ctrl+Shift+S 另存为、Ctrl+O 打开。F7 切换独立预览，F8 显示／隐藏编辑区。场景支持鼠标框选、直接拖动模型和预制套装摆放。
 
 ## 当前开发与验证

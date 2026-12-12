@@ -244,7 +244,7 @@ public:
         stream.reset(); // Join CPU work before destroying its captured scene data.
         for(auto& [_,b]:resident)release(b);resident.clear();release(base);
         for(auto&[_,batch]:edited)release(batch);edited.clear();sources.clear();
-        release(lightMarkers);release(selectionLines);d.destroy(shadowPipeline);d.destroy(sunBuffer);d.destroy(sunTexture);d.destroy(white);d.destroy(litPipeline);d.destroy(lightBuffer);d.destroy(pipeline);
+        release(lightMarkers);release(selectionLines);release(ghosts);d.destroy(shadowPipeline);d.destroy(sunBuffer);d.destroy(sunTexture);d.destroy(white);d.destroy(litPipeline);d.destroy(lightBuffer);d.destroy(pipeline);
     }
     void load(const std::string& path,rme::stream::Options options,bool editing=false) {
         if(editing){loadEditorScene(path,options);return;}
@@ -360,6 +360,7 @@ public:
         auto unplaced=object;unplaced.placement={};return dataFor(unplaced);
     }
     bool hideModels=false;
+    bool forceToon=false,hideOverlays=false; // RollingAnime: cel shading everywhere; no gizmos in exported frames
     bool showLightMarkers=true;   // editor-only light gizmos; off in Play and in exported games
     rme::stream::Asset dataFor(const rme::editor::Object& object) {
         std::ostringstream recipe;recipe<<object.source;
@@ -412,13 +413,23 @@ public:
       rme::ImportedModel markers;for(auto&l:s.lights)if(l.enabled&&l.intensity>0){uint32_t first=uint32_t(markers.mesh.vertices.size());for(unsigned i=0;i<8;++i){rme::Vertex v;v.position=l.position+rme::Vec3{(i&1)?.08f:-.08f,(i&2)?.08f:-.08f,(i&4)?.08f:-.08f};v.color={l.color[0]*2,l.color[1]*2,l.color[2]*2,1};markers.mesh.vertices.push_back(v);}const uint32_t faces[]{0,2,1,1,2,3,4,5,6,5,7,6,0,1,4,1,5,4,2,6,3,3,6,7,0,4,2,2,4,6,1,3,5,3,7,5};for(unsigned i=0;i<36;i+=3)markers.mesh.triangles.push_back({first+faces[i],first+faces[i+1],first+faces[i+2],0});}
       Batch next;if(!markers.mesh.vertices.empty())add(next,markers,{});for(auto&draw:next.draws)draw.pc.material[3]=1;release(lightMarkers);lightMarkers=std::move(next);
     }
-    template<class Visit> void forEachDraw(Visit visit){
+    Batch ghosts;std::string ghostKey; // RollingAnime onion skin
+    // Ghost copies of objects (placement as given) in flat tints; rebuilt only when they change.
+    void setGhosts(const std::vector<std::pair<rme::editor::Object,std::array<float,3>>>& list){
+        std::ostringstream k;for(auto&[o,c]:list){auto&p=o.placement;k<<o.id<<' '<<o.source<<' '<<p.position.x<<' '<<p.position.y<<' '<<p.position.z<<' '<<p.yaw<<' '<<p.scale<<' '<<c[0]<<' '<<c[1]<<' '<<c[2]<<'|';}
+        if(k.str()==ghostKey)return;
+        Batch next;
+        try{for(auto&[o,c]:list){auto data=dataFor(o);auto first=next.draws.size();add(next,data.model,{},false,0,1);for(auto i=first;i<next.draws.size();++i){auto&dr=next.draws[i];dr.pc.tint[0]=c[0];dr.pc.tint[1]=c[1];dr.pc.tint[2]=c[2];dr.pc.material[3]=2;}}}
+        catch(...){release(next);throw;}
+        d.graphicsQueue().waitIdle();release(ghosts);ghosts=std::move(next);ghostKey=k.str();
+    }
+    template<class Visit> void forEachDraw(Visit visit,bool casters=false){
         auto batch=[&](Batch&b){if(b.owner){if(b.owner==volumeTarget||hideModels)return;if(!std::any_of(placements.objects().begin(),placements.objects().end(),[&](auto&o){return o.id==b.owner;}))return;if(edited.contains(b.owner)&&&edited.at(b.owner)!=&b)return;}for(auto&draw:b.draws)if(draw.count)visit(draw);};
-        batch(base);for(auto&[_,b]:resident)batch(b);for(auto&[_,b]:edited)batch(b);if(showLightMarkers)batch(lightMarkers);batch(selectionLines);
+        batch(base);for(auto&[_,b]:resident)batch(b);for(auto&[_,b]:edited)batch(b);if(showLightMarkers&&!hideOverlays)batch(lightMarkers);if(!hideOverlays)batch(selectionLines);if(!hideOverlays&&!casters)batch(ghosts);
     }
     rme::FrameGraph::Resource cull(rme::FrameGraph&graph,const float*vp,float pixels){std::vector<rme::GpuDrawCandidate> candidates;forEachDraw([&](Draw&draw){auto candidate=draw.candidate;if(!lodEnabled)candidate.maximum[3]=1;candidates.push_back(candidate);});if(candidates.empty())return UINT32_MAX;culling.prepare(candidates);return culling.addPass(graph,vp,pixels);}
     void cullingReport(){if(!gpuDriven)return;auto args=culling.readArguments();uint64_t visible=0,indices=0;for(auto&a:args){visible+=a.instanceCount!=0;if(a.instanceCount)indices+=a.indexCount;}std::cout<<"[gpu-scene] draws="<<args.size()<<" visible="<<visible<<" triangles="<<indices/3<<std::endl;}
-    void renderSun(GraphicsCommandList&c){if(!sunEnabled)return;c.setPipeline(shadowPipeline);c.setConstants({reinterpret_cast<const std::byte*>(sun.matrix),64});forEachDraw([&](Draw&draw){c.setBindings(draw.shadowBinding);c.setVertexBuffer(draw.vertex,sizeof(rme::Vertex));c.setIndexBuffer(draw.index);c.drawIndexed(draw.count,1,draw.first);});}
+    void renderSun(GraphicsCommandList&c){if(!sunEnabled)return;c.setPipeline(shadowPipeline);c.setConstants({reinterpret_cast<const std::byte*>(sun.matrix),64});forEachDraw([&](Draw&draw){c.setBindings(draw.shadowBinding);c.setVertexBuffer(draw.vertex,sizeof(rme::Vertex));c.setIndexBuffer(draw.index);c.drawIndexed(draw.count,1,draw.first);},true);}
     uint64_t volumeTarget=0;
     void prepare(GraphicsCommandList& c) {
         c.transition(lightBuffer,BufferState::UniformRead);c.transition(sunBuffer,BufferState::UniformRead);
@@ -428,7 +439,7 @@ public:
         c.setPipeline(litPipeline);
         uint64_t drawIndex=0;forEachDraw([&](Draw&draw){
             std::copy(vp,vp+16,draw.pc.mvp);draw.pc.eye[0]=eye.x;draw.pc.eye[1]=eye.y;draw.pc.eye[2]=eye.z;
-            c.setBindings(draw.binding);c.setConstants(bytes(draw.pc));c.setVertexBuffer(draw.vertex,sizeof(rme::Vertex));
+            auto pc=draw.pc;if(forceToon&&pc.material[3]<.5f)pc.material[2]=1;c.setBindings(draw.binding);c.setConstants(bytes(pc));c.setVertexBuffer(draw.vertex,sizeof(rme::Vertex));
             c.setIndexBuffer(draw.index);if(gpuDriven)c.drawIndexedIndirect(culling.arguments(),drawIndex*sizeof(DrawIndexedArguments));else c.drawIndexed(draw.count,1,draw.first);++drawIndex;
         });
     }
@@ -449,7 +460,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l)
 }
 int wmain(int argc, wchar_t **argv)
 {
-    bool projectLaunch=false,silentLaunch=false;for(int i=1;i<argc;++i){std::wstring value=argv[i];if(value==L"--hidden")silentLaunch=true;if(value.size()>=8&&value.substr(value.size()-8)==L".rmeproj")projectLaunch=true;}
+    bool projectLaunch=false,silentLaunch=false;for(int i=1;i<argc;++i){std::wstring value=argv[i];if(value==L"--hidden")silentLaunch=true;if(value.size()>=8&&(value.substr(value.size()-8)==L".rmeproj"||value.substr(value.size()-8)==L".raeproj"))projectLaunch=true;}
     try
     {
         wchar_t executableFile[32768]{};auto executableLength=GetModuleFileNameW(nullptr,executableFile,32768);if(!executableLength||executableLength>=32768)throw std::runtime_error("cannot locate runtime executable");
@@ -472,6 +483,11 @@ int wmain(int argc, wchar_t **argv)
         rme::gui::Options guiOptions;
 #ifdef RME_STUDIO
         guiOptions.enabled=true;guiOptions.integrated=true;
+#endif
+#ifdef RME_ANIME
+        guiOptions.anime=true;rme::editor::EngineSettings::application(L"RollingAnime");
+#endif
+#ifdef RME_STUDIO
         projectLaunch=true;
 #endif
         rme::net::Options networkOptions;
@@ -608,7 +624,7 @@ int wmain(int argc, wchar_t **argv)
             try{settings=rme::editor::EngineSettings::load();}catch(const std::exception&e){std::cerr<<"[settings] "<<e.what()<<std::endl;useSettings=false;}
             if(useSettings){
                 if(!backendGiven&&settings.backend=="d3d12")backend=Backend::D3D12;
-                guiOptions.layout={settings.window,settings.maximized,settings.panelsCollapsed,settings.panel,settings.collapsedGroups};
+                guiOptions.layout={settings.window,settings.maximized,settings.panelsCollapsed,settings.panel,settings.collapsedGroups,settings.language=="en"?1:settings.language=="ja"?2:0};
                 std::error_code missing;
                 if(!explicitScene&&guiOptions.project.empty()&&!settings.lastProject.empty()&&std::filesystem::is_regular_file(std::filesystem::u8path(settings.lastProject),missing))
                     guiOptions.project=settings.lastProject;
@@ -617,8 +633,16 @@ int wmain(int argc, wchar_t **argv)
         }
         if(!runtimeMode&&!explicitScene&&!rme::editor::projectFilename(guiOptions.project)){
             auto workspace=std::filesystem::u8path(guiOptions.project);
-            if(workspace.empty()){wchar_t local[32768]{};auto count=GetEnvironmentVariableW(L"LOCALAPPDATA",local,32768);if(!count||count>=32768)throw std::runtime_error("cannot locate LOCALAPPDATA");workspace=std::filesystem::path(local)/L"RollingMesh/Studio/DefaultProject";}
+            if(workspace.empty()){wchar_t local[32768]{};auto count=GetEnvironmentVariableW(L"LOCALAPPDATA",local,32768);if(!count||count>=32768)throw std::runtime_error("cannot locate LOCALAPPDATA");workspace=std::filesystem::path(local)/
+#ifdef RME_ANIME
+                L"RollingAnime/DefaultProject";}
+            auto file=workspace/L"Anime.raeproj";
+            // Earlier RollingAnime builds named the default project Anime.rmeproj: copied once, the old file stays.
+            if(auto old=workspace/L"Anime.rmeproj";!std::filesystem::exists(file)&&std::filesystem::exists(old))std::filesystem::copy_file(old,file);
+#else
+                L"RollingMesh/Studio/DefaultProject";}
             auto file=workspace/L"Studio.rmeproj";
+#endif
             if(!std::filesystem::exists(file))rme::editor::createStudioProject(rme::editor::utf8(file),RME_SAMPLE_CHARACTER);
             guiOptions.project=rme::editor::utf8(file);
         }
@@ -817,7 +841,7 @@ int wmain(int argc, wchar_t **argv)
         Texture hdr{}, depth{}, ldr{}, shownTexture{}, sampledTexture{};
         float effectTime = 0;
         BindingGroup toneGroup{}, presentGroup{};
-        uint32_t width = 0, height = 0, frame = 0;
+        uint32_t width = 0, height = 0, frame = 0, swapWidth = 0, swapHeight = 0;
         rme::preview::OrbitCamera orbit(previewOptions.camera);
         auto preview=std::make_unique<rme::preview::Window>(*d,hwnd,orbit,previewOptions,runtimeShaderDirectory,hidden);
         preview->setGameplayControls(networkOptions.enabled);
@@ -1175,18 +1199,300 @@ int wmain(int argc, wchar_t **argv)
         std::string activeProjectFile;bool projectDirty=false;
         std::optional<rme::editor::ProjectDocument> editSnapshot;
         bool editWasDirty=false;
+        std::function<void()> animeAutoKeyEdit; // set once recordEdit exists (below)
+        // ---- RollingAnime: keyframe timeline driving objects, camera, lights, MMD motion and expressions,
+        // plus the hand-drawn 2D cel mode.
+#ifdef RME_ANIME
+        const bool animeMode=true;
+#else
+        const bool animeMode=false;
+#endif
+        rme::anime::Timeline timeline;double animeFrame=0;int animeShown=-1;bool animePlaying=false,animeAutoKey=false,animeAutoKeyPending=false,animeLoaded=false,animeMotionWasPlaying=false;
+        std::chrono::steady_clock::time_point animeLast=std::chrono::steady_clock::now();const void*animeMorphSource=nullptr;
+        struct {bool active=false,cpu2d=false;int next=0;std::filesystem::path folder,video;} animeExport;
+        HANDLE animeEncoder=nullptr;std::filesystem::path animeEncoderOutput;
+        rme::anime::CelStore cels;gui->cels(&cels);
+        auto timelineFile=[&]{return std::filesystem::u8path(project().root())/L"Anime"/L"timeline.rmetl";};
+        auto animeMorphs=[&]{std::vector<std::string> names;
+#ifdef RME_HAS_MMD
+            if(mmdModel)names=mmdModel->morphNames();
+#endif
+            return names;};
+        auto publishTimeline=[&]{if(animeMode)gui->timeline(timeline,animeFrame,animePlaying,animeMorphs());};
+        auto applyAnimeStyle=[&]{world.forceToon=animeMode&&timeline.render.toon;scenePost->outline(animeMode&&timeline.render.outline?timeline.render.outlineWidth:0.f);};
+        // Poses the scene as it is at frame (exposure applied). Quiet moves (playback, export) do not
+        // refresh the editor lists on every frame: they are a playback state, not an edit.
+        auto applyTimeline=[&](double frame,bool quiet=false){
+            bool upToDate=quiet&&placementRevision==world.placements.revision(),moved=false,lit=false;
+            auto lights=world.lights;
+            for(auto&t:timeline.tracks){
+                if(t.hidden)continue;auto v=timeline.sample(t,frame);if(!v)continue;auto&value=*v;
+                if(auto id=rme::anime::objectId(t.target)){
+                    auto&all=world.placements.objects();if(!std::any_of(all.begin(),all.end(),[&](auto&o){return o.id==*id;}))continue;
+                    auto o=world.placements.object(*id);rme::editor::Placement p{{value[0],value[1],value[2]},value[3],std::max(.001f,value[4])};
+                    auto&q=o.placement;if(q.position.x==p.position.x&&q.position.y==p.position.y&&q.position.z==p.position.z&&q.yaw==p.yaw&&q.scale==p.scale)continue;
+                    o.placement=p;world.placements.replace(*id,std::move(o));moved=true;
+                }else if(t.target=="camera"){
+                    rme::preview::CameraState s;s.target={value[0],value[1],value[2]};s.yaw=value[3];s.pitch=value[4];s.distance=std::max(.05f,value[5]);s.fov=std::clamp(value[6],.05f,3.f);orbit.set(s);
+                }else if(auto li=rme::anime::lightIndex(t.target)){
+                    if(size_t(*li)>=lights.lights.size())continue;auto&l=lights.lights[size_t(*li)];
+                    rme::Vec3 xyz{value[0],value[1],value[2]};
+                    if(l.directional){float n=rme::length(xyz);if(n>1e-4f)l.direction=xyz*(1/n);}else l.position=xyz;
+                    for(int c=0;c<3;++c)l.color[size_t(c)]=std::clamp(value[size_t(3+c)],0.f,1.f);
+                    l.intensity=std::max(0.f,value[6]);lit=true;
+                }
+#ifdef RME_HAS_MMD
+                else if(t.target.starts_with("morph:")&&mmdModel){int m=mmdModel->findMorph(t.target.substr(6));if(m>=0)mmdModel->setMorph(uint32_t(m),std::clamp(value[0],0.f,1.f));}
+#endif
+            }
+            if(moved){world.syncPlacements();syncDynamicPlacement();if(upToDate)placementRevision=world.placements.revision();}
+            if(lit){try{for(auto&l:lights.lights)l.validate();world.setLights(lights);if(!quiet)gui->lighting(lights);}catch(const std::exception&e){std::cerr<<"[anime] light "<<e.what()<<std::endl;}}
+#ifdef RME_HAS_MMD
+            // A loaded VMD or edited clip follows the timeline clock.
+            if(mmdModel&&(mmdModel->duration()>0||!motionClip.keys.empty())){
+                double seconds=timeline.seconds(timeline.onN>1?double(timeline.exposed(int(std::floor(frame)))):frame);
+                motionPlaying=false;
+                if(!motionClip.keys.empty()){motionTime=std::fmod(seconds,motionClip.duration);applyClip();}else motionTime=seconds;
+                mmdModel->seek(float(motionTime));
+            }
+#endif
+        };
+        // Onion skin: ghosts of every animated object a few frames before (blue) and after (green).
+        auto updateGhosts=[&]{
+            std::vector<std::pair<rme::editor::Object,std::array<float,3>>> ghosts;
+            if(animeMode&&timeline.onion.enabled&&!timeline.mode2d&&!animePlaying&&!animeExport.active&&!playing){
+                auto&all=world.placements.objects();int f=int(std::floor(animeFrame));
+                for(auto&t:timeline.tracks){
+                    auto id=rme::anime::objectId(t.target);if(!id||t.hidden||t.keys.empty())continue;
+                    auto found=std::find_if(all.begin(),all.end(),[&](auto&o){return o.id==*id;});if(found==all.end())continue;
+                    for(int side:{-1,1}){int count=side<0?timeline.onion.before:timeline.onion.after;
+                        for(int k=1;k<=count&&ghosts.size()<32;++k){
+                            int g=f+side*k*timeline.onion.spacing;if(g<0||g>=timeline.frames)break;
+                            auto v=timeline.sample(t,g);if(!v)continue;auto o=*found;o.placement={{(*v)[0],(*v)[1],(*v)[2]},(*v)[3],std::max(.001f,(*v)[4])};
+                            float fade=1.f-.35f*float(k-1)/std::max(1,count);
+                            // Bright tints: the ghost goes through the same exposure and tone mapping as the scene.
+                            float k=4.f*fade;ghosts.push_back({o,side<0?std::array<float,3>{.3f*k,.6f*k,1.4f*k}:std::array<float,3>{.35f*k,1.3f*k,.45f*k}});
+                        }}
+                }
+            }
+            world.setGhosts(ghosts);
+        };
+        auto animeSeek=[&](double frame){
+            animeFrame=std::clamp(frame,0.0,double(timeline.frames-1));animeShown=timeline.exposed(int(std::floor(animeFrame)));
+            applyTimeline(animeFrame);gui->timelineCursor(animeFrame,animePlaying);
+        };
+        auto loadTimeline=[&]{
+            if(!animeMode)return;
+            rme::anime::Timeline loaded;auto file=timelineFile();std::error_code missing;
+            if(std::filesystem::is_regular_file(file,missing)){try{loaded=rme::anime::readTimeline(rme::editor::utf8(file));}catch(const std::exception&e){gui->feedback(std::string("时间轴文件无法读取，已用空白时间轴：")+e.what(),true);}}
+            cels.open(project().root());
+            timeline=std::move(loaded);animePlaying=false;animeFrame=0;animeShown=-1;applyAnimeStyle();if(!timeline.tracks.empty())animeSeek(0);publishTimeline();
+            std::cout<<"[anime] timeline="<<rme::editor::utf8(file)<<" tracks="<<timeline.tracks.size()<<" frames="<<timeline.frames<<" mode2d="<<timeline.mode2d<<std::endl;
+        };
+        auto saveTimelineFile=[&]{if(!animeMode)return;auto file=timelineFile();rme::anime::saveTimeline(rme::editor::utf8(file),timeline);auto drawn=cels.save();std::cout<<"[anime] saved="<<rme::editor::utf8(file)<<" drawings="<<drawn<<std::endl;};
+        // Records the current state of target at frame; an existing key keeps its ease.
+        auto keyTarget=[&](const std::string&target,int frame,const std::vector<double>&given){
+            std::vector<float> value;std::string name;
+            if(auto id=rme::anime::objectId(target)){auto&o=world.placements.object(*id);auto&p=o.placement;value={p.position.x,p.position.y,p.position.z,p.yaw,p.scale};name=o.name;}
+            else if(target=="camera"){auto s=orbit.state();value={s.target.x,s.target.y,s.target.z,s.yaw,s.pitch,s.distance,s.fov};name="镜头";}
+            else if(auto li=rme::anime::lightIndex(target)){
+                if(size_t(*li)>=world.lights.lights.size())throw std::invalid_argument("没有这个光源");auto&l=world.lights.lights[size_t(*li)];
+                auto xyz=l.directional?l.direction:l.position;value={xyz.x,xyz.y,xyz.z,l.color[0],l.color[1],l.color[2],l.intensity};
+                name="光源 "+std::to_string(*li+1)+(l.directional?"（方向光）":"");
+            }
+            else if(target=="camera2d"){if(given.size()!=4)throw std::invalid_argument("2D 镜头需要 X、Y、缩放、旋转");for(double v:given)value.push_back(float(v));if(!(value[2]>0))throw std::invalid_argument("镜头缩放必须大于 0");name="2D 镜头";}
+            else if(target.starts_with("morph:")){
+#ifdef RME_HAS_MMD
+                if(!mmdModel)throw std::runtime_error("表情关键帧需要先载入 MMD 模型");int m=mmdModel->findMorph(target.substr(6));if(m<0)throw std::runtime_error("模型没有这个表情："+target.substr(6));
+                auto w=mmdModel->morphOverride(uint32_t(m));value={w?*w:mmdModel->morphWeight(uint32_t(m))};name="表情 "+target.substr(6);
+#else
+                throw std::runtime_error("此版本没有 MMD 支持");
+#endif
+            }else if(rme::anime::isCel(target))throw std::invalid_argument("赛璐璐层在画布上用「新画」或律表格子曝光");
+            else throw std::invalid_argument("未知动画轨道："+target);
+            auto track=timeline.ensure(target,name);auto ease=rme::anime::Ease::Linear;
+            for(auto&k:timeline.tracks[track].keys)if(k.frame==frame)ease=k.ease;
+            if(timeline.tracks[track].locked)throw std::runtime_error("轨道已锁定："+timeline.tracks[track].name);
+            timeline.put(track,{frame,ease,std::move(value)});
+        };
+        auto keySelection=[&](int frame){
+            auto ids=world.placements.selected();if(ids.empty())throw std::invalid_argument("请先在场景中选择要做动画的对象");
+            for(auto id:ids)keyTarget(rme::anime::objectTarget(id),frame,{});return ids.size();
+        };
+        auto trackIndex=[&](const std::string&target){int i=timeline.find(target);if(i<0)throw std::invalid_argument("时间轴上没有这条轨道");return size_t(i);};
+        auto finishEncoder=[&]{
+            if(!animeEncoder||WaitForSingleObject(animeEncoder,0)!=WAIT_OBJECT_0)return;
+            DWORD code=1;GetExitCodeProcess(animeEncoder,&code);CloseHandle(animeEncoder);animeEncoder=nullptr;
+            if(code==0){gui->feedback("视频已导出："+rme::editor::utf8(animeEncoderOutput));std::cout<<"[anime-export] video="<<rme::editor::utf8(animeEncoderOutput)<<std::endl;}
+            else {gui->feedback("ffmpeg 合成视频失败（退出码 "+std::to_string(code)+"）；PNG 序列仍在帧文件夹里",true);std::cout<<"[anime-export] ffmpeg-exit="<<code<<std::endl;}
+        };
+        // ffmpeg turns the PNG sequence (and the project BGM) into an MP4 when it is on PATH.
+        auto encodeVideo=[&]{
+            wchar_t found[MAX_PATH]{};
+            if(!SearchPathW(nullptr,L"ffmpeg.exe",nullptr,MAX_PATH,found,nullptr)){gui->feedback("已导出 "+std::to_string(timeline.frames)+" 帧 PNG 到 "+rme::editor::utf8(animeExport.folder)+"。未找到 ffmpeg，装好 ffmpeg 并加入 PATH 后可自动合成 MP4");std::cout<<"[anime-export] frames="<<timeline.frames<<" ffmpeg=missing"<<std::endl;return;}
+            auto q=[](const std::filesystem::path&p){return L"\""+p.wstring()+L"\"";};
+            std::wstring command=L"\""+std::wstring(found)+L"\" -y -hide_banner -loglevel error -framerate "+std::to_wstring(timeline.fps)+L" -i "+q(animeExport.folder/L"frame_%05d.png");
+            std::filesystem::path bgm;if(!projectAudio.bgm.empty()){bgm=std::filesystem::u8path(projectAudio.bgm);if(bgm.is_relative())bgm=std::filesystem::u8path(project().root())/bgm;std::error_code e;if(!std::filesystem::is_regular_file(bgm,e))bgm.clear();}
+            if(!bgm.empty())command+=L" -i "+q(bgm)+L" -map 0:v -map 1:a -c:a aac -shortest";
+            command+=L" -c:v libx264 -pix_fmt yuv420p -vf \"pad=ceil(iw/2)*2:ceil(ih/2)*2\" "+q(animeExport.video);
+            STARTUPINFOW si{sizeof(si)};PROCESS_INFORMATION pi{};std::vector<wchar_t> line(command.begin(),command.end());line.push_back(0);
+            if(!CreateProcessW(nullptr,line.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi)){gui->feedback("无法启动 ffmpeg；PNG 序列在 "+rme::editor::utf8(animeExport.folder),true);return;}
+            CloseHandle(pi.hThread);animeEncoder=pi.hProcess;animeEncoderOutput=animeExport.video;
+            gui->feedback(std::string("PNG 序列已导出，正在用 ffmpeg 合成 MP4")+(bgm.empty()?"":"（含 BGM）")+"…");std::cout<<"[anime-export] frames="<<timeline.frames<<" ffmpeg=started bgm="<<!bgm.empty()<<std::endl;
+        };
+        // Keeps one exported frame, repeats it for the held frames (on 2s / 3s), moves on.
+        auto keepAnimeFrame=[&](const rme::TxdTexture&image){
+            wchar_t name[32];swprintf(name,32,L"frame_%05d.png",animeExport.next+1);auto shot=animeExport.folder/name;rme::stack::savePng(rme::editor::utf8(shot),image);
+            while(++animeExport.next<timeline.frames&&animeExport.next%timeline.onN!=0){swprintf(name,32,L"frame_%05d.png",animeExport.next+1);std::filesystem::copy_file(shot,animeExport.folder/name,std::filesystem::copy_options::overwrite_existing);}
+            if(animeExport.next>=timeline.frames){animeExport.active=false;world.hideOverlays=false;animeSeek(0);
+#ifdef RME_HAS_MMD
+                if(!animeExport.cpu2d)motionPlaying=animeMotionWasPlaying;
+#endif
+                std::cout<<"[anime-export] size="<<image.width<<'x'<<image.height<<std::endl;encodeVideo();}
+            else if(animeExport.next%12<timeline.onN)gui->hint("导出动画 "+std::to_string(animeExport.next)+" / "+std::to_string(timeline.frames)+" 帧");
+        };
+        auto captureAnimeFrame=[&](auto texture,uint32_t width,uint32_t height){
+            auto rgba=d->readTexture(texture);if(rgba.size()<size_t(width)*height*4)throw std::runtime_error("导出帧读取失败");
+            rme::TxdTexture image;image.width=int(width);image.height=int(height);image.rgba.assign(rgba.begin(),rgba.begin()+size_t(width)*height*4);for(size_t i=3;i<image.rgba.size();i+=4)image.rgba[i]=255;
+            keepAnimeFrame(image);
+        };
+        // 2D: the frame is composed on the CPU from the drawings, at any size.
+        auto composeAnimeFrame=[&]{
+            int w=timeline.exportWidth?timeline.exportWidth:timeline.paperWidth,h=timeline.exportWidth?timeline.exportHeight:timeline.paperHeight;
+            auto frame=rme::anime::compose(timeline,animeExport.next,cels.lookup(),w,h);
+            rme::TxdTexture image;image.width=frame.width;image.height=frame.height;image.rgba=std::move(frame.rgba);keepAnimeFrame(image);
+        };
+        auto animeTick=[&]{
+            if(!animeMode)return;
+            if(!animeLoaded){animeLoaded=true;loadTimeline();}
+            finishEncoder();
+            if(const void*source=
+#ifdef RME_HAS_MMD
+                mmdModel.get()
+#else
+                nullptr
+#endif
+                ;source!=animeMorphSource){animeMorphSource=source;publishTimeline();}
+            if(animeAutoKeyPending){animeAutoKeyPending=false;try{if(animeAutoKeyEdit)animeAutoKeyEdit();publishTimeline();projectDirty=true;}catch(const std::exception&e){gui->feedback(e.what(),true);}}
+            if(playing){animePlaying=false;updateGhosts();return;}
+            if(animeExport.active){animeFrame=animeExport.next;if(animeExport.cpu2d){composeAnimeFrame();}else applyTimeline(animeFrame,true);return;}
+            auto now=std::chrono::steady_clock::now();double dt=std::chrono::duration<double>(now-animeLast).count();animeLast=now;
+            updateGhosts();
+            if(!animePlaying)return;
+            animeFrame+=std::min(dt,.25)*timeline.fps;if(animeFrame>=timeline.frames)animeFrame=std::fmod(animeFrame,double(timeline.frames));
+            int shown=timeline.exposed(int(std::floor(animeFrame)));
+            if(shown!=animeShown||timeline.onN==1){animeShown=shown;applyTimeline(animeFrame,true);}
+            gui->timelineCursor(animeFrame,true);
+        };
+        // Timeline edits that go into undo / redo, with their labels.
+        auto animeEditLabel=[](const rme::gui::Action&a)->const char*{using A=rme::gui::ActionType;switch(a.type){
+            case A::AnimeKey:return "动画关键帧";case A::AnimeDeleteKey:return "删除动画关键帧";case A::AnimeMoveKey:return "移动关键帧";case A::AnimeEase:return "补间缓动";
+            case A::AnimeTrack:return "动画轨道";case A::AnimeSettings:return "时间轴设置";case A::AnimeStyle:return "动漫渲染";case A::AnimeOptions:return "动画选项";
+            case A::AnimeMode2D:return "2D 作画模式";case A::AnimeExpose:return "律表曝光";case A::AnimeLayer:return "新建赛璐璐层";
+            case A::AnimeMorph:return a.second!=0?"表情关键帧":nullptr;default:return nullptr;}};
+        auto animeAction=[&](const rme::gui::Action&action)->bool{
+            using A=rme::gui::ActionType;
+            if(action.type==A::ApplyPlacement&&animeMode&&animeAutoKey)animeAutoKeyPending=true;
+            if(action.type<A::AnimeSeek)return false;
+            if(!animeMode)throw std::runtime_error("时间轴只在 RollingAnime 中可用");
+            if(playing&&action.type!=A::AnimeExportSheet)throw std::runtime_error("请先停止游玩，再编辑动画");
+            if(animeExport.active)throw std::runtime_error("正在导出动画，请稍候");
+            int frame=std::clamp(int(std::floor(action.value)),0,timeline.frames-1);
+            auto edited=[&](const std::string&what){projectDirty=true;publishTimeline();std::cout<<"[anime] "<<what<<" frame="<<frame+1<<" tracks="<<timeline.tracks.size()<<std::endl;};
+            auto whole=[](double x,const char*what,int lo,int hi){if(!std::isfinite(x)||x!=std::floor(x)||x<lo||x>hi)throw std::invalid_argument(std::string(what)+"需要 "+std::to_string(lo)+"–"+std::to_string(hi)+" 的整数");return int(x);};
+            switch(action.type){
+            case A::AnimeSeek:animePlaying=false;animeSeek(action.value);break;
+            case A::AnimePlay:animePlaying=action.value<0?!animePlaying:action.value>0;animeLast=std::chrono::steady_clock::now();if(animePlaying&&int(animeFrame)>=timeline.frames-1)animeFrame=0;animeShown=-1;gui->timelineCursor(animeFrame,animePlaying);if(!animePlaying)refreshEditor();std::cout<<"[anime] playing="<<animePlaying<<std::endl;break;
+            case A::AnimeKey:{
+                if(action.text.empty()){auto n=keySelection(frame);edited("key objects="+std::to_string(n));}
+                else {keyTarget(action.text,frame,action.values);edited("key "+action.text);}
+                gui->feedback("第 "+std::to_string(frame+1)+" 帧已记录关键帧");break;}
+            case A::AnimeDeleteKey:{auto i=trackIndex(action.text);if(timeline.tracks[i].locked)throw std::runtime_error("轨道已锁定");if(!timeline.erase(i,frame))throw std::invalid_argument("这一帧没有关键帧");edited("delete "+action.text);applyTimeline(animeFrame);break;}
+            case A::AnimeMoveKey:{auto i=trackIndex(action.text);if(timeline.tracks[i].locked)throw std::runtime_error("轨道已锁定");int to=std::clamp(int(std::floor(action.second)),0,timeline.frames-1);timeline.move(i,frame,to);edited("move "+action.text+" to="+std::to_string(to+1));applyTimeline(animeFrame);break;}
+            case A::AnimeEase:{auto i=trackIndex(action.text);int e=int(action.second);if(e<0||e>4)throw std::invalid_argument("无效补间缓动");if(!timeline.setEase(i,frame,rme::anime::Ease(e)))throw std::invalid_argument("这一帧没有关键帧");edited(std::string("ease ")+rme::anime::easeName(rme::anime::Ease(e)));applyTimeline(animeFrame);break;}
+            case A::AnimeTrack:{auto i=trackIndex(action.text);auto&t=timeline.tracks[i];
+                if(action.extra=="hide")t.hidden=!t.hidden;else if(action.extra=="lock")t.locked=!t.locked;
+                else if(action.extra=="delete")timeline.tracks.erase(timeline.tracks.begin()+std::ptrdiff_t(i));
+                else if(action.extra=="up"){if(i==0)throw std::invalid_argument("已经在最上层");std::swap(timeline.tracks[i],timeline.tracks[i-1]);}
+                else if(action.extra=="down"){if(i+1>=timeline.tracks.size())throw std::invalid_argument("已经在最下层");std::swap(timeline.tracks[i],timeline.tracks[i+1]);}
+                else throw std::invalid_argument("未知轨道操作");edited("track "+action.extra);applyTimeline(animeFrame);break;}
+            case A::AnimeSettings:{
+                auto next=timeline;auto v=action.values;if(v.size()!=3)throw std::invalid_argument("时间轴设置不完整");
+                next.fps=whole(v[0],"帧率",1,120);next.frames=whole(v[1],"总帧数",1,100000);next.onN=whole(v[2],"拍数",1,4);
+                int dropped=0;for(auto&t:next.tracks){auto before=t.keys.size();std::erase_if(t.keys,[&](auto&k){return k.frame>=next.frames;});dropped+=int(before-t.keys.size());}
+                next.validate();timeline=std::move(next);if(animeFrame>=timeline.frames)animeFrame=timeline.frames-1;animeShown=-1;applyTimeline(animeFrame);
+                edited("settings fps="+std::to_string(timeline.fps)+" frames="+std::to_string(timeline.frames)+" on="+std::to_string(timeline.onN));
+                if(dropped)gui->feedback("缩短时间轴移除了 "+std::to_string(dropped)+" 个超出范围的关键帧");break;}
+            case A::AnimeStyle:{auto v=action.values;if(v.size()!=3||!std::isfinite(v[2])||v[2]<0||v[2]>8)throw std::invalid_argument("描边粗细需要 0–8");timeline.render={v[0]!=0,v[1]!=0,float(v[2])};applyAnimeStyle();edited(std::string("style toon=")+(timeline.render.toon?"1":"0")+" outline="+(timeline.render.outline?"1":"0"));break;}
+            case A::AnimeOptions:{
+                auto v=action.values;if(v.size()!=8)throw std::invalid_argument("动画选项不完整");auto next=timeline;
+                next.onion={v[0]!=0,whole(v[1],"前残影数",0,5),whole(v[2],"后残影数",0,5),whole(v[3],"残影间隔",1,100)};
+                next.exportWidth=whole(v[4],"导出宽度",0,7680);next.exportHeight=whole(v[5],"导出高度",0,4320);
+                if((next.exportWidth==0)!=(next.exportHeight==0))throw std::invalid_argument("导出宽高要么都填，要么都填 0（跟随视口 / 画纸）");
+                if(next.exportWidth&&(next.exportWidth<16||next.exportHeight<16))throw std::invalid_argument("导出尺寸至少 16×16");
+                next.paperWidth=whole(v[6],"画纸宽度",64,4096);next.paperHeight=whole(v[7],"画纸高度",64,4096);
+                next.validate();timeline=std::move(next);
+                edited("options onion="+std::to_string(timeline.onion.enabled)+" export="+std::to_string(timeline.exportWidth)+"x"+std::to_string(timeline.exportHeight)+" paper="+std::to_string(timeline.paperWidth)+"x"+std::to_string(timeline.paperHeight));break;}
+            case A::AnimeMode2D:{
+                timeline.mode2d=action.value!=0;animePlaying=false;
+                // A fresh 2D sheet starts with the usual layers: A and B cels over the background.
+                if(timeline.mode2d&&std::none_of(timeline.tracks.begin(),timeline.tracks.end(),[](auto&t){return rme::anime::isCel(t.target);})){
+                    std::vector<rme::anime::Track> layers;for(auto name:{"A","B","BG"}){rme::anime::Track t;t.name=name;t.target=std::string("cel:")+name;layers.push_back(t);}
+                    timeline.tracks.insert(timeline.tracks.begin(),layers.begin(),layers.end());
+                }
+                edited(std::string("mode2d=")+(timeline.mode2d?"1":"0"));break;}
+            case A::AnimeLayer:{
+                if(action.extra!="add")throw std::invalid_argument("未知层操作");
+                auto name=action.text;if(name.empty()||name.size()>64||name.find_first_of("\\/:*?\"<>|")!=std::string::npos)throw std::invalid_argument("层名不能为空，也不能含 \\ / : * ? \" < > |");
+                if(timeline.find("cel:"+name)>=0)throw std::invalid_argument("已有同名层："+name);
+                rme::anime::Track t;t.name=name;t.target="cel:"+name;timeline.tracks.insert(timeline.tracks.begin(),t);edited("layer add "+name);break;}
+            case A::AnimeExpose:{
+                auto target="cel:"+action.text;if(!rme::anime::isCel(target))throw std::invalid_argument("请先选一个赛璐璐层");
+                int number=int(action.second);if(action.second!=std::floor(action.second)||number<-1||number>9999)throw std::invalid_argument("原画编号需要 0–9999");
+                auto i=timeline.ensure(target,action.text);if(timeline.tracks[i].locked)throw std::runtime_error("层已锁定");
+                if(number<0){if(!timeline.erase(i,frame))throw std::invalid_argument("这一帧没有曝光");}
+                else timeline.put(i,{frame,rme::anime::Ease::Hold,{float(number)}});
+                edited("expose "+action.text+" drawing="+std::to_string(number));break;}
+            case A::AnimeDrawn:projectDirty=true;std::cout<<"[anime] drawn "<<action.text<<'-'<<int(action.value)<<std::endl;break;
+            case A::AnimeMorph:{
+#ifdef RME_HAS_MMD
+                if(!mmdModel)throw std::runtime_error("请先载入 MMD 模型");int m=mmdModel->findMorph(action.text);if(m<0)throw std::invalid_argument("模型没有这个表情："+action.text);
+                mmdModel->setMorph(uint32_t(m),float(std::clamp(action.value,0.0,1.0)));
+                if(action.second!=0){keyTarget("morph:"+action.text,int(std::floor(animeFrame)),{});frame=int(std::floor(animeFrame));edited("key morph:"+action.text);gui->feedback("第 "+std::to_string(frame+1)+" 帧已记录表情「"+action.text+"」");}
+#else
+                throw std::runtime_error("此版本没有 MMD 支持");
+#endif
+                break;}
+            case A::AnimeAutoKey:animeAutoKey=action.value!=0;gui->feedback(animeAutoKey?"自动关键帧已开启：应用变换时会在当前帧记录关键帧":"自动关键帧已关闭");break;
+            case A::AnimeExportSheet:{auto path=std::filesystem::u8path(action.text);if(path.empty())throw std::invalid_argument("请指定律表文件");std::ofstream out(path,std::ios::binary|std::ios::trunc);out<<rme::anime::timesheetCsv(timeline);if(!out)throw std::runtime_error("无法写入律表："+action.text);gui->feedback("律表已导出："+action.text);std::cout<<"[anime-export] timesheet="<<action.text<<std::endl;break;}
+            case A::AnimeExportVideo:{
+                if(animeEncoder)throw std::runtime_error("上一段视频还在合成，请稍候");
+                auto video=std::filesystem::u8path(action.text);if(video.empty())throw std::invalid_argument("请指定视频文件");if(video.extension().empty())video+=L".mp4";
+                auto folder=video.parent_path()/(video.stem().wstring()+L"_frames");std::filesystem::create_directories(folder);
+                for(auto&e:std::filesystem::directory_iterator(folder))if(e.is_regular_file()&&e.path().extension()==L".png"&&e.path().filename().wstring().starts_with(L"frame_"))std::filesystem::remove(e.path());
+                animePlaying=false;animeExport.cpu2d=timeline.mode2d;
+#ifdef RME_HAS_MMD
+                /* Free-running MMD motion would differ on every export; frames follow the timeline only. */
+                if(!animeExport.cpu2d){animeMotionWasPlaying=motionPlaying;motionPlaying=false;}
+#endif
+                animeExport.active=true;animeExport.next=0;animeExport.folder=folder;animeExport.video=video;world.hideOverlays=true;world.setGhosts({});
+                gui->feedback("开始导出 "+std::to_string(timeline.frames)+" 帧（"+std::to_string(timeline.fps)+" fps）到 "+rme::editor::utf8(folder));std::cout<<"[anime-export] start frames="<<timeline.frames<<" mode2d="<<animeExport.cpu2d<<" folder="<<rme::editor::utf8(folder)<<std::endl;break;}
+            default:return false;
+            }
+            return true;
+        };
 
         gui->gameplay(characterAsset,gameAssembly,{characterClips.idle,characterClips.walk,characterClips.run});gui->playState(playing);
         auto previousCamera=orbit.state();
         auto captureProject=[&](){
-            rme::editor::ProjectDocument doc;doc.avgScript=avgScript;doc.avgEnabled=avgEnabled;doc.menuDesign=menuText;doc.stack=stackOptions;doc.audio=projectAudio;doc.character=characterAsset;doc.gameplayAssembly=gameAssembly;doc.locomotionClips={characterClips.idle,characterClips.walk,characterClips.run};doc.spectrum=spectrumState;doc.lighting=world.lights;doc.medium=mediumState;doc.root=project().root();doc.activeMotion=activeMotion;doc.activePose=activePose;doc.scene=rme::editor::utf8(std::filesystem::absolute(std::filesystem::u8path(scene)).lexically_normal());doc.objects=world.placements.objects();doc.selection=world.placements.selected();doc.sceneModelsIncluded=world.editorScene;doc.camera=orbit.state();doc.clip=motionClip;doc.motionTime=motionTime;doc.motionPlaying=motionPlaying;doc.worldTime=worldClock.seconds();doc.timeScale=worldClock.scale();doc.placementMode=placeMode;doc.plane=placementPlane;doc.snap=placementSnap;doc.streaming=world.streamConfig();
+            rme::editor::ProjectDocument doc;if(animeMode)doc.animeTimeline=rme::anime::timelineText(timeline);doc.avgScript=avgScript;doc.avgEnabled=avgEnabled;doc.menuDesign=menuText;doc.stack=stackOptions;doc.audio=projectAudio;doc.character=characterAsset;doc.gameplayAssembly=gameAssembly;doc.locomotionClips={characterClips.idle,characterClips.walk,characterClips.run};doc.spectrum=spectrumState;doc.lighting=world.lights;doc.medium=mediumState;doc.root=project().root();doc.activeMotion=activeMotion;doc.activePose=activePose;doc.scene=rme::editor::utf8(std::filesystem::absolute(std::filesystem::u8path(scene)).lexically_normal());doc.objects=world.placements.objects();doc.selection=world.placements.selected();doc.sceneModelsIncluded=world.editorScene;doc.camera=orbit.state();doc.clip=motionClip;doc.motionTime=motionTime;doc.motionPlaying=motionPlaying;doc.worldTime=worldClock.seconds();doc.timeScale=worldClock.scale();doc.placementMode=placeMode;doc.plane=placementPlane;doc.snap=placementSnap;doc.streaming=world.streamConfig();
 #ifdef RME_HAS_PARTICLES
             auto&config=sparksOptions.config;doc.particlePhysics={config.floor,config.gravity,config.drag,config.bounce,config.friction,config.burst?1.f:0.f};doc.particleCapacity=config.capacity;doc.particleSeed=config.seed;doc.particleRate=config.rate;doc.particleOrigin=config.origin;doc.particleSmoke=config.smoke;doc.particleMeshCollision=config.meshCollision;
 #endif
             return doc;
         };
         auto saveEditorProject=[&](const std::string&file){
-            auto requested=std::filesystem::u8path(file);if(requested.is_relative())requested=std::filesystem::u8path(project().root())/requested;auto path=rme::editor::utf8(std::filesystem::absolute(requested).lexically_normal());auto doc=playing&&editSnapshot?*editSnapshot:captureProject();rme::editor::saveProject(path,doc);if(playing&&editSnapshot)editWasDirty=false;activeProjectFile=path;projectDirty=false;previousCamera=orbit.state();gui->projectSaved(activeProjectFile);refreshEditor();std::cout<<"[project] saved="<<path<<" objects="<<doc.objects.size()<<std::endl;
+            auto requested=std::filesystem::u8path(file);if(requested.is_relative())requested=std::filesystem::u8path(project().root())/requested;auto path=rme::editor::utf8(std::filesystem::absolute(requested).lexically_normal());auto doc=playing&&editSnapshot?*editSnapshot:captureProject();rme::editor::saveProject(path,doc);saveTimelineFile();if(playing&&editSnapshot)editWasDirty=false;activeProjectFile=path;projectDirty=false;previousCamera=orbit.state();gui->projectSaved(activeProjectFile);refreshEditor();std::cout<<"[project] saved="<<path<<" objects="<<doc.objects.size()<<std::endl;
         };
         auto allowProjectChange=[&](){
             if(!gui->created()||!projectDirty||discardOnClose)return true;
@@ -1255,7 +1561,7 @@ int wmain(int argc, wchar_t **argv)
             if(playing&&frame)throw std::runtime_error("请先停止游玩，再打开项目");
             if(networkOptions.enabled&&frame)throw std::runtime_error("请先退出联机会话，再打开项目");
             if(!approved&&!allowProjectChange())return;
-            applyProject(std::move(doc),path);history.clear();
+            applyProject(std::move(doc),path);history.clear();if(animeLoaded)loadTimeline();
             std::cout<<"[project] opened="<<path<<" objects="<<world.placements.objects().size()<<" keys="<<motionClip.keys.size()<<std::endl;
             if(useSettings){
                 settings.lastProject=path;saveSettings();
@@ -1283,6 +1589,7 @@ int wmain(int argc, wchar_t **argv)
             for(auto&s:registered)if(std::find(remaining.begin(),remaining.end(),s)==remaining.end())edit.removedAssets.push_back(s);
             history.push(std::move(edit));
         };
+        animeAutoKeyEdit=[&]{recordEdit("自动关键帧",0,false,[&]{keySelection(int(animeFrame));});};
         auto editLabel=[](rme::gui::ActionType type)->const char*{using A=rme::gui::ActionType;switch(type){
             case A::EditLight:return "光源";case A::ApplyMedium:return "光学介质";case A::ApplySpectrum:return "渲染光谱";case A::DeleteObjects:return "删除对象";
             case A::ApplyPlacement:return "变换";case A::LoadPrefab:return "实例化套装";case A::ImportAsset:case A::LoadAsset:return "放入素材";case A::AddPrimitive:return "添加基本体";case A::DropAsset:return "拖放素材";case A::DeleteAsset:return "移除资产";
@@ -1321,6 +1628,7 @@ int wmain(int argc, wchar_t **argv)
                 if(changed(S::Medium)){d->graphicsQueue().waitIdle();mediumState=doc.medium;gui->medium(mediumState);volumeRenderer.reset();volumeTarget=0;}
                 if(changed(S::Spectrum)){spectrumState=doc.spectrum;gui->spectrum(spectrumState);}
             }
+            if(changed(S::Anime)&&animeMode&&!doc.animeTimeline.empty()){timeline=rme::anime::parseTimeline(doc.animeTimeline);animePlaying=false;animeShown=-1;applyAnimeStyle();animeSeek(std::min(animeFrame,double(timeline.frames-1)));publishTimeline();}
             for(auto&source:edit->removedAssets)try{
                 if(!redo)project().import(source);
                 else for(auto&a:project().assets())if(a.source==source){project().removeAsset(a.record);break;}
@@ -1338,9 +1646,9 @@ int wmain(int argc, wchar_t **argv)
                 rme::editor::createStudioProject(action.text,RME_SAMPLE_CHARACTER);openEditorProject(action.text,true);
             }
             else if(action.type==A::OpenProject)openEditorProject(action.text);
-            else if(action.type==A::RegisterProject){rme::gui::registerProjectFiles();gui->feedback("已登记 .rmeproj 打开方式；已有默认应用时请在 Windows 选择 RME。");}
+            else if(action.type==A::RegisterProject){if(animeMode){rme::gui::registerProjectFiles(true);gui->feedback("已登记 .raeproj 打开方式；已有默认应用时请在 Windows 选择 RollingAnime。");}else{rme::gui::registerProjectFiles();gui->feedback("已登记 .rmeproj 打开方式；已有默认应用时请在 Windows 选择 RME。");}}
             else if(action.type==A::CloseEditor){if(allowProjectChange()){quit=true;
-                if(useSettings){auto l=gui->layout();settings.window=l.window;settings.maximized=l.maximized;settings.panelsCollapsed=l.panelsCollapsed;settings.panel=l.panel;settings.collapsedGroups=l.collapsedGroups;
+                if(useSettings){auto l=gui->layout();settings.window=l.window;settings.maximized=l.maximized;settings.panelsCollapsed=l.panelsCollapsed;settings.panel=l.panel;settings.collapsedGroups=l.collapsedGroups;settings.language=l.language==1?"en":l.language==2?"ja":"zh";
                     settings.backend=backend==Backend::D3D12?"d3d12":"vulkan";if(!activeProjectFile.empty())settings.lastProject=activeProjectFile;saveSettings();std::cout<<"[settings] saved="<<rme::editor::EngineSettings::file()<<std::endl;}}}
             else return false;return true;
         };
@@ -1835,6 +2143,8 @@ int wmain(int argc, wchar_t **argv)
                     else {auto output=std::filesystem::u8path(action.text);if(output.empty())throw std::invalid_argument("请指定新导出目录");if(output.is_relative())output=std::filesystem::u8path(project().root())/output;auto snapshot=folder/L"game.rmeproj";rme::editor::saveProject(rme::editor::utf8(snapshot),captureProject());arguments.push_back(L"--project="+snapshot.wstring());arguments.push_back(L"--output="+std::filesystem::absolute(output).lexically_normal().wstring());arguments.push_back(L"--name="+std::filesystem::u8path(action.arguments.at(0)).wstring());arguments.push_back(L"--endpoint="+std::filesystem::u8path(action.arguments.at(1)).wstring());if(action.value!=0)arguments.push_back(L"--zip");}
                     exportJob.start(executableRoot/L"rme_export.exe",arguments,folder/L"export.log");gui->exportBusy(true);gui->feedback("正在导出；可继续编辑，导出使用点击时的场景快照。");std::cout<<"[studio-export] started target="<<action.extra<<std::endl;continue;
                 }
+                if(auto label=animeMode?animeEditLabel(action):nullptr){bool handled=false;recordEdit(label,0,false,[&]{handled=animeAction(action);});if(handled)continue;}
+                else if(animeAction(action))continue;
                 if(action.type==A::TogglePlay){togglePlay(action);gui->feedback(playing?"游玩中；F4 停止并恢复编辑":"已停止游玩并恢复编辑状态");continue;}
                 if(action.type==A::ShowScriptEditor){
 #ifdef RME_HAS_MONO
@@ -1937,7 +2247,7 @@ int wmain(int argc, wchar_t **argv)
             if(quit&&exitNow())break;
             auto currentCamera=orbit.state();if(currentCamera.target.x!=previousCamera.target.x||currentCamera.target.y!=previousCamera.target.y||currentCamera.target.z!=previousCamera.target.z||currentCamera.yaw!=previousCamera.yaw||currentCamera.pitch!=previousCamera.pitch||currentCamera.distance!=previousCamera.distance||currentCamera.fov!=previousCamera.fov){if(gui->created()&&!networkOptions.enabled&&!playing)projectDirty=true;previousCamera=currentCamera;}
             gui->projectInformation(activeProjectFile,projectDirty);
-            gui->history(history.undo()?history.undo()->label:"",history.redo()?history.redo()->label:"");
+            gui->history(history.undo()?history.undo()->label:"",history.redo()?history.redo()->label:"",history.serial());
             preview->editorTools(gui->created()&&!networkOptions.enabled&&!playing,placeMode);
             for(auto&event:preview->takeSelections())try {
                 RECT view{};GetClientRect(hwnd,&view);auto eye=orbit.eye();auto state=orbit.state();auto camera=viewCamera(float(std::max(1L,view.right))/std::max(1L,view.bottom));
@@ -2003,6 +2313,7 @@ int wmain(int argc, wchar_t **argv)
             if(networkClient && networkClient->connection()==rme::net::Connection::Connected)
                 worldFrame=worldClock.follow(realDelta,networkClient->worldSeconds());
             else worldFrame=worldClock.advance(realDelta,limit?std::optional<double>(1./60):std::nullopt);
+            animeTick();
             world.update(orbit.state().target,worldFrame,networkClient?networkClient->clockStatus().rtt*.5:0);
             syncPhysicsObjects();
             gameplayApi.input=preview->actions();
@@ -2085,11 +2396,16 @@ int wmain(int argc, wchar_t **argv)
                 Sleep(10);
                 continue;
             }
-            if (w != width || h != height)
+            const uint32_t windowW = w, windowH = h;
+            if (w != swapWidth || h != swapHeight)
             {
                 d->resize(w, h);
-                targets(w, h);
+                swapWidth = w;
+                swapHeight = h;
             }
+            if(animeExport.active&&!animeExport.cpu2d&&timeline.exportWidth>0){w=uint32_t(timeline.exportWidth);h=uint32_t(timeline.exportHeight);}
+            if (w != width || h != height)
+                targets(w, h);
             // Project music starts with Play (also in exported games) and stops with it.
             if(playing!=musicRunning){
                 musicRunning=playing;
@@ -2126,7 +2442,7 @@ int wmain(int argc, wchar_t **argv)
             auto f = d->beginFrame();
             if (!f)
             {
-                d->resize(w, h);
+                d->resize(windowW, windowH);
                 continue;
             }
             auto &c = *f.commands;
@@ -2280,6 +2596,7 @@ int wmain(int argc, wchar_t **argv)
                 throw std::runtime_error(error);
             graph.execute(c);
             auto ticket = d->endFrame(f);
+            if(animeExport.active&&!animeExport.cpu2d&&!playing)captureAnimeFrame(shownTexture,w,h);
             {auto now=std::chrono::steady_clock::now();rate.worst=std::max(rate.worst,std::chrono::duration<double,std::milli>(now-rate.last).count());rate.last=now;++rate.frames;}
             if(character)character->submitted(ticket);
             if(volumeRenderer)volumeRenderer->submitted(ticket);
