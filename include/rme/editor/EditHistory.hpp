@@ -14,6 +14,7 @@ enum class Section {
   Medium,
   Particles,
   Gameplay,
+  Anime,
   Count
 };
 using Sections = std::array<std::string, size_t(Section::Count)>;
@@ -67,6 +68,7 @@ inline Sections sections(const ProjectDocument &d) {
                         << std::quoted(d.audio.bgm) << d.audio.bgmVolume << ' ' << d.audio.bgmLoop << std::quoted(d.audio.ambient)
                         << d.audio.ambientVolume << std::quoted(d.audio.jump) << std::quoted(d.audio.footstep)
                         << std::quoted(d.audio.menu) << d.audio.effectsVolume;
+  at(Section::Anime) << d.animeTimeline;
   Sections result;
   for (size_t i = 0; i < out.size(); ++i)
     result[i] = out[i].str();
@@ -106,6 +108,7 @@ inline void copySection(Section s, const ProjectDocument &from,
     to.stack = from.stack;
     to.audio = from.audio;
     break;
+  case Section::Anime: to.animeTimeline = from.animeTimeline; break;
   case Section::Count: break;
   }
 }
@@ -118,6 +121,7 @@ struct Edit {
 class EditHistory {
   std::vector<Edit> edits_;
   size_t cursor_ = 0;
+  uint64_t serial_ = 0;
 
 public:
   static constexpr size_t limit = 100;
@@ -139,11 +143,15 @@ public:
       return true;
     }
     edits_.push_back(std::move(e));
+    ++serial_;
     if (edits_.size() > limit)
       edits_.erase(edits_.begin());
     cursor_ = edits_.size();
     return true;
   }
+  // Counts new undo steps (merged edits extend the last one): lets a second history, such as
+  // the 2D drawing desk's strokes, interleave with this one in the order things were done.
+  uint64_t serial() const { return serial_; }
   const Edit *undo() const { return cursor_ ? &edits_[cursor_ - 1] : nullptr; }
   const Edit *redo() const {
     return cursor_ < edits_.size() ? &edits_[cursor_] : nullptr;

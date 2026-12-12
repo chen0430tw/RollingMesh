@@ -16,8 +16,12 @@ struct EngineSettings {
   bool maximized = false, panelsCollapsed = false;
   int panel = -1;                       // last tool panel page, -1 = default
   int collapsedGroups = 0;              // folded navigation groups, one bit each
+  std::string language = "zh";          // UI language: zh, en or ja
   std::set<std::string> enabledPlugins; // manifest paths, plus "builtin:<kind>" for built-in modules
 
+  // Program whose settings these are: "RollingMesh" (RME Studio, default) or
+  // "RollingAnime"; picks %LOCALAPPDATA%\<program>\Studio. Call before folder().
+  static void application(const std::wstring &program);
   static std::string folder();          // created on demand
   static std::string file();
   static std::string pluginFolder();    // created on demand

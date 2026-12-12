@@ -8,6 +8,9 @@
 #include <shlobj.h>
 // clang-format on
 #include "rme/platform/ControlGui.hpp"
+#include "CelCanvas.hpp"
+#include "rme/platform/Localization.hpp"
+#include "TimelineView.hpp"
 #include "rme/platform/WindowsIcon.hpp"
 #include "rme/editor/EditorAssets.hpp"
 #include "rme/avg/Menu.hpp"
@@ -52,9 +55,10 @@ std::string utf8(const std::wstring &s) {
                       out.data(), n, nullptr, nullptr);
   return out;
 }
+// Labels are written in Chinese; set() shows them in the current UI language.
 void set(HWND h, const std::wstring &s) {
   if (h)
-    SetWindowTextW(h, s.c_str());
+    SetWindowTextW(h, tr(s).c_str());
 }
 std::wstring text(HWND h) {
   int n = GetWindowTextLengthW(h);
@@ -135,6 +139,9 @@ struct Window::Impl {
   std::vector<std::string> treeFiles;
   std::vector<uint64_t> observedSelection;
   std::string undoLabel, redoLabel;
+  // RollingAnime: one undo order over project edits ('P') and drawing-desk strokes ('C').
+  std::vector<char> undoOrder, redoOrder;
+  uint64_t projectSerial = 0;
   unsigned dpi = 96;
   Status status;
   std::vector<Action> actions;
@@ -310,6 +317,12 @@ struct Window::Impl {
   Impl(void *o, Options options, bool hide)
       : owner(static_cast<HWND>(o)), integrated(options.integrated),
         hidden(hide), startLayout(options.layout) {
+    language(Language(std::clamp(options.layout.language, 0, 2)));
+    anime = options.anime;
+    if (anime) {
+      showTimeline = true;
+      bottomHeight = 300;
+    }
     if (!IsWindow(owner))
       throw std::invalid_argument("GUI needs a valid engine owner window");
     if (!SetWindowSubclass(owner, closeOwner, reinterpret_cast<UINT_PTR>(this),
@@ -421,7 +434,7 @@ struct Window::Impl {
             WS_TABSTOP | ES_AUTOHSCROLL);
     SendMessageW(GetDlgItem(hwnd, ProjectFile), EM_SETLIMITTEXT, 32767, 0);
     SendMessageW(GetDlgItem(hwnd, ProjectFile), EM_SETCUEBANNER, 0,
-                 reinterpret_cast<LPARAM>(L"项目文件 .rmeproj"));
+                 reinterpret_cast<LPARAM>(tr(anime ? L"项目文件 .raeproj" : L"项目文件 .rmeproj")));
     control(hwnd, L"BUTTON", L"打开项目", OpenProject, 405, 58, 95, 29,
             WS_TABSTOP);
     control(hwnd, L"BUTTON", L"保存项目", SaveProject, 510, 58, 95, 29,
@@ -465,6 +478,18 @@ struct Window::Impl {
       LRESULT result = 0;
       if (p->themed(h, m, w, l, result))
         return result;
+      if (m == WM_HSCROLL && l && GetDlgCtrlID(reinterpret_cast<HWND>(l)) == TlMorphWeight) {
+        try {
+          p->morphSlider(LOWORD(w) == TB_ENDTRACK);
+        } catch (...) {
+          p->error = std::current_exception();
+        }
+        return 0;
+      }
+      if (m == WM_INITMENUPOPUP) {
+        p->syncMenuChecks(reinterpret_cast<HMENU>(w));
+        return 0;
+      }
       if (m == WM_COMMAND) {
         auto source = reinterpret_cast<HWND>(l);
         try {
@@ -801,6 +826,10 @@ struct Window::Impl {
     HFONT old[]{font, boldFont, titleFont};
     makeFonts();
     applyFonts();
+    if (timelineView)
+      timelineView->dpi(dpi);
+    if (celCanvas)
+      celCanvas->dpi(dpi);
     for (auto f : old)
       DeleteObject(f);
     if (auto list = suiteItem(DockAssetList))
@@ -848,7 +877,7 @@ struct Window::Impl {
       return true;
     }
     if (m == WM_DRAWITEM && ((w >= WorldTab && w <= MediumTab) ||
-                             w == DockAssets || w == DockOutput)) {
+                             w == DockAssets || w == DockOutput || w == DockTimeline)) {
       drawTab(*reinterpret_cast<DRAWITEMSTRUCT *>(l));
       result = TRUE;
       return true;
@@ -899,9 +928,11 @@ struct Window::Impl {
     }
   }
   void drawTab(const DRAWITEMSTRUCT &d) {
-    bool dock = d.CtlID == DockAssets || d.CtlID == DockOutput;
-    bool active = dock ? (d.CtlID == DockOutput) == showOutput
-                       : d.CtlID - WorldTab == selected;
+    bool dock = d.CtlID == DockAssets || d.CtlID == DockOutput || d.CtlID == DockTimeline;
+    bool active = !dock ? d.CtlID - WorldTab == selected
+                  : d.CtlID == DockTimeline ? showTimeline
+                  : d.CtlID == DockOutput   ? showOutput && !showTimeline
+                                            : !showOutput && !showTimeline;
     auto r = d.rcItem;
     FillRect(d.hDC, &r, active ? pageBrush : frameBrush);
     if (active) {
@@ -934,6 +965,12 @@ struct Window::Impl {
   // ---- Integrated workspace -------------------------------------------------
   // Sizes are 96-dpi units; the user drags the gaps between docks.
   int leftWidth = 220, rightWidth = 470, bottomHeight = 190;
+  // RollingAnime: timeline tab of the bottom dock.
+  bool anime = false, showTimeline = false, timelinePlaying = false;
+  std::unique_ptr<TimelineView> timelineView;
+  std::unique_ptr<CelCanvas> celCanvas;
+  bool canvas2d = false; // the timeline is in hand-drawn 2D mode: the drawing desk replaces the 3D view
+  std::vector<std::string> morphNames;
   int dragging = 0;
   bool showOutput = false, syncingDock = false, feedbackError = false;
   std::wstring outputText;
@@ -970,6 +1007,28 @@ struct Window::Impl {
   HWND suiteItem(unsigned id) const {
     return suite ? GetDlgItem(suite, int(id)) : nullptr;
   }
+  // Button width that fits its label in the current language, at least `least` pixels.
+  int fit(unsigned id, int least) {
+    auto c = suiteItem(id);
+    if (!c)
+      return least;
+    // Labels need a little air, check boxes room for the box, buttons their frame.
+    wchar_t cls[32]{};
+    GetClassNameW(c, cls, 32);
+    auto style = GetWindowLongW(c, GWL_STYLE);
+    bool box = !_wcsicmp(cls, L"Button") && ((style & 0xF) == BS_AUTOCHECKBOX || (style & 0xF) == BS_CHECKBOX);
+    int pad = !_wcsicmp(cls, L"Static") ? px(6) : box ? px(24) : !_wcsicmp(cls, L"Button") ? px(16) : -1;
+    if (pad < 0)
+      return least;
+    auto label = text(c);
+    auto dc = GetDC(c);
+    auto old = SelectObject(dc, font);
+    SIZE size{};
+    GetTextExtentPoint32W(dc, label.c_str(), int(label.size()), &size);
+    SelectObject(dc, old);
+    ReleaseDC(c, dc);
+    return std::max(least, int(size.cx) + pad);
+  }
   void place(unsigned id, int x, int y, int w, int h, bool visible = true) {
     auto c = suiteItem(id);
     if (!c)
@@ -993,8 +1052,14 @@ struct Window::Impl {
                        {MenuScript, 82, 16},  {ToggleDocks, 118, 4}};
     int x = px(8);
     for (auto &t : tools) {
-      place(t.id, x, px(6), px(t.width), px(28));
-      x += px(t.width + t.gap);
+      bool game = t.id == TogglePlay || t.id == Pause || t.id == MenuScript;
+      if (anime && game) {
+        place(t.id, 0, 0, 0, 0, false);
+        continue;
+      }
+      int width = fit(t.id, px(t.width));
+      place(t.id, x, px(6), width, px(28));
+      x += width + px(t.gap);
     }
     place(FpsText, x + px(8), px(11), px(216), px(20));
     x += px(224);
@@ -1006,6 +1071,13 @@ struct Window::Impl {
     MoveWindow(owner, a.view.left, a.view.top,
                std::max(1L, a.view.right - a.view.left),
                std::max(1L, a.view.bottom - a.view.top), TRUE);
+    if (celCanvas) {
+      bool desk = anime && canvas2d;
+      MoveWindow(celCanvas->hwnd(), a.view.left, a.view.top, std::max(1L, a.view.right - a.view.left),
+                 std::max(1L, a.view.bottom - a.view.top), TRUE);
+      ShowWindow(celCanvas->hwnd(), desk ? SW_SHOW : SW_HIDE);
+      ShowWindow(owner, desk ? SW_HIDE : SW_SHOW);
+    }
     if (hwnd && a.docks)
       MoveWindow(hwnd, a.right.left, a.right.top, a.right.right - a.right.left,
                  a.right.bottom - a.right.top, TRUE);
@@ -1018,15 +1090,19 @@ struct Window::Impl {
           lw - px(16), px(20), a.docks);
     place(DockLights, 0, a.left.bottom - lights, lw, lights, a.docks);
     int bt = a.bottom.top, bw = a.bottom.right, bh = a.bottom.bottom - bt;
-    bool assets = a.docks && !showOutput;
+    bool assets = a.docks && !showOutput && !showTimeline;
     place(DockAssets, 0, bt, px(84), px(30), a.docks);
     place(DockOutput, px(84), bt, px(84), px(30), a.docks);
-    place(DockImport, px(178), bt + px(2), px(72), px(26), assets);
-    place(LoadAsset, px(254), bt + px(2), px(90), px(26), assets);
-    place(UseAsCharacter, px(348), bt + px(2), px(82), px(26), assets);
-    place(DockDelete, px(434), bt + px(2), px(60), px(26), assets);
-    place(DockFilter, px(502), bt + px(3), std::min(px(220), bw - px(510)),
-          px(24), assets && bw > px(570));
+    int dx = px(178);
+    for (auto [id, least, shown] : {std::tuple{unsigned(DockImport), 72, true}, {unsigned(LoadAsset), 90, true},
+                                    {unsigned(UseAsCharacter), 82, !anime}, {unsigned(DockDelete), 60, true}}) {
+      int width = fit(id, px(least));
+      place(id, dx, bt + px(2), width, px(26), assets && shown);
+      if (shown)
+        dx += width + px(4);
+    }
+    place(DockFilter, dx + px(4), bt + px(3), std::min(px(220), bw - dx - px(8)),
+          px(24), assets && bw > dx + px(70));
     bool picture = assets && !thumbnail.empty() && bw > px(420);
     int side = picture ? std::min(px(300), bw / 3) : 0;
     place(DockAssetList, 0, bt + px(31), bw - side, bh - px(31), assets);
@@ -1034,7 +1110,9 @@ struct Window::Impl {
           bh - px(62), picture);
     place(DockPreviewText, bw - side + px(6), bt + bh - px(24), side - px(12),
           px(20), picture);
-    place(DockLog, 0, bt + px(31), bw, bh - px(31), a.docks && showOutput);
+    place(DockLog, 0, bt + px(31), bw, bh - px(31), a.docks && showOutput && !showTimeline);
+    if (anime)
+      layoutTimeline(a.docks, a.docks && showTimeline, bt, bw, bh);
     InvalidateRect(suite, nullptr, TRUE);
   }
   // 1 = left dock, 2 = right dock, 3 = bottom dock.
@@ -1064,6 +1142,339 @@ struct Window::Impl {
     layoutSuite();
     UpdateWindow(suite);
   }
+  // ---- RollingAnime timeline dock ------------------------------------------
+  template <class Add> void createTimelineControls(Add &add) {
+    INITCOMMONCONTROLSEX bars{sizeof(bars), ICC_BAR_CLASSES};
+    InitCommonControlsEx(&bars);
+    add(L"BUTTON", L"时间轴", DockTimeline, BS_OWNERDRAW);
+    add(L"BUTTON", L"|◀", TlFirst);
+    add(L"BUTTON", L"◀◆", TlPrevKey);
+    add(L"BUTTON", L"▶ 播放", TlPlay);
+    add(L"BUTTON", L"◆▶", TlNextKey);
+    add(L"BUTTON", L"▶|", TlLast);
+    add(L"BUTTON", L"◆ 关键帧", TlKey);
+    add(L"BUTTON", L"镜头关键帧", TlCameraKey);
+    add(L"BUTTON", L"删除关键帧", TlDeleteKey);
+    auto ease = add(L"COMBOBOX", L"", TlEase, CBS_DROPDOWNLIST | WS_VSCROLL);
+    for (auto name : {L"保持", L"线性", L"缓入", L"缓出", L"缓入缓出"})
+      SendMessageW(ease, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
+    SendMessageW(ease, CB_SETCURSEL, 1, 0);
+    add(L"BUTTON", L"自动关键帧", TlAutoKey, BS_AUTOCHECKBOX);
+    add(L"STATIC", L"帧 1 / 120", TlFrame, SS_ENDELLIPSIS | SS_NOPREFIX);
+    add(L"STATIC", L"帧率", TlFpsLabel, SS_RIGHT);
+    add(L"EDIT", L"24", TlFps, ES_NUMBER);
+    add(L"STATIC", L"总帧数", TlLengthLabel, SS_RIGHT);
+    add(L"EDIT", L"120", TlLength, ES_NUMBER);
+    auto on = add(L"COMBOBOX", L"", TlOnN, CBS_DROPDOWNLIST | WS_VSCROLL);
+    for (auto name : {L"逐帧（一拍一）", L"一拍二", L"一拍三", L"一拍四"})
+      SendMessageW(on, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
+    SendMessageW(on, CB_SETCURSEL, 0, 0);
+    add(L"BUTTON", L"应用", TlApply);
+    add(L"BUTTON", L"卡通着色", TlToon, BS_AUTOCHECKBOX);
+    add(L"BUTTON", L"描边", TlOutline, BS_AUTOCHECKBOX);
+    add(L"STATIC", L"粗细", TlWidthLabel, SS_RIGHT);
+    add(L"EDIT", L"1.5", TlOutlineWidth);
+    add(L"BUTTON", L"导出视频…", TlExportVideo);
+    add(L"BUTTON", L"导出律表…", TlExportSheet);
+    add(L"STATIC", L"MMD 表情", TlMorphLabel, SS_RIGHT);
+    add(L"COMBOBOX", L"", TlMorph, CBS_DROPDOWNLIST | WS_VSCROLL);
+    auto slider = add(TRACKBAR_CLASSW, L"", TlMorphWeight, TBS_HORZ | TBS_NOTICKS | WS_TABSTOP);
+    SendMessageW(slider, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
+    add(L"BUTTON", L"表情关键帧", TlMorphKey);
+    add(L"BUTTON", L"光源关键帧", TlLightKey);
+    add(L"BUTTON", L"洋葱皮", TlOnion, BS_AUTOCHECKBOX);
+    add(L"STATIC", L"间隔", TlOnionLabel, SS_RIGHT);
+    add(L"EDIT", L"3", TlOnionSpacing, ES_NUMBER);
+    add(L"STATIC", L"导出尺寸", TlExportLabel, SS_RIGHT);
+    add(L"EDIT", L"0", TlExportWidth, ES_NUMBER);
+    add(L"EDIT", L"0", TlExportHeight, ES_NUMBER);
+    add(L"BUTTON", L"2D 作画", TlMode2D, BS_AUTOCHECKBOX);
+    celCanvas = std::make_unique<CelCanvas>(suite, CelCanvasId, font, dpi, [this](Action a) {
+      if (a.type == ActionType::AnimeDrawn && a.extra == "error") {
+        std::cerr << "[gui-error] canvas: " << a.text << std::endl;
+        feedback(a.text, true);
+        return;
+      }
+      queue(std::move(a));
+    });
+    celCanvas->stepped = [this] { canvasStepped(); };
+    timelineView = std::make_unique<TimelineView>(suite, TimelineCanvas, font, dpi, [this](Action a) {
+      queue(std::move(a));
+    });
+    SendMessageW(suiteItem(TlToon), BM_SETCHECK, BST_CHECKED, 0);
+    SendMessageW(suiteItem(TlOutline), BM_SETCHECK, BST_CHECKED, 0);
+  }
+  void layoutTimeline(bool docks, bool shown, int bt, int bw, int bh) {
+    place(DockTimeline, px(168), bt, px(84), px(30), docks);
+    int x = px(262), y = bt + px(2);
+    auto put = [&](unsigned id, int w, int gap = 4, int dy = 0, int h = 26) {
+      int width = fit(id, px(w));
+      place(id, x, y + px(dy), width, px(h), shown);
+      x += width + px(gap);
+    };
+    put(TlFirst, 30);
+    put(TlPrevKey, 36);
+    put(TlPlay, 72);
+    put(TlNextKey, 36);
+    put(TlLast, 30, 14);
+    put(TlKey, 84);
+    put(TlCameraKey, 90);
+    put(TlDeleteKey, 86, 10);
+    put(TlEase, 96, 10, 0, 240);
+    put(TlAutoKey, 100, 10, 0, 26);
+    put(TlFrame, 230, 4, 5, 20);
+    x = px(8);
+    y = bt + px(33);
+    put(TlFpsLabel, 36, 4, 5, 20);
+    put(TlFps, 40, 8);
+    put(TlLengthLabel, 48, 4, 5, 20);
+    put(TlLength, 56, 8);
+    put(TlOnN, 120, 6, 0, 200);
+    put(TlApply, 54, 18);
+    put(TlToon, 86, 4);
+    put(TlOutline, 58, 4);
+    put(TlWidthLabel, 32, 4, 5, 20);
+    put(TlOutlineWidth, 40, 18);
+    put(TlExportVideo, 96);
+    put(TlExportSheet, 96);
+    x = px(8);
+    y = bt + px(63);
+    put(TlMorphLabel, 70, 6, 5, 20);
+    put(TlMorph, 160, 8, 0, 300);
+    put(TlMorphWeight, 140, 8);
+    put(TlMorphKey, 92, 6);
+    put(TlLightKey, 92, 16);
+    put(TlOnion, 68, 2);
+    put(TlOnionLabel, 30, 4, 5, 20);
+    put(TlOnionSpacing, 34, 16);
+    put(TlExportLabel, 60, 4, 5, 20);
+    put(TlExportWidth, 48, 2);
+    put(TlExportHeight, 48, 16);
+    put(TlMode2D, 80);
+    place(TimelineCanvas, 0, bt + px(93), bw, std::max(0, bh - px(93)), shown);
+  }
+  void timelineLabels(double frame, bool running) {
+    if (!timelineView)
+      return;
+    auto &t = timelineView->timeline();
+    int f = std::clamp(int(std::floor(frame)), 0, std::max(0, t.frames - 1));
+    auto label = tr(L"帧 ") + std::to_wstring(f + 1) + L" / " + std::to_wstring(t.frames) + L"   " +
+                 std::to_wstring(f / t.fps) + tr(L" 秒 + ") + std::to_wstring(f % t.fps) + tr(L" 帧");
+    set(suiteItem(TlFrame), label);
+    if (running != timelinePlaying || text(suiteItem(TlPlay)).empty()) {
+      timelinePlaying = running;
+      set(suiteItem(TlPlay), running ? L"■ 停止" : L"▶ 播放");
+    }
+    // The ease box follows the key under the playhead on the chosen track.
+    int track = t.find(timelineView->track());
+    if (track >= 0)
+      for (auto &k : t.tracks[size_t(track)].keys)
+        if (k.frame == f)
+          SendMessageW(suiteItem(TlEase), CB_SETCURSEL, WPARAM(k.ease), 0);
+  }
+  const anime::Key *keyUnderPlayhead() const {
+    auto &t = timelineView->timeline();
+    int track = t.find(timelineView->track());
+    if (track < 0)
+      return nullptr;
+    for (auto &k : t.tracks[size_t(track)].keys)
+      if (k.frame == timelineView->frame())
+        return &k;
+    return nullptr;
+  }
+  std::wstring saveAs(const wchar_t *suggested, const wchar_t *filter, const wchar_t *extension) {
+    // Automated checks name the file (or a folder for the suggested name) in RME_TEST_SAVE_AS.
+    if (auto answer = _wgetenv(L"RME_TEST_SAVE_AS"); answer && *answer) {
+      std::error_code ignored;
+      if (std::filesystem::is_directory(answer, ignored))
+        return (std::filesystem::path(answer) / suggested).wstring();
+      return answer;
+    }
+    wchar_t file[32768]{};
+    auto folder = wide(content.root);
+    std::replace(folder.begin(), folder.end(), L'/', L'\\');
+    auto full = folder.empty() ? std::wstring(suggested) : folder + L"\\Anime\\" + suggested;
+    if (!folder.empty()) {
+      std::error_code ignored;
+      std::filesystem::create_directories(std::filesystem::path(folder) / L"Anime", ignored);
+    }
+    if (full.size() < 32000)
+      wcscpy_s(file, full.c_str());
+    OPENFILENAMEW dialog{sizeof(dialog)};
+    dialog.hwndOwner = suite ? suite : hwnd;
+    dialog.lpstrFile = file;
+    dialog.nMaxFile = 32768;
+    dialog.lpstrFilter = filter;
+    dialog.lpstrDefExt = extension;
+    dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    return GetSaveFileNameW(&dialog) ? std::wstring(file) : std::wstring();
+  }
+  // Onion skin and export size from the dock; the paper size stays as the timeline has it.
+  void queueOptions() {
+    auto &t = timelineView->timeline();
+    auto whole = [&](unsigned id, const wchar_t *what) {
+      auto s = text(suiteItem(id));
+      try {
+        size_t used = 0;
+        double v = std::stod(s, &used);
+        if (used == s.size() && std::isfinite(v))
+          return v;
+      } catch (...) {
+      }
+      throw std::invalid_argument(utf8(std::wstring(what) + L"需要数字"));
+    };
+    Action a{ActionType::AnimeOptions};
+    a.values = {SendMessageW(suiteItem(TlOnion), BM_GETCHECK, 0, 0) == BST_CHECKED ? 1.0 : 0.0,
+                double(t.onion.before), double(t.onion.after), whole(TlOnionSpacing, L"洋葱皮间隔"),
+                whole(TlExportWidth, L"导出宽度"), whole(TlExportHeight, L"导出高度"),
+                double(t.paperWidth), double(t.paperHeight)};
+    queue(std::move(a));
+  }
+  void morphSlider(bool released) {
+    auto box = suiteItem(TlMorph);
+    auto index = SendMessageW(box, CB_GETCURSEL, 0, 0);
+    if (index < 0 || size_t(index) >= morphNames.size())
+      return;
+    double weight = double(SendMessageW(suiteItem(TlMorphWeight), TBM_GETPOS, 0, 0)) / 100;
+    (void)released;
+    queue({ActionType::AnimeMorph, weight, 0, morphNames[size_t(index)]});
+  }
+  bool timelineCommand(unsigned id, unsigned notification) {
+    if (!timelineView)
+      return true;
+    auto &t = timelineView->timeline();
+    int frame = timelineView->frame();
+    auto seek = [&](int f) {
+      f = std::clamp(f, 0, std::max(0, t.frames - 1));
+      timelineView->cursor(f, timelinePlaying);
+      timelineLabels(f, timelinePlaying);
+      queue({ActionType::AnimeSeek, double(f)});
+    };
+    auto number = [&](unsigned control, const wchar_t *what) {
+      auto s = text(suiteItem(control));
+      try {
+        size_t used = 0;
+        double v = std::stod(s, &used);
+        if (used == s.size() && std::isfinite(v))
+          return v;
+      } catch (...) {
+      }
+      throw std::invalid_argument(utf8(tr(std::wstring(what)) + tr(L"需要数字")));
+    };
+    switch (id) {
+    case TlFirst: seek(0); return true;
+    case TlLast: seek(t.frames - 1); return true;
+    case TlPrevKey:
+    case TlNextKey: {
+      auto keys = t.keyFrames();
+      if (id == TlPrevKey) {
+        auto at = std::lower_bound(keys.begin(), keys.end(), frame);
+        if (at != keys.begin())
+          seek(*(at - 1));
+      } else {
+        auto at = std::upper_bound(keys.begin(), keys.end(), frame);
+        if (at != keys.end())
+          seek(*at);
+      }
+      return true;
+    }
+    case TlPlay: queue({ActionType::AnimePlay, -1}); return true;
+    case TlKey: {
+      // Selected scene objects first; otherwise the highlighted track.
+      Action a{ActionType::AnimeKey, double(frame)};
+      if (content.selection.empty()) {
+        if (timelineView->track().empty())
+          throw std::invalid_argument("请先在场景中选择要做动画的对象，或在时间轴上选中一条轨道");
+        a.text = timelineView->track();
+      }
+      queue(std::move(a));
+      return true;
+    }
+    case TlCameraKey: queue({ActionType::AnimeKey, double(frame), 0, "camera"}); return true;
+    case TlLightKey: {
+      auto index = SendMessageW(suiteItem(DockLights), LB_GETCURSEL, 0, 0);
+      if (index < 0)
+        index = SendMessageW(item(11, LightList), LB_GETCURSEL, 0, 0);
+      if (index < 0)
+        throw std::invalid_argument("请先在左侧光源列表选一盏灯");
+      queue({ActionType::AnimeKey, double(frame), 0, "light:" + std::to_string(index)});
+      return true;
+    }
+    case TlOnion: queueOptions(); return true;
+    case TlMode2D:
+      queue({ActionType::AnimeMode2D, SendMessageW(suiteItem(TlMode2D), BM_GETCHECK, 0, 0) == BST_CHECKED ? 1.0 : 0.0});
+      return true;
+    case TlDeleteKey:
+      if (!keyUnderPlayhead())
+        throw std::invalid_argument("播放头所在帧没有所选轨道的关键帧");
+      queue({ActionType::AnimeDeleteKey, double(frame), 0, timelineView->track()});
+      return true;
+    case TlEase:
+      if (notification == CBN_SELCHANGE) {
+        if (!keyUnderPlayhead())
+          throw std::invalid_argument("先把播放头移到所选轨道的一个关键帧上，再选补间缓动");
+        auto e = SendMessageW(suiteItem(TlEase), CB_GETCURSEL, 0, 0);
+        queue({ActionType::AnimeEase, double(frame), double(e), timelineView->track()});
+      }
+      return true;
+    case TlAutoKey:
+      queue({ActionType::AnimeAutoKey,
+             SendMessageW(suiteItem(TlAutoKey), BM_GETCHECK, 0, 0) == BST_CHECKED ? 1.0 : 0.0});
+      return true;
+    case TlApply: {
+      Action a{ActionType::AnimeSettings};
+      a.values = {number(TlFps, L"帧率"), number(TlLength, L"总帧数"),
+                  double(SendMessageW(suiteItem(TlOnN), CB_GETCURSEL, 0, 0) + 1)};
+      queue(std::move(a));
+      queueStyle();
+      queueOptions();
+      return true;
+    }
+    case TlOnN:
+      if (notification == CBN_SELCHANGE)
+        timelineCommand(TlApply, BN_CLICKED);
+      return true;
+    case TlToon:
+    case TlOutline: queueStyle(); return true;
+    case TlMorphKey: {
+      auto index = SendMessageW(suiteItem(TlMorph), CB_GETCURSEL, 0, 0);
+      if (index < 0 || size_t(index) >= morphNames.size())
+        throw std::invalid_argument("请先载入 MMD 模型并在下拉框选一个表情");
+      double weight = double(SendMessageW(suiteItem(TlMorphWeight), TBM_GETPOS, 0, 0)) / 100;
+      queue({ActionType::AnimeMorph, weight, 1, morphNames[size_t(index)]});
+      return true;
+    }
+    case TlMorph:
+      if (notification == CBN_SELCHANGE)
+        morphSlider(true);
+      return true;
+    case TlExportVideo: {
+      auto file = saveAs(L"animation.mp4", tr(L"MP4 视频\0*.mp4\0"), L"mp4");
+      if (!file.empty())
+        queue({ActionType::AnimeExportVideo, 0, 0, utf8(file)});
+      return true;
+    }
+    case TlExportSheet: {
+      auto file = saveAs(L"timesheet.csv", tr(L"律表 CSV\0*.csv\0"), L"csv");
+      if (!file.empty())
+        queue({ActionType::AnimeExportSheet, 0, 0, utf8(file)});
+      return true;
+    }
+    }
+    return true;
+  }
+  void queueStyle() {
+    Action a{ActionType::AnimeStyle};
+    double width = 1.5;
+    try {
+      width = std::stod(text(suiteItem(TlOutlineWidth)));
+    } catch (...) {
+      throw std::invalid_argument("描边粗细需要 0–8 的数字");
+    }
+    a.values = {SendMessageW(suiteItem(TlToon), BM_GETCHECK, 0, 0) == BST_CHECKED ? 1.0 : 0.0,
+                SendMessageW(suiteItem(TlOutline), BM_GETCHECK, 0, 0) == BST_CHECKED ? 1.0 : 0.0, width};
+    queue(std::move(a));
+  }
   void createSuiteControls() {
     auto add = [&](const wchar_t *cls, const wchar_t *label, unsigned id,
                    DWORD style = 0) {
@@ -1092,6 +1503,8 @@ struct Window::Impl {
     add(L"LISTBOX", L"", DockLights, list);
     add(L"BUTTON", L"资产", DockAssets, BS_OWNERDRAW);
     add(L"BUTTON", L"输出", DockOutput, BS_OWNERDRAW);
+    if (anime)
+      createTimelineControls(add);
     add(L"BUTTON", L"导入…", DockImport);
     add(L"BUTTON", L"放入场景", LoadAsset);
     add(L"BUTTON", L"设为人物", UseAsCharacter);
@@ -1142,9 +1555,9 @@ struct Window::Impl {
     SendMessageW(list, LB_SETTOPINDEX, WPARAM(top), 0);
     SendMessageW(list, WM_SETREDRAW, TRUE, 0);
     InvalidateRect(list, nullptr, TRUE);
-    auto caption = L"场景对象  " + std::to_wstring(content.objects.size());
+    auto caption = tr(L"场景对象  ") + std::to_wstring(content.objects.size());
     if (!content.selection.empty())
-      caption += L" · 已选 " + std::to_wstring(content.selection.size());
+      caption += tr(L" · 已选 ") + std::to_wstring(content.selection.size());
     set(suiteItem(HierarchyTitle), caption);
     populateDockAssets();
     showThumbnail();
@@ -1194,18 +1607,84 @@ struct Window::Impl {
     SendMessageW(list, LB_RESETCONTENT, 0, 0);
     for (size_t i = 0; i < lightState.lights.size(); ++i) {
       auto &l = lightState.lights[i];
-      auto label = wide(" " + std::to_string(i + 1) +
-                        (l.directional ? " · 方向光" : " · 点光") +
-                        (l.enabled ? "" : "（关闭）"));
+      auto label = L" " + std::to_wstring(i + 1) + L" · " + tr(l.directional ? L"方向光" : L"点光") +
+                   (l.enabled ? std::wstring() : tr(L"（关闭）"));
       SendMessageW(list, LB_ADDSTRING, 0,
                    reinterpret_cast<LPARAM>(label.c_str()));
     }
     auto current = SendMessageW(item(11, LightList), LB_GETCURSEL, 0, 0);
     SendMessageW(list, LB_SETCURSEL, WPARAM(current), 0);
   }
+  // Next step of the joint undo order: a project edit or a stroke on the drawing desk.
+  bool nextStep(bool redo, std::string &label) {
+    auto &order = redo ? redoOrder : undoOrder;
+    while (!order.empty()) {
+      if (order.back() == 'C') {
+        auto name = celCanvas ? celCanvas->stepLabel(redo) : std::wstring();
+        if (!name.empty()) {
+          label = utf8(name);
+          return true;
+        }
+        order.pop_back(); // the stroke left the desk's history (trimmed)
+        continue;
+      }
+      // A project step: its label may lag while the engine applies the previous step; the
+      // step leaves the order only when the engine reports that history empty.
+      label = redo ? redoLabel : undoLabel;
+      if (label.empty())
+        label = "…";
+      return true;
+    }
+    return false;
+  }
+  void stepHistory(bool redo) {
+    std::string ignored;
+    if (!nextStep(redo, ignored)) {
+      MessageBeep(MB_OK);
+      return;
+    }
+    auto &from = redo ? redoOrder : undoOrder;
+    auto &to = redo ? undoOrder : redoOrder;
+    char kind = from.back();
+    from.pop_back();
+    to.push_back(kind);
+    if (kind == 'C')
+      celCanvas->undo(redo);
+    else
+      queue({redo ? ActionType::Redo : ActionType::Undo});
+    updateHistory();
+  }
+  void canvasStepped() {
+    undoOrder.push_back('C');
+    redoOrder.clear();
+    updateHistory();
+  }
+  void projectHistory(uint64_t serial) {
+    if (!celCanvas) {
+      projectSerial = serial;
+      return;
+    }
+    for (; projectSerial < serial; ++projectSerial) {
+      undoOrder.push_back('P');
+      redoOrder.clear();
+      celCanvas->dropRedo();
+    }
+    auto drop = [](std::vector<char> &order) { order.erase(std::remove(order.begin(), order.end(), 'P'), order.end()); };
+    if (undoLabel.empty())
+      drop(undoOrder);
+    if (redoLabel.empty())
+      drop(redoOrder);
+  }
   void updateHistory() {
-    bool undo = !playing && !undoLabel.empty(),
-         redo = !playing && !redoLabel.empty();
+    std::string undoName = undoLabel, redoName = redoLabel;
+    if (celCanvas) {
+      undoName.clear();
+      redoName.clear();
+      nextStep(false, undoName);
+      nextStep(true, redoName);
+    }
+    bool undo = !playing && !undoName.empty(),
+         redo = !playing && !redoName.empty();
     EnableWindow(suiteItem(UndoEdit), undo);
     EnableWindow(suiteItem(RedoEdit), redo);
     if (!suite)
@@ -1217,8 +1696,8 @@ struct Window::Impl {
                   MF_BYCOMMAND | MF_STRING | (enabled ? MF_ENABLED : MF_GRAYED),
                   id, s.c_str());
     };
-    entry(UndoEdit, undo, L"撤销", undoLabel, L"\tCtrl+Z");
-    entry(RedoEdit, redo, L"重做", redoLabel, L"\tCtrl+Y");
+    entry(UndoEdit, undo, L"撤销", undoName, L"\tCtrl+Z");
+    entry(RedoEdit, redo, L"重做", redoName, L"\tCtrl+Y");
   }
   void pickAsset(const std::string &source) {
     for (size_t i = 0; i < content.assets.size(); ++i)
@@ -1596,12 +2075,16 @@ struct Window::Impl {
     auto &a = content.assets[size_t(index)];
     feedbackError = false;
     set(suiteItem(StatusText),
-        wide("已选素材：" + a.name +
-             (a.kind == "texture"
-                  ? "（拖到模型上贴图，拖到空地放图片板）"
-                  : "（拖进视口放置，或双击）")));
+        tr(L"已选素材：") + wide(a.name) +
+            tr(a.kind == "texture" ? L"（拖到模型上贴图，拖到空地放图片板）" : L"（拖进视口放置，或双击）"));
   }
   bool suiteCommand(unsigned id, unsigned notification, HWND source) {
+    if (anime && !source && (id == TlAutoKey || id == TlOnion || id == TlToon || id == TlOutline || id == TlMode2D)) {
+      auto box = suiteItem(id);
+      SendMessageW(box, BM_SETCHECK, SendMessageW(box, BM_GETCHECK, 0, 0) == BST_CHECKED ? BST_UNCHECKED : BST_CHECKED, 0);
+    }
+    if (anime && id >= TlFirst && id <= TlMode2D && id != CelCanvasId)
+      return timelineCommand(id, notification);
     switch (id) {
     case HierarchyList:
       if (notification == LBN_SELCHANGE && !syncingDock) {
@@ -1637,8 +2120,10 @@ struct Window::Impl {
       return true;
     case DockAssets:
     case DockOutput:
+    case DockTimeline:
       showOutput = id == DockOutput;
-      for (unsigned tab : {DockAssets, DockOutput})
+      showTimeline = id == DockTimeline;
+      for (unsigned tab : {DockAssets, DockOutput, DockTimeline})
         InvalidateRect(suiteItem(tab), nullptr, TRUE);
       layoutSuite();
       return true;
@@ -1737,7 +2222,7 @@ struct Window::Impl {
     int width = std::min(px(1740), int(area.right - area.left)),
         height = std::min(px(980), int(area.bottom - area.top));
     auto root = CreateWindowExW(
-        0, wc.lpszClassName, L"RME Studio — 场景与套装编辑器",
+        0, wc.lpszClassName, anime ? L"RollingAnime — 动画与 3D 动漫编辑器" : L"RME Studio — 场景与套装编辑器",
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, area.left, area.top, width,
         height, nullptr, nullptr, wc.hInstance, this);
     if (!root)
@@ -1758,8 +2243,14 @@ struct Window::Impl {
     SetWindowPos(owner, nullptr, 0, 0, 0, 0,
                  SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED);
     createSuiteControls();
-    select(startLayout.panel >= 0 && unsigned(startLayout.panel) < panels.size() ? unsigned(startLayout.panel) : 9);
+    if (anime)
+      hideGameSections();
+    unsigned first = startLayout.panel >= 0 && unsigned(startLayout.panel) < panels.size() ? unsigned(startLayout.panel) : 9;
+    if (anime && (first == 1 || first == 2))
+      first = 9;
+    select(first);
     layout();
+    applyLanguage();
     // The remembered placement is used only while it still lies on a monitor.
     auto &w = startLayout.window;
     RECT saved{w[0], w[1], w[0] + w[2], w[1] + w[3]};
@@ -1796,19 +2287,22 @@ struct Window::Impl {
     auto directory = folder.make_preferred().wstring();
     auto filename = initial.filename().wstring();
     if (filename.empty() && save)
-      filename = L"Project.rmeproj";
+      filename = anime ? L"Project.raeproj" : L"Project.rmeproj";
     wchar_t file[32768]{};
     if (filename.size() >= std::size(file))
       throw std::invalid_argument("项目文件名过长");
     std::copy(filename.begin(), filename.end(), file);
     OPENFILENAMEW dialog{sizeof(dialog)};
     dialog.hwndOwner = suite ? suite : GetAncestor(owner, GA_ROOT);
-    dialog.lpstrTitle = save ? L"另存 RME 项目" : L"打开 RME 项目";
+    dialog.lpstrTitle = anime ? tr(save ? L"另存 RollingAnime 项目" : L"打开 RollingAnime 项目")
+                              : tr(save ? L"另存 RME 项目" : L"打开 RME 项目");
     dialog.lpstrFile = file;
     dialog.nMaxFile = DWORD(std::size(file));
-    dialog.lpstrFilter = L"RME 项目 (*.rmeproj)\0*.rmeproj\0\0";
+    // RollingAnime saves .raeproj and still opens Studio's .rmeproj (the same format).
+    dialog.lpstrFilter = anime ? tr(L"RollingAnime 项目 (*.raeproj)\0*.raeproj\0RME 项目 (*.rmeproj)\0*.rmeproj\0\0")
+                               : tr(L"RME 项目 (*.rmeproj)\0*.rmeproj\0\0");
     dialog.nFilterIndex = 1;
-    dialog.lpstrDefExt = L"rmeproj";
+    dialog.lpstrDefExt = anime ? L"raeproj" : L"rmeproj";
     dialog.lpstrInitialDir = directory.empty() ? nullptr : directory.c_str();
     dialog.Flags = OFN_EXPLORER | OFN_ENABLESIZING | OFN_PATHMUSTEXIST |
                    OFN_NOCHANGEDIR | OFN_DONTADDTORECENT |
@@ -1915,7 +2409,7 @@ struct Window::Impl {
         path = projectDialog(true);
       if (!path.empty()) {
         if (!editor::projectFilename(path))
-          path += ".rmeproj";
+          path += anime ? ".raeproj" : ".rmeproj";
         queue({ActionType::SaveProject, 0, 0, path});
       }
       return true;
@@ -2177,8 +2671,8 @@ struct Window::Impl {
         SendMessageW(list, LB_SETSEL, TRUE, LPARAM(i));
     }
     set(item(9, PlacementStatus),
-        wide("所选 " + std::to_string(content.selection.size()) + " / 对象 " +
-             std::to_string(content.objects.size())));
+        tr(L"所选 ") + std::to_wstring(content.selection.size()) + tr(L" / 对象 ") +
+            std::to_wstring(content.objects.size()));
     if (!content.selection.empty()) {
       auto &t = content.selectionTransform;
       double values[]{t.position.x, t.position.y, t.position.z, t.yaw, t.scale};
@@ -2454,9 +2948,8 @@ struct Window::Impl {
     auto old = SendMessageW(list, LB_GETCURSEL, 0, 0);
     SendMessageW(list, LB_RESETCONTENT, 0, 0);
     for (size_t i = 0; i < s.lights.size(); ++i) {
-      auto name = wide(std::to_string(i + 1) +
-                       (s.lights[i].directional ? " · 方向光" : " · 点光") +
-                       (s.lights[i].enabled ? "" : "（关闭）"));
+      auto name = std::to_wstring(i + 1) + L" · " + tr(s.lights[i].directional ? L"方向光" : L"点光") +
+                  (s.lights[i].enabled ? std::wstring() : tr(L"（关闭）"));
       SendMessageW(list, LB_ADDSTRING, 0,
                    reinterpret_cast<LPARAM>(name.c_str()));
     }
@@ -2678,6 +3171,83 @@ struct Window::Impl {
     pathRow(8, L"", PluginPath, BrowsePlugin);
     row(8, 28, {{button(8, L"安装 C# / 插件清单", InstallPlugin)}});
     note(8, L"安装到引擎插件文件夹，所有项目都能用；启用过的插件下次启动会自动再启用。");
+  }
+  // Removes a page section (its heading up to the next heading) from the layout and hides it.
+  void hideSection(unsigned page, const wchar_t *heading) {
+    auto &list = rows[page];
+    auto isHeading = [&](const Row &r) {
+      return !r.cells.empty() && std::find(headings.begin(), headings.end(), r.cells[0].window) != headings.end();
+    };
+    for (size_t i = 0; i < list.size(); ++i) {
+      if (!isHeading(list[i]) || text(list[i].cells[0].window) != heading)
+        continue;
+      size_t end = i + 1;
+      while (end < list.size() && !isHeading(list[end]))
+        ++end;
+      for (size_t k = i; k < end; ++k)
+        for (auto &c : list[k].cells)
+          if (c.window)
+            ShowWindow(c.window, SW_HIDE);
+      list.erase(list.begin() + std::ptrdiff_t(i), list.begin() + std::ptrdiff_t(end));
+      return;
+    }
+  }
+  void hideRowWith(unsigned page, unsigned id) {
+    auto &list = rows[page];
+    for (size_t i = 0; i < list.size(); ++i)
+      for (auto &c : list[i].cells)
+        if (c.window && unsigned(GetDlgCtrlID(c.window)) == id) {
+          for (auto &d : list[i].cells)
+            if (d.window)
+              ShowWindow(d.window, SW_HIDE);
+          list.erase(list.begin() + std::ptrdiff_t(i));
+          return;
+        }
+  }
+  // RollingAnime makes films, not games: no player, AVG, title menus or game export.
+  void hideGameSections() {
+    for (auto h : {L"游玩", L"AVG / Galgame 剧本", L"主画面 / Esc 菜单（2D）"})
+      hideSection(0, h);
+    hideSection(7, L"导出游戏");
+    hideRowWith(3, UseAsCharacter);
+    for (unsigned i = 0; i < panels.size(); ++i)
+      layoutPanel(i);
+  }
+  // Shows every label, menu and list in the current language.
+  void applyLanguage() {
+    translateWindow(suite ? suite : hwnd);
+    if (hwnd && (!suite || GetParent(hwnd) != suite))
+      translateWindow(hwnd);
+    if (suite) {
+      auto old = GetMenu(suite);
+      SetMenu(suite, studioMenu());
+      if (old)
+        DestroyMenu(old);
+      SetWindowTextW(suite, tr(anime ? L"RollingAnime — 动画与 3D 动漫编辑器" : L"RME Studio — 场景与套装编辑器"));
+      updateHistory();
+    }
+    if (selected < panels.size())
+      set(title, pageName(selected));
+    if (suite) {
+      populateDock();
+      populateDockLights();
+      SendMessageW(suiteItem(DockFilter), EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(tr(L"筛选资产")));
+    }
+    if (hwnd) {
+      populatePlacements();
+      setLighting(lightState);
+      SendMessageW(GetDlgItem(hwnd, ProjectFile), EM_SETCUEBANNER, 0, reinterpret_cast<LPARAM>(tr(anime ? L"项目文件 .raeproj" : L"项目文件 .rmeproj")));
+    }
+    if (timelineView) {
+      InvalidateRect(timelineView->hwnd(), nullptr, FALSE);
+      timelineLabels(timelineView->frame(), timelinePlaying);
+    }
+    if (celCanvas)
+      celCanvas->retranslate();
+    for (unsigned i = 0; i < panels.size(); ++i)
+      layoutPanel(i);
+    if (suite)
+      layoutSuite();
   }
   void populate() {
     if (!hwnd)
@@ -2944,7 +3514,12 @@ struct Window::Impl {
       ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     layoutSuite();
   }
-  static const wchar_t *pageName(unsigned i) {
+  const wchar_t *pageName(unsigned i) const {
+    // RollingAnime has no game: its world page keeps music, time, view and 2.5D.
+    if (anime && i == 0)
+      return L"世界 / 音乐";
+    if (anime && i == 7)
+      return L"项目文件";
     const wchar_t *names[]{L"世界 / 游玩", L"流式资源", L"联机",
                            L"资产导入",    L"材质",     L"动作",
                            L"粒子",        L"文件 / 导出", L"插件",
@@ -2979,8 +3554,13 @@ struct Window::Impl {
       MoveWindow(feedbackLabel, px(12), bottom + px(4), int(r.right) - px(24),
                  px(36), TRUE);
     }
-    const std::vector<unsigned> groups[]{
+    std::vector<unsigned> groups[]{
         {9, 11, 0}, {3, 4, 5, 6}, {10, 12}, {7, 8, 1, 2}};
+    if (anime) { // streaming and network are game features
+      groups[3] = {7, 8};
+      for (unsigned i : {1u, 2u})
+        ShowWindow(tabs[i], SW_HIDE);
+    }
     int y = top + px(4);
     for (unsigned g = 0; g < 4; ++g) {
       MoveWindow(navHeadings[g], 0, y, nav, px(26), TRUE);
@@ -3013,36 +3593,116 @@ struct Window::Impl {
                   wide(editor::primitiveNames[i].label).c_str());
     return menu;
   }
+  HMENU languageMenu() {
+    auto m = CreatePopupMenu();
+    const wchar_t *names[]{L"中文", L"English", L"日本語"};
+    for (unsigned i = 0; i < 3; ++i)
+      AppendMenuW(m, MF_STRING, MenuLanguageFirst + i, i == 0 ? tr(names[0]) : names[i]);
+    CheckMenuRadioItem(m, MenuLanguageFirst, MenuLanguageLast, MenuLanguageFirst + unsigned(language()), MF_BYCOMMAND);
+    return m;
+  }
+  // RollingAnime: file, edit, animation, window, language and help.
+  HMENU animeMenu() {
+    auto menu = CreateMenu();
+    auto item = [](HMENU m, unsigned id, const wchar_t *zh) { AppendMenuW(m, MF_STRING, id, tr(zh)); };
+    auto line = [](HMENU m) { AppendMenuW(m, MF_SEPARATOR, 0, nullptr); };
+    auto popup = [](HMENU parent, HMENU child, const wchar_t *zh) {
+      AppendMenuW(parent, MF_POPUP, reinterpret_cast<UINT_PTR>(child), tr(zh));
+    };
+    auto file = CreatePopupMenu();
+    item(file, NewProject, L"新建项目…");
+    item(file, OpenProject, L"打开项目…\tCtrl+O");
+    item(file, SaveProject, L"保存项目\tCtrl+S");
+    item(file, SaveProjectAs, L"另存为…\tCtrl+Shift+S");
+    line(file);
+    item(file, MenuImport, L"导入资产…");
+    item(file, MenuCelImport, L"导入图片到当前层…");
+    auto exports = CreatePopupMenu();
+    item(exports, TlExportVideo, L"导出视频…");
+    item(exports, TlExportSheet, L"导出律表…");
+    popup(file, exports, L"导出");
+    line(file);
+    item(file, RegisterProject, L"关联 .raeproj 扩展名");
+    line(file);
+    item(file, MenuExit, L"退出");
+    popup(menu, file, L"文件");
+    auto edit = CreatePopupMenu();
+    AppendMenuW(edit, MF_STRING | MF_GRAYED, UndoEdit, tr(L"撤销\tCtrl+Z"));
+    AppendMenuW(edit, MF_STRING | MF_GRAYED, RedoEdit, tr(L"重做\tCtrl+Y"));
+    line(edit);
+    popup(edit, primitiveMenu(), L"添加基本体");
+    item(edit, DeleteObjects, L"删除场景所选对象\tDel");
+    popup(menu, edit, L"编辑");
+    auto anim = CreatePopupMenu();
+    item(anim, TlPlay, L"播放 / 停止");
+    item(anim, TlFirst, L"第一帧");
+    item(anim, TlLast, L"最后一帧");
+    item(anim, TlPrevKey, L"上一个关键帧");
+    item(anim, TlNextKey, L"下一个关键帧");
+    line(anim);
+    item(anim, TlKey, L"插入关键帧（所选对象）");
+    item(anim, TlCameraKey, L"镜头关键帧");
+    item(anim, TlLightKey, L"光源关键帧");
+    item(anim, TlDeleteKey, L"删除关键帧");
+    line(anim);
+    for (auto [id, zh] : {std::pair{TlAutoKey, L"自动关键帧"}, {TlOnion, L"洋葱皮"}, {TlToon, L"卡通着色"},
+                          {TlOutline, L"描边"}, {TlMode2D, L"2D 作画模式"}})
+      item(anim, id, zh);
+    popup(menu, anim, L"动画");
+    auto view = CreatePopupMenu();
+    for (unsigned i = 0; i < panels.size(); ++i)
+      if (i != 1 && i != 2)
+        AppendMenuW(view, MF_STRING, WorldTab + i, tr(pageName(i)));
+    popup(menu, view, L"窗口");
+    popup(menu, languageMenu(), L"语言");
+    auto help = CreatePopupMenu();
+    item(help, MenuSettings, L"打开引擎设定档文件夹");
+    line(help);
+    item(help, MenuAbout, L"关于 RollingAnime");
+    popup(menu, help, L"帮助");
+    return menu;
+  }
+  // Check marks of the animation menu follow the timeline dock's check boxes.
+  void syncMenuChecks(HMENU m) {
+    for (unsigned id : {TlAutoKey, TlOnion, TlToon, TlOutline, TlMode2D})
+      if (auto box = suiteItem(id))
+        CheckMenuItem(m, id, MF_BYCOMMAND | (SendMessageW(box, BM_GETCHECK, 0, 0) == BST_CHECKED ? MF_CHECKED : MF_UNCHECKED));
+    for (unsigned i = 0; i < panels.size(); ++i)
+      CheckMenuItem(m, WorldTab + i, MF_BYCOMMAND | (i == selected ? MF_CHECKED : MF_UNCHECKED));
+  }
   HMENU studioMenu() {
+    if (anime)
+      return animeMenu();
     auto menu=CreateMenu();
     auto file=CreatePopupMenu();
-    AppendMenuW(file,MF_STRING,NewProject,L"新建项目…");
-    AppendMenuW(file,MF_STRING,OpenProject,L"打开项目…\tCtrl+O");
-    AppendMenuW(file,MF_STRING,SaveProject,L"保存项目\tCtrl+S");
-    AppendMenuW(file,MF_STRING,SaveProjectAs,L"另存为…\tCtrl+Shift+S");
+    AppendMenuW(file,MF_STRING,NewProject,tr(L"新建项目…"));
+    AppendMenuW(file,MF_STRING,OpenProject,tr(L"打开项目…\tCtrl+O"));
+    AppendMenuW(file,MF_STRING,SaveProject,tr(L"保存项目\tCtrl+S"));
+    AppendMenuW(file,MF_STRING,SaveProjectAs,tr(L"另存为…\tCtrl+Shift+S"));
     AppendMenuW(file,MF_SEPARATOR,0,nullptr);
-    AppendMenuW(file,MF_STRING,MenuExport,L"导出游戏…");
-    AppendMenuW(file,MF_STRING,RegisterProject,L"关联 .rmeproj 扩展名");
+    AppendMenuW(file,MF_STRING,MenuExport,tr(L"导出游戏…"));
+    AppendMenuW(file,MF_STRING,RegisterProject,tr(L"关联 .rmeproj 扩展名"));
     AppendMenuW(file,MF_SEPARATOR,0,nullptr);
-    AppendMenuW(file,MF_STRING,MenuExit,L"退出");
-    AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(file),L"文件");
+    AppendMenuW(file,MF_STRING,MenuExit,tr(L"退出"));
+    AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(file),tr(L"文件"));
     auto edit=CreatePopupMenu();
-    AppendMenuW(edit,MF_STRING|MF_GRAYED,UndoEdit,L"撤销\tCtrl+Z");
-    AppendMenuW(edit,MF_STRING|MF_GRAYED,RedoEdit,L"重做\tCtrl+Y");
+    AppendMenuW(edit,MF_STRING|MF_GRAYED,UndoEdit,tr(L"撤销\tCtrl+Z"));
+    AppendMenuW(edit,MF_STRING|MF_GRAYED,RedoEdit,tr(L"重做\tCtrl+Y"));
     AppendMenuW(edit,MF_SEPARATOR,0,nullptr);
-    AppendMenuW(edit,MF_POPUP,reinterpret_cast<UINT_PTR>(primitiveMenu()),L"添加基本体");
-    AppendMenuW(edit,MF_STRING,MenuImport,L"导入资产…");
-    AppendMenuW(edit,MF_STRING,DeleteObjects,L"删除场景所选对象\tDel");
-    AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(edit),L"编辑");
+    AppendMenuW(edit,MF_POPUP,reinterpret_cast<UINT_PTR>(primitiveMenu()),tr(L"添加基本体"));
+    AppendMenuW(edit,MF_STRING,MenuImport,tr(L"导入资产…"));
+    AppendMenuW(edit,MF_STRING,DeleteObjects,tr(L"删除场景所选对象\tDel"));
+    AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(edit),tr(L"编辑"));
     auto view=CreatePopupMenu();
-    for(unsigned i=0;i<panels.size();++i)AppendMenuW(view,MF_STRING,WorldTab+i,pageName(i));
-    AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(view),L"工具面板");
+    for(unsigned i=0;i<panels.size();++i)AppendMenuW(view,MF_STRING,WorldTab+i,tr(pageName(i)));
+    AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(view),tr(L"工具面板"));
     auto run=CreatePopupMenu();
-    AppendMenuW(run,MF_STRING,TogglePlay,L"开始 / 停止游玩\tF4");
-    AppendMenuW(run,MF_STRING,MenuScript,L"C# 脚本编辑器");
-    AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(run),L"运行");
-    auto help=CreatePopupMenu();AppendMenuW(help,MF_STRING,MenuSettings,L"打开引擎设定档文件夹");AppendMenuW(help,MF_SEPARATOR,0,nullptr);AppendMenuW(help,MF_STRING,MenuAbout,L"关于 RME Studio");
-    AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(help),L"帮助");
+    AppendMenuW(run,MF_STRING,TogglePlay,tr(L"开始 / 停止游玩\tF4"));
+    AppendMenuW(run,MF_STRING,MenuScript,tr(L"C# 脚本编辑器"));
+    AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(run),tr(L"运行"));
+    auto help=CreatePopupMenu();AppendMenuW(help,MF_STRING,MenuSettings,tr(L"打开引擎设定档文件夹"));AppendMenuW(help,MF_SEPARATOR,0,nullptr);AppendMenuW(help,MF_STRING,MenuAbout,tr(anime?L"关于 RollingAnime":L"关于 RME Studio"));
+    AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(languageMenu()),tr(L"语言"));
+    AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(help),tr(L"帮助"));
     return menu;
   }
   void select(unsigned index) {
@@ -3081,9 +3741,11 @@ struct Window::Impl {
   }
   void command(unsigned id, unsigned notification) {
     if(id==MenuExit){queue({ActionType::CloseEditor});return;}
+    if(id>=MenuLanguageFirst&&id<=MenuLanguageLast){language(Language(id-MenuLanguageFirst));applyLanguage();return;}
+    if(id==MenuCelImport){if(!celCanvas||!canvas2d){feedback(utf8(tr(L"请先打开「2D 作画」模式")),true);return;}SendMessageW(celCanvas->hwnd(),WM_COMMAND,MAKEWPARAM(CvImport,BN_CLICKED),0);return;}
     if(id==MenuExport){select(7);return;}
     if(id==MenuScript){queue({ActionType::ShowScriptEditor});return;}
-    if(id==MenuAbout){MessageBoxW(suite?suite:hwnd,L"RME Studio\nRollingMesh Engine\n场景、资产、动画、光照、脚本、游玩与游戏导出",L"关于 RME Studio",MB_OK);return;}
+    if(id==MenuAbout){if(anime)MessageBoxW(suite?suite:hwnd,tr(L"RollingAnime\n基于 RollingMesh Engine\n关键帧动画、3D 动漫（卡通着色与描边）、2.5D 动画、MMD 动作与表情、视频与律表导出"),tr(L"关于 RollingAnime"),MB_OK);else MessageBoxW(suite?suite:hwnd,tr(L"RME Studio\nRollingMesh Engine\n场景、资产、动画、光照、脚本、游玩与游戏导出"),tr(L"关于 RME Studio"),MB_OK);return;}
     if(id==MenuImport){select(3);command(BrowseAsset,BN_CLICKED);return;}
     if(id==MenuSettings){try{auto folder=wide(editor::EngineSettings::folder());ShellExecuteW(suite?suite:hwnd,L"open",folder.c_str(),nullptr,nullptr,SW_SHOWNORMAL);}catch(const std::exception&e){feedback(e.what(),true);}return;}
     if(id==NewProject){if(playing){feedback("请先停止游玩，再新建项目");return;}auto path=projectDialog(true);if(!path.empty())queue({ActionType::NewProject,0,0,path});return;}
@@ -3144,6 +3806,10 @@ struct Window::Impl {
     }
     if (id >= AddPrimitiveFirst && id <= AddPrimitiveLast) {
       queue({ActionType::AddPrimitive, double(id - AddPrimitiveFirst)});
+      return;
+    }
+    if ((id == UndoEdit || id == RedoEdit) && celCanvas) {
+      stepHistory(id == RedoEdit);
       return;
     }
     if (id == UndoEdit || id == RedoEdit) {
@@ -3225,17 +3891,17 @@ struct Window::Impl {
                       status.device));
     std::wostringstream rate;
     rate << std::fixed << std::setprecision(0) << L"FPS " << status.fps
-         << std::setprecision(1) << L" · " << status.frameMs << L" ms · 最慢 "
+         << std::setprecision(1) << L" · " << status.frameMs << tr(L" ms · 最慢 ")
          << status.worstMs;
     set(suiteItem(FpsText), rate.str());
     set(suiteItem(DeviceText), wide(status.backend + " · " + status.device));
     set(suiteItem(Pause), status.scale == 0 ? L"继续世界" : L"暂停世界");
     EnableWindow(suiteItem(Pause), status.clockEditable);
     std::wostringstream world;
-    world << std::fixed << std::setprecision(3) << L"世界时间  " << status.world
-          << L" s\n运行时间  " << status.real << L" s\n逻辑 tick  "
-          << status.tick << L"\n跳过模拟步  " << status.dropped
-          << L"\n当前倍率  " << status.scale << L"×";
+    world << std::fixed << std::setprecision(3) << tr(L"世界时间  ") << status.world
+          << tr(L" s\n运行时间  ") << status.real << tr(L" s\n逻辑 tick  ")
+          << status.tick << tr(L"\n跳过模拟步  ") << status.dropped
+          << tr(L"\n当前倍率  ") << status.scale << L"×";
     set(item(0, WorldStatus), world.str());
     for (unsigned id : {ScaleEdit, ScaleApply, Pause})
       EnableWindow(item(0, id), status.clockEditable);
@@ -3279,9 +3945,8 @@ struct Window::Impl {
       set(item(2, Address), wide(status.address));
     previousAddress = status.address;
     set(item(5, MotionStatus),
-        wide("模型: " + status.model + "\n时间 " +
-             std::to_string(status.motionTime) + " / " +
-             std::to_string(status.motionDuration) + " s"));
+        tr(L"模型: ") + wide(status.model) + tr(L"\n时间 ") +
+            std::to_wstring(status.motionTime) + L" / " + std::to_wstring(status.motionDuration) + L" s");
     set(item(5, PlayMotion), status.motionPlaying ? L"暂停动作" : L"播放动作");
     if (observedDuration != status.motionDuration &&
         GetFocus() != item(5, MotionDuration))
@@ -3327,7 +3992,7 @@ bool Window::message(void *p) {
     if(impl->suite&&m.hwnd==impl->suiteItem(DockAssetList)){if(impl->chooseDockAsset())impl->command(DeleteAsset,BN_CLICKED);return true;}
     if(m.hwnd==impl->owner||m.hwnd==impl->item(9,ObjectList)||(impl->suite&&m.hwnd==impl->suiteItem(HierarchyList))){impl->command(DeleteObjects,BN_CLICKED);return true;}
   }
-  if(impl->hwnd && own && m.message==WM_KEYDOWN && m.wParam==VK_F4 && !(m.lParam&(1ll<<30))){impl->command(TogglePlay,BN_CLICKED);return true;}
+  if(impl->hwnd && own && !impl->anime && m.message==WM_KEYDOWN && m.wParam==VK_F4 && !(m.lParam&(1ll<<30))){impl->command(TogglePlay,BN_CLICKED);return true;}
   if (impl->hwnd && own && m.message == WM_KEYDOWN &&
       (GetKeyState(VK_CONTROL) & 0x8000) && !(m.lParam & (1ll << 30))) {
     if (m.wParam == 'S') {
@@ -3410,7 +4075,7 @@ void Window::projectInformation(const std::string &file, bool dirty) {
   if (changed && impl->hwnd)
     set(GetDlgItem(impl->hwnd, ProjectFile), wide(file));
   auto title =
-      wide(std::string("RME Studio — ") +
+      wide(std::string(impl->anime ? "RollingAnime — " : "RME Studio — ") +
            (file.empty() ? "未保存项目"
                          : editor::utf8(editor::fromUtf8(file).filename())) +
            (dirty ? " *" : ""));
@@ -3441,11 +4106,12 @@ void Window::playState(bool playing){
   set(impl->item(0,TogglePlay),playing?L"停止并恢复编辑 (F4)":L"开始游玩 (F4)");
   for(auto id:{CharacterPath,GameplayAssembly,IdleClip,WalkClip,RunClip,ApplyGameplay,BrowseCharacter,BrowseGameplay,DefaultCharacter,AvgEnabled,AvgScript,BrowseAvg,NewAvg})EnableWindow(impl->item(0,id),!playing);
 }
-void Window::history(const std::string &undo, const std::string &redo) {
-  if (impl->undoLabel == undo && impl->redoLabel == redo)
+void Window::history(const std::string &undo, const std::string &redo, uint64_t serial) {
+  if (impl->undoLabel == undo && impl->redoLabel == redo && serial <= impl->projectSerial)
     return;
   impl->undoLabel = undo;
   impl->redoLabel = redo;
+  impl->projectHistory(serial);
   impl->updateHistory();
 }
 void Window::pickAsset(const std::string &source) { impl->pickAsset(source); }
@@ -3465,6 +4131,68 @@ void Window::audio(const editor::ProjectAudio &a) {
   put(AmbientVolume, a.ambientVolume);
   put(EffectsVolume, a.effectsVolume);
   SendMessageW(impl->item(0, BgmLoop), BM_SETCHECK, a.bgmLoop ? BST_CHECKED : BST_UNCHECKED, 0);
+}
+void Window::timeline(const anime::Timeline &t, double frame, bool playing, const std::vector<std::string> &morphs) {
+  auto &i = *impl;
+  if (!i.timelineView)
+    return;
+  i.timelineView->timeline(t);
+  i.timelineView->cursor(frame, playing);
+  auto put = [&](unsigned id, const std::wstring &v) {
+    if (GetFocus() != i.suiteItem(id))
+      set(i.suiteItem(id), v);
+  };
+  put(TlFps, std::to_wstring(t.fps));
+  put(TlLength, std::to_wstring(t.frames));
+  std::wostringstream width;
+  width << t.render.outlineWidth;
+  put(TlOutlineWidth, width.str());
+  SendMessageW(i.suiteItem(TlOnN), CB_SETCURSEL, WPARAM(std::clamp(t.onN, 1, 4) - 1), 0);
+  SendMessageW(i.suiteItem(TlToon), BM_SETCHECK, t.render.toon ? BST_CHECKED : BST_UNCHECKED, 0);
+  SendMessageW(i.suiteItem(TlOutline), BM_SETCHECK, t.render.outline ? BST_CHECKED : BST_UNCHECKED, 0);
+  if (morphs != i.morphNames) {
+    i.morphNames = morphs;
+    auto box = i.suiteItem(TlMorph);
+    SendMessageW(box, CB_RESETCONTENT, 0, 0);
+    for (auto &m : morphs) {
+      auto w = wide(m);
+      SendMessageW(box, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(w.c_str()));
+    }
+    if (!morphs.empty())
+      SendMessageW(box, CB_SETCURSEL, 0, 0);
+    EnableWindow(box, !morphs.empty());
+    EnableWindow(i.suiteItem(TlMorphKey), !morphs.empty());
+    EnableWindow(i.suiteItem(TlMorphWeight), !morphs.empty());
+  }
+  SendMessageW(i.suiteItem(TlOnion), BM_SETCHECK, t.onion.enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+  put(TlOnionSpacing, std::to_wstring(t.onion.spacing));
+  put(TlExportWidth, std::to_wstring(t.exportWidth));
+  put(TlExportHeight, std::to_wstring(t.exportHeight));
+  SendMessageW(i.suiteItem(TlMode2D), BM_SETCHECK, t.mode2d ? BST_CHECKED : BST_UNCHECKED, 0);
+  EnableWindow(i.suiteItem(TlOnion), !t.mode2d);
+  if (i.celCanvas) {
+    i.celCanvas->timeline(t);
+    i.celCanvas->cursor(frame, playing);
+  }
+  if (t.mode2d != i.canvas2d) {
+    i.canvas2d = t.mode2d;
+    i.layoutSuite();
+  }
+  i.timelinePlaying = !playing; // force the play button caption
+  i.timelineLabels(frame, playing);
+}
+void Window::cels(anime::CelStore *store) {
+  if (impl->celCanvas)
+    impl->celCanvas->store(store);
+}
+void Window::timelineCursor(double frame, bool playing) {
+  auto &i = *impl;
+  if (!i.timelineView)
+    return;
+  i.timelineView->cursor(frame, playing);
+  if (i.celCanvas && i.canvas2d)
+    i.celCanvas->cursor(frame, playing);
+  i.timelineLabels(frame, playing);
 }
 void Window::stack(const stack::Options &o) {
   SendMessageW(impl->item(0, StackEnabled), BM_SETCHECK, o.enabled ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -3515,6 +4243,7 @@ Layout Window::layout() const {
   }
   l.panelsCollapsed = !(impl->hwnd && IsWindowVisible(impl->hwnd));
   l.panel = int(impl->selected);
+  l.language = int(language());
   l.collapsedGroups = 0;
   for (unsigned g = 0; g < 4; ++g)
     l.collapsedGroups |= int(impl->navCollapsed[g]) << g;
@@ -3542,7 +4271,9 @@ void Window::report() const {
             << " actions=" << impl->queued << " visible="
             << (impl->hwnd && IsWindowVisible(impl->hwnd) ? 1 : 0) << std::endl;
 }
-void registerProjectFiles() {
+void registerProjectFiles(bool anime) {
+  const wchar_t *ext = anime ? L".raeproj" : L".rmeproj", *progid = anime ? L"RollingAnime.Project" : L"RME.Project";
+  std::wstring classes = L"Software\\Classes\\";
   wchar_t executable[32768]{};
   if (!GetModuleFileNameW(nullptr, executable, 32768))
     throw std::runtime_error("无法取得编辑器路径");
@@ -3559,23 +4290,22 @@ void registerProjectFiles() {
     if (code != ERROR_SUCCESS)
       throw std::runtime_error("无法保存项目文件关联");
   };
-  put(L"Software\\Classes\\RME.Project", nullptr, L"RME Engine Project");
-  put(L"Software\\Classes\\RME.Project\\shell\\open\\command", nullptr,
+  put((classes + progid).c_str(), nullptr, anime ? L"RollingAnime Project" : L"RME Engine Project");
+  put((classes + progid + L"\\shell\\open\\command").c_str(), nullptr,
       L"\"" + std::wstring(executable) + L"\" --backend=d3d12 --gui \"%1\"");
-  put(L"Software\\Classes\\RME.Project\\DefaultIcon", nullptr,
-      std::wstring(executable) + L",0");
+  put((classes + progid + L"\\DefaultIcon").c_str(), nullptr, std::wstring(executable) + L",0");
   wchar_t current[256]{};
   DWORD size = sizeof(current);
-  auto code = RegGetValueW(HKEY_CURRENT_USER, L"Software\\Classes\\.rmeproj",
+  auto code = RegGetValueW(HKEY_CURRENT_USER, (classes + ext).c_str(),
                            nullptr, RRF_RT_REG_SZ, nullptr, current, &size);
   if (code == ERROR_FILE_NOT_FOUND || current[0] == 0 ||
-      std::wstring(current) == L"RME.Project")
-    put(L"Software\\Classes\\.rmeproj", nullptr, L"RME.Project");
+      std::wstring(current) == progid)
+    put((classes + ext).c_str(), nullptr, progid);
   HKEY key{};
   if (RegCreateKeyExW(
-          HKEY_CURRENT_USER, L"Software\\Classes\\.rmeproj\\OpenWithProgids", 0,
+          HKEY_CURRENT_USER, (classes + ext + L"\\OpenWithProgids").c_str(), 0,
           nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) == ERROR_SUCCESS) {
-    RegSetValueExW(key, L"RME.Project", 0, REG_NONE, nullptr, 0);
+    RegSetValueExW(key, progid, 0, REG_NONE, nullptr, 0);
     RegCloseKey(key);
   }
   SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);

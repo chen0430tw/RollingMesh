@@ -1,0 +1,107 @@
+#include "rme/anime/CelStore.hpp"
+#include "rme/editor/EditorAssets.hpp"
+#include "rme/stack/SpriteStack.hpp"
+#include <algorithm>
+#include <stdexcept>
+
+namespace rme::anime {
+namespace {
+std::filesystem::path fromUtf8(const std::string &s) {
+  return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t *>(s.data()), s.size()));
+}
+std::string utf8(const std::filesystem::path &p) {
+  auto s = p.u8string();
+  return {reinterpret_cast<const char *>(s.data()), s.size()};
+}
+std::string folderName(const std::string &layer) {
+  std::string out;
+  for (char c : layer)
+    out += std::string("\\/:*?\"<>|").find(c) == std::string::npos ? c : '_';
+  return out.empty() || out == "." || out == ".." ? std::string("_") : out;
+}
+} // namespace
+
+void CelStore::open(const std::string &projectRoot) {
+  root_ = projectRoot.empty() ? std::filesystem::path{} : fromUtf8(projectRoot) / L"Anime" / L"cels";
+  cache_.clear();
+  missing_.clear();
+  dirty_.clear();
+}
+std::filesystem::path CelStore::file(const std::string &layer, int number) const {
+  return root_ / fromUtf8(folderName(layer)) / (std::to_wstring(number) + L".png");
+}
+const Image *CelStore::get(const std::string &layer, int number) {
+  auto key = std::make_pair(layer, number);
+  if (auto it = cache_.find(key); it != cache_.end())
+    return &it->second;
+  if (root_.empty() || number <= 0 || missing_.contains(key))
+    return nullptr;
+  std::error_code e;
+  auto path = file(layer, number);
+  if (!std::filesystem::is_regular_file(path, e)) {
+    missing_.insert(key);
+    return nullptr;
+  }
+  auto t = editor::loadTexture(utf8(path));
+  Image img;
+  img.width = t.width;
+  img.height = t.height;
+  img.rgba = std::move(t.rgba);
+  return &(cache_[key] = std::move(img));
+}
+Image &CelStore::edit(const std::string &layer, int number, int width, int height) {
+  if (number <= 0)
+    throw std::invalid_argument("drawing numbers start at 1");
+  if (auto *found = get(layer, number))
+    return const_cast<Image &>(*found);
+  missing_.erase({layer, number});
+  dirty_.insert({layer, number});
+  return cache_[{layer, number}] = Image(width, height);
+}
+void CelStore::put(const std::string &layer, int number, Image img) {
+  if (number <= 0)
+    throw std::invalid_argument("drawing numbers start at 1");
+  missing_.erase({layer, number});
+  dirty_.insert({layer, number});
+  cache_[{layer, number}] = std::move(img);
+}
+int CelStore::next(const std::string &layer) const {
+  int top = 0;
+  for (auto &[key, _] : cache_)
+    if (key.first == layer)
+      top = std::max(top, key.second);
+  std::error_code e;
+  auto dir = root_ / fromUtf8(folderName(layer));
+  if (!root_.empty() && std::filesystem::is_directory(dir, e))
+    for (auto &entry : std::filesystem::directory_iterator(dir, e))
+      if (entry.path().extension() == L".png")
+        try {
+          top = std::max(top, std::stoi(entry.path().stem().wstring()));
+        } catch (...) {
+        }
+  return top + 1;
+}
+size_t CelStore::save() {
+  if (root_.empty())
+    return 0;
+  size_t n = 0;
+  for (auto &key : dirty_) {
+    auto it = cache_.find(key);
+    if (it == cache_.end())
+      continue;
+    auto path = file(key.first, key.second);
+    std::filesystem::create_directories(path.parent_path());
+    TxdTexture t;
+    t.width = it->second.width;
+    t.height = it->second.height;
+    t.rgba = it->second.rgba;
+    stack::savePng(utf8(path), t);
+    ++n;
+  }
+  dirty_.clear();
+  return n;
+}
+Drawings CelStore::lookup() {
+  return [this](const std::string &layer, int number) { return get(layer, number); };
+}
+} // namespace rme::anime

@@ -1,4 +1,6 @@
 #pragma once
+#include "rme/anime/CelStore.hpp"
+#include "rme/anime/Timeline.hpp"
 #include "rme/editor/EditorProject.hpp"
 #include "rme/editor/Placement.hpp"
 #include "rme/render/ParticleField.hpp"
@@ -20,9 +22,11 @@ struct Layout {
   bool maximized = false, panelsCollapsed = false;
   int panel = -1;              // tool panel page, -1 = default
   int collapsedGroups = 0;     // bit g set: navigation group g (场景, 资产, 画面, 项目) is folded
+  int language = 0;            // rme::gui::Language: 0 中文, 1 English, 2 日本語
 };
 struct Options {
   bool enabled = false, report = false, integrated = true;
+  bool anime = false; // RollingAnime: its own title and a timeline in the bottom dock
   std::string project;
   Layout layout;
   bool parse(const std::string &);
@@ -86,7 +90,26 @@ enum class ActionType {
   ConfigureAvg, // text = script, value = enabled
   NewAvgScript, // value = enabled
   ConfigureMenu, // text = RME_UI design
-  MenuPreview    // value = screen shown in the viewport (0 title, 1 Esc, -1 none), text = design
+  MenuPreview,   // value = screen shown in the viewport (0 title, 1 Esc, -1 none), text = design
+  // RollingAnime timeline. target strings follow anime::Track::target.
+  AnimeSeek,        // value = frame
+  AnimePlay,        // value = 1 play, 0 stop, -1 toggle
+  AnimeKey,         // text = target ("" = selected objects, else the camera), value = frame
+  AnimeDeleteKey,   // text = target, value = frame
+  AnimeMoveKey,     // text = target, value = from frame, second = to frame
+  AnimeEase,        // text = target, value = frame, second = anime::Ease
+  AnimeTrack,       // text = target, extra = "hide" | "lock" | "delete"
+  AnimeSettings,    // values = fps, frames, on N
+  AnimeStyle,       // values = toon, outline, outline width
+  AnimeMorph,       // text = morph name, value = weight, second = 1 to key it at the current frame
+  AnimeAutoKey,     // value = 1 records a key whenever a placement is applied
+  AnimeExportVideo, // text = .mp4 path (frames go to a sibling "<name>_frames" folder)
+  AnimeExportSheet, // text = .csv path
+  AnimeOptions,     // values = onion on, ghosts before, after, spacing, export width, height (0 0 = default), paper width, height
+  AnimeMode2D,      // value = 1 hand-drawn cel mode, 0 3D
+  AnimeExpose,      // text = cel layer, value = frame, second = drawing number (0 blank, -1 remove the exposure)
+  AnimeLayer,       // text = layer name, extra = "add"
+  AnimeDrawn        // text = layer, value = drawing: the canvas changed a drawing (marks the project unsaved)
 };
 struct Action {
   ActionType type;
@@ -155,11 +178,18 @@ public:
   void avg(const std::string &script, bool enabled);
   void stack(const stack::Options &);
   void audio(const editor::ProjectAudio &);
+  // RollingAnime timeline shown in the bottom dock; morphs lists the MMD expressions.
+  void timeline(const anime::Timeline &, double frame, bool playing, const std::vector<std::string> &morphs);
+  void timelineCursor(double frame, bool playing);
+  // Drawings of the 2D cel layers (owned by the engine, outlives the window).
+  void cels(anime::CelStore *);
   // RME_UI text of the designed menus (empty: none).
   void menus(const std::string &design);
   void exportBusy(bool busy);
   // Labels of the next undo / redo step; empty disables the command.
-  void history(const std::string &undo, const std::string &redo);
+  // serial: the engine history's step counter (EditHistory::serial), so RollingAnime can put
+  // drawing-desk strokes and project edits into one undo order.
+  void history(const std::string &undo, const std::string &redo, uint64_t serial = 0);
   // Highlights a catalog asset in every asset list.
   void pickAsset(const std::string &source);
   // Transient status-bar text that is not logged.
@@ -462,7 +492,50 @@ enum Control : unsigned {
   AddPrimitiveFirst = 2220, // one command per editor::primitiveNames entry
   AddPrimitiveLast = 2225,
   NavGroupFirst = 2240,     // the four navigation group headers: click to fold / unfold
-  NavGroupLast = 2243
+  NavGroupLast = 2243,
+  // RollingAnime timeline dock
+  DockTimeline = 2250,
+  TimelineCanvas = 2251,
+  TlFirst = 2252,
+  TlPrevKey = 2253,
+  TlPlay = 2254,
+  TlNextKey = 2255,
+  TlLast = 2256,
+  TlFrame = 2257,
+  TlKey = 2258,
+  TlDeleteKey = 2259,
+  TlEase = 2260,
+  TlAutoKey = 2261,
+  TlFps = 2262,
+  TlLength = 2263,
+  TlOnN = 2264,
+  TlApply = 2265,
+  TlToon = 2266,
+  TlOutline = 2267,
+  TlOutlineWidth = 2268,
+  TlMorph = 2269,
+  TlMorphWeight = 2270,
+  TlMorphKey = 2271,
+  TlExportVideo = 2272,
+  TlExportSheet = 2273,
+  TlCameraKey = 2274,
+  TlFpsLabel = 2275,
+  TlLengthLabel = 2276,
+  TlWidthLabel = 2277,
+  TlMorphLabel = 2278,
+  CelCanvasId = 2279,   // 2D drawing desk (replaces the 3D view in 2D mode)
+  TlLightKey = 2280,
+  TlOnion = 2281,
+  TlOnionSpacing = 2282,
+  TlOnionLabel = 2283,
+  TlExportWidth = 2284,
+  TlExportHeight = 2285,
+  TlExportLabel = 2286,
+  TlMode2D = 2287,
+  MenuLanguageFirst = 2290, // 中文, English, 日本語
+  MenuLanguageLast = 2292,
+  MenuCelImport = 2293      // RollingAnime: import an image as a drawing of the current cel layer
 };
-void registerProjectFiles();
+// RME Studio registers .rmeproj; RollingAnime (anime = true) registers .raeproj.
+void registerProjectFiles(bool anime = false);
 } // namespace rme::gui

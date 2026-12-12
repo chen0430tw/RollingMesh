@@ -20,14 +20,23 @@ fs::path environment(const wchar_t *name) {
   auto n = GetEnvironmentVariableW(name, value, 32768);
   return n && n < 32768 ? fs::path(value) : fs::path{};
 }
+std::wstring &program() {
+  static std::wstring name = L"RollingMesh";
+  return name;
+}
 } // namespace
+void EngineSettings::application(const std::wstring &name) {
+  if (name.empty() || name.find_first_of(L"\\/:*?\"<>|") != std::wstring::npos)
+    throw std::invalid_argument("invalid program name for engine settings");
+  program() = name;
+}
 std::string EngineSettings::folder() {
   auto dir = environment(L"RME_SETTINGS_DIR");
   if (dir.empty()) {
     auto local = environment(L"LOCALAPPDATA");
     if (local.empty())
       throw std::runtime_error("cannot locate LOCALAPPDATA");
-    dir = local / L"RollingMesh" / L"Studio";
+    dir = local / program() / L"Studio";
   }
   fs::create_directories(dir);
   return utf8(fs::absolute(dir).lexically_normal());
@@ -74,6 +83,8 @@ EngineSettings EngineSettings::load() {
       }
     } else if (key == "panel")
       ok = bool(row >> s.panel) && s.panel >= 0 && s.panel < 64;
+    else if (key == "language")
+      ok = bool(row >> s.language) && (s.language == "zh" || s.language == "en" || s.language == "ja");
     else if (key == "navgroups")
       ok = bool(row >> s.collapsedGroups) && s.collapsedGroups >= 0 && s.collapsedGroups < 16;
     else if (key == "panels") {
@@ -113,6 +124,8 @@ void EngineSettings::save() const {
   out << "panels " << (panelsCollapsed ? "collapsed" : "shown") << '\n';
   if (collapsedGroups)
     out << "navgroups " << collapsedGroups << '\n';
+  if (language != "zh")
+    out << "language " << language << '\n';
   for (auto &p : enabledPlugins)
     out << "plugin " << std::quoted(p) << '\n';
   if (!writeTextAtomically(file(), out.str()))

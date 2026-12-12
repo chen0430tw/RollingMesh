@@ -54,7 +54,7 @@ try:
         wait(p,lambda:'[project] opened=' in log.read_text(encoding='utf-8',errors='replace'),'starter project opens')
         check((workspace/'Studio.rmeproj').is_file() and (workspace/'Scenes/Studio.rmscene').is_file() and (workspace/'Scripts').is_dir(),backend+' initializes all starter project directories without --gui')
         menu=u.GetMenu(shell)
-        check(menu and u.GetMenuItemCount(menu)==5 and u.GetMenuItemCount(u.GetSubMenu(menu,2))==13,backend+' unifies file, edit, all 13 tool panels, run and help menus')
+        check(menu and u.GetMenuItemCount(menu)==6 and u.GetMenuItemCount(u.GetSubMenu(menu,2))==13,backend+" unifies file, edit, all 13 tool panels, run, language and help menus")
         for i,name in enumerate(('world','stream','network','assets','materials','motion','particles','project','plugins','placement','spectrum','lights','medium')):
             u.PostMessageW(shell,0x111,101+i,0);wait(p,lambda h=panels[name]:u.IsWindowVisible(h),'menu panel '+name)
         check(True,backend+' every native tool menu opens its existing panel')

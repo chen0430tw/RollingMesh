@@ -1,0 +1,349 @@
+#include "rme/anime/Timeline.hpp"
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+
+namespace rme::anime {
+namespace {
+std::filesystem::path pathOf(const std::string &utf8) {
+  return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t *>(utf8.data()), utf8.size()));
+}
+void require(bool ok, const char *what) {
+  if (!ok)
+    throw std::invalid_argument(what);
+}
+const char *const easeNames[]{"hold", "linear", "in", "out", "inout"};
+} // namespace
+
+const char *easeName(Ease e) { return easeNames[std::min<size_t>(size_t(e), 4)]; }
+std::optional<Ease> easeFromName(std::string_view n) {
+  for (size_t i = 0; i < 5; ++i)
+    if (n == easeNames[i])
+      return Ease(i);
+  return std::nullopt;
+}
+float ease(Ease e, float t) {
+  t = std::clamp(t, 0.f, 1.f);
+  switch (e) {
+  case Ease::Hold: return 0;
+  case Ease::Linear: return t;
+  case Ease::EaseIn: return t * t;
+  case Ease::EaseOut: return 1 - (1 - t) * (1 - t);
+  case Ease::EaseInOut: return t * t * (3 - 2 * t);
+  }
+  return t;
+}
+
+size_t valueWidth(std::string_view target) {
+  if (target.starts_with("object:"))
+    return 5;
+  if (target == "camera")
+    return 7;
+  if (target.starts_with("morph:") && target.size() > 6)
+    return 1;
+  if (lightIndex(target))
+    return 7;
+  if (isCel(target))
+    return 1;
+  if (target == "camera2d")
+    return 4;
+  return 0;
+}
+std::optional<int> lightIndex(std::string_view target) {
+  if (!target.starts_with("light:") || target.size() == 6 || target.size() > 10)
+    return std::nullopt;
+  int n = 0;
+  for (char c : target.substr(6)) {
+    if (c < '0' || c > '9')
+      return std::nullopt;
+    n = n * 10 + (c - '0');
+  }
+  return n;
+}
+bool isCel(std::string_view target) { return target.starts_with("cel:") && target.size() > 4; }
+std::string celLayer(std::string_view target) { return isCel(target) ? std::string(target.substr(4)) : std::string(); }
+std::string objectTarget(uint64_t id) { return "object:" + std::to_string(id); }
+std::optional<uint64_t> objectId(std::string_view target) {
+  if (!target.starts_with("object:") || target.size() == 7)
+    return std::nullopt;
+  uint64_t id = 0;
+  for (char c : target.substr(7)) {
+    if (c < '0' || c > '9')
+      return std::nullopt;
+    id = id * 10 + uint64_t(c - '0');
+  }
+  return id;
+}
+
+int Timeline::find(std::string_view target) const {
+  for (size_t i = 0; i < tracks.size(); ++i)
+    if (tracks[i].target == target)
+      return int(i);
+  return -1;
+}
+size_t Timeline::ensure(std::string_view target, std::string_view name) {
+  require(valueWidth(target) > 0, "unknown animation target");
+  if (auto i = find(target); i >= 0)
+    return size_t(i);
+  Track t;
+  t.target = target;
+  t.name = name.empty() ? std::string(target) : std::string(name);
+  tracks.push_back(std::move(t));
+  return tracks.size() - 1;
+}
+void Timeline::put(size_t track, Key key) {
+  auto &t = tracks.at(track);
+  require(key.frame >= 0 && key.frame < frames, "key frame outside the timeline");
+  require(key.value.size() == valueWidth(t.target), "key value does not fit its track");
+  for (float v : key.value)
+    require(std::isfinite(v), "key value must be finite");
+  auto at = std::lower_bound(t.keys.begin(), t.keys.end(), key.frame,
+                             [](const Key &k, int f) { return k.frame < f; });
+  if (at != t.keys.end() && at->frame == key.frame)
+    *at = std::move(key);
+  else
+    t.keys.insert(at, std::move(key));
+}
+bool Timeline::erase(size_t track, int frame) {
+  auto &keys = tracks.at(track).keys;
+  auto at = std::find_if(keys.begin(), keys.end(), [&](const Key &k) { return k.frame == frame; });
+  if (at == keys.end())
+    return false;
+  keys.erase(at);
+  return true;
+}
+bool Timeline::move(size_t track, int from, int to) {
+  auto &keys = tracks.at(track).keys;
+  require(to >= 0 && to < frames, "key frame outside the timeline");
+  auto at = std::find_if(keys.begin(), keys.end(), [&](const Key &k) { return k.frame == from; });
+  if (at == keys.end() || from == to)
+    return false;
+  Key k = std::move(*at);
+  keys.erase(at);
+  k.frame = to;
+  put(track, std::move(k)); // a key already at `to` is replaced, as when dragging in Animate
+  return true;
+}
+bool Timeline::setEase(size_t track, int frame, Ease e) {
+  for (auto &k : tracks.at(track).keys)
+    if (k.frame == frame) {
+      k.ease = e;
+      return true;
+    }
+  return false;
+}
+int Timeline::exposed(int frame) const {
+  frame = std::clamp(frame, 0, frames - 1);
+  return frame - frame % std::max(1, onN);
+}
+std::optional<std::vector<float>> Timeline::sample(const Track &t, double frame) const {
+  if (t.keys.empty())
+    return std::nullopt;
+  double f = onN > 1 ? double(exposed(int(std::floor(frame)))) : std::clamp(frame, 0.0, double(frames - 1));
+  if (f <= t.keys.front().frame)
+    return t.keys.front().value;
+  if (f >= t.keys.back().frame)
+    return t.keys.back().value;
+  auto next = std::upper_bound(t.keys.begin(), t.keys.end(), f,
+                               [](double v, const Key &k) { return v < k.frame; });
+  auto &b = *next, &a = *(next - 1);
+  if (isCel(t.target))
+    return a.value; // a drawing stays until the next one is exposed
+  float s = ease(a.ease, float((f - a.frame) / double(b.frame - a.frame)));
+  std::vector<float> out(a.value.size());
+  for (size_t i = 0; i < out.size(); ++i)
+    out[i] = a.value[i] + (b.value[i] - a.value[i]) * s;
+  return out;
+}
+std::vector<int> Timeline::keyFrames() const {
+  std::set<int> all;
+  for (auto &t : tracks)
+    for (auto &k : t.keys)
+      all.insert(k.frame);
+  return {all.begin(), all.end()};
+}
+void Timeline::validate() const {
+  require(fps >= 1 && fps <= 120, "frame rate must be 1..120");
+  require(frames >= 1 && frames <= 100000, "length must be 1..100000 frames");
+  require(onN >= 1 && onN <= 4, "exposure must be on 1s..4s");
+  require(std::isfinite(render.outlineWidth) && render.outlineWidth >= 0 && render.outlineWidth <= 8,
+          "outline width must be 0..8");
+  require(onion.before >= 0 && onion.before <= 5 && onion.after >= 0 && onion.after <= 5 && onion.spacing >= 1 &&
+              onion.spacing <= 100,
+          "onion skin: up to 5 ghosts each side, spacing 1..100");
+  require((exportWidth == 0 && exportHeight == 0) ||
+              (exportWidth >= 16 && exportWidth <= 7680 && exportHeight >= 16 && exportHeight <= 4320),
+          "export size must be 16..7680 x 16..4320 (or 0 x 0)");
+  require(paperWidth >= 64 && paperWidth <= 4096 && paperHeight >= 64 && paperHeight <= 4096,
+          "paper size must be 64..4096");
+  std::set<std::string> seen;
+  for (auto &t : tracks) {
+    require(valueWidth(t.target) > 0, "unknown animation target");
+    require(seen.insert(t.target).second, "two tracks animate the same target");
+    for (size_t i = 0; i < t.keys.size(); ++i) {
+      auto &k = t.keys[i];
+      require(k.frame >= 0 && k.frame < frames, "key frame outside the timeline");
+      require(i == 0 || t.keys[i - 1].frame < k.frame, "keys out of order");
+      require(k.value.size() == valueWidth(t.target), "key value does not fit its track");
+      require(size_t(k.ease) <= 4, "unknown ease");
+      for (float v : k.value)
+        require(std::isfinite(v), "key value must be finite");
+      if (isCel(t.target))
+        require(k.value[0] >= 0 && k.value[0] <= 9999 && k.value[0] == std::floor(k.value[0]),
+                "cel drawing number must be 0..9999");
+    }
+  }
+}
+
+Timeline parseTimeline(const std::string &text) {
+  std::istringstream f(text);
+  std::string magic;
+  int version = 0;
+  require(bool(f >> magic >> version) && magic == "rmetimeline" && (version == 1 || version == 2),
+          "not a RollingAnime timeline");
+  Timeline t;
+  std::string word;
+  size_t count = 0;
+  require(bool(f >> word >> t.fps >> word >> t.frames >> word >> t.onN), "timeline header damaged");
+  int toon = 1, outline = 1;
+  require(bool(f >> word >> toon >> outline >> t.render.outlineWidth) && word == "render", "render style damaged");
+  t.render.toon = toon != 0;
+  t.render.outline = outline != 0;
+  if (version >= 2) {
+    int onion = 0, mode = 0;
+    require(bool(f >> word >> onion >> t.onion.before >> t.onion.after >> t.onion.spacing) && word == "onion",
+            "onion settings damaged");
+    require(bool(f >> word >> t.exportWidth >> t.exportHeight) && word == "export", "export size damaged");
+    require(bool(f >> word >> t.paperWidth >> t.paperHeight >> mode) && word == "paper", "paper settings damaged");
+    t.onion.enabled = onion != 0;
+    t.mode2d = mode != 0;
+  }
+  require(bool(f >> word >> count) && word == "tracks" && count <= 10000, "track list damaged");
+  for (size_t i = 0; i < count; ++i) {
+    Track track;
+    int hidden = 0, locked = 0;
+    size_t keys = 0;
+    require(bool(f >> std::quoted(track.name) >> std::quoted(track.target) >> hidden >> locked >> keys) &&
+                keys <= 100000,
+            "track damaged");
+    track.hidden = hidden != 0;
+    track.locked = locked != 0;
+    auto width = valueWidth(track.target);
+    for (size_t k = 0; k < keys; ++k) {
+      Key key;
+      std::string e;
+      require(bool(f >> key.frame >> e), "key damaged");
+      auto parsed = easeFromName(e);
+      require(bool(parsed), "unknown ease");
+      key.ease = *parsed;
+      key.value.resize(width);
+      for (auto &v : key.value)
+        require(bool(f >> v), "key value damaged");
+      track.keys.push_back(std::move(key));
+    }
+    t.tracks.push_back(std::move(track));
+  }
+  t.validate();
+  return t;
+}
+std::string timelineText(const Timeline &t) {
+  t.validate();
+  std::ostringstream f;
+  f << "rmetimeline 2\n"
+    << "fps " << t.fps << " frames " << t.frames << " on " << t.onN << '\n'
+    << "render " << int(t.render.toon) << ' ' << int(t.render.outline) << ' ' << t.render.outlineWidth << '\n'
+    << "onion " << int(t.onion.enabled) << ' ' << t.onion.before << ' ' << t.onion.after << ' ' << t.onion.spacing
+    << '\n'
+    << "export " << t.exportWidth << ' ' << t.exportHeight << '\n'
+    << "paper " << t.paperWidth << ' ' << t.paperHeight << ' ' << int(t.mode2d) << '\n'
+    << "tracks " << t.tracks.size() << '\n';
+  f << std::setprecision(9);
+  for (auto &track : t.tracks) {
+    f << std::quoted(track.name) << ' ' << std::quoted(track.target) << ' ' << int(track.hidden) << ' '
+      << int(track.locked) << ' ' << track.keys.size() << '\n';
+    for (auto &k : track.keys) {
+      f << ' ' << k.frame << ' ' << easeName(k.ease);
+      for (float v : k.value)
+        f << ' ' << v;
+      f << '\n';
+    }
+  }
+  return f.str();
+}
+Timeline readTimeline(const std::string &path) {
+  std::ifstream f(pathOf(path), std::ios::binary);
+  if (!f)
+    throw std::runtime_error("cannot open timeline: " + path);
+  std::ostringstream all;
+  all << f.rdbuf();
+  return parseTimeline(all.str());
+}
+void saveTimeline(const std::string &path, const Timeline &t) {
+  auto text = timelineText(t);
+  auto file = pathOf(path);
+  if (file.has_parent_path())
+    std::filesystem::create_directories(file.parent_path());
+  auto temp = file;
+  temp += L".tmp";
+  {
+    std::ofstream f(temp, std::ios::binary | std::ios::trunc);
+    if (!f)
+      throw std::runtime_error("cannot write timeline: " + path);
+    f << text;
+    if (!f)
+      throw std::runtime_error("cannot write timeline: " + path);
+  }
+  std::filesystem::rename(temp, file);
+}
+std::string timesheetCsv(const Timeline &t) {
+  t.validate();
+  auto cell = [](std::string s) {
+    if (s.find_first_of(",\"\n") == std::string::npos)
+      return s;
+    std::string q = "\"";
+    for (char c : s)
+      q += c == '"' ? std::string("\"\"") : std::string(1, c);
+    return q + "\"";
+  };
+  std::ostringstream out;
+  out << "\xEF\xBB\xBF"; // UTF-8 BOM so spreadsheet programs read the Chinese headings
+  out << "RollingAnime 律表,fps," << t.fps << ",拍," << t.onN << ",总帧数," << t.frames << '\n';
+  out << "帧,秒+帧";
+  for (auto &track : t.tracks)
+    out << ',' << cell(track.name);
+  out << '\n';
+  for (int f = 0; f < t.frames; ++f) {
+    out << f + 1 << ',' << f / t.fps << '+' << f % t.fps;
+    for (auto &track : t.tracks) {
+      out << ',';
+      for (size_t i = 0; i < track.keys.size(); ++i) {
+        auto &k = track.keys[i];
+        bool cel = isCel(track.target);
+        if (k.frame == f) {
+          if (cel && k.value[0] == 0)
+            out << "×"; // blank cel
+          else if (cel)
+            out << int(k.value[0]);
+          else
+            out << i + 1;
+          break;
+        }
+        bool last = i + 1 == track.keys.size();
+        bool inside = k.frame < f && (last ? cel && k.value[0] != 0 : track.keys[i + 1].frame > f);
+        if (inside) {
+          if (k.ease != Ease::Hold || (cel && k.value[0] != 0))
+            out << '|';
+          break;
+        }
+      }
+    }
+    out << '\n';
+  }
+  return out.str();
+}
+} // namespace rme::anime
