@@ -222,7 +222,7 @@ def main():
 
             save()
             text = timeline_file(workspace).read_text(encoding='utf-8')
-            assert text.startswith('rmetimeline 2\nfps 24 frames 49 on 2\nrender 1 1 '), text[:80]
+            assert text.startswith('rmetimeline 3\nfps 24 frames 49 on 2\nrender 1 1 '), text[:80]
             assert ' 0 in ' in text, 'ease kept'
             errors = [l for l in read().splitlines() if 'VUID' in l or 'D3D12 ERROR' in l or '[gui-error]' in l]
             assert not errors, errors[:5]

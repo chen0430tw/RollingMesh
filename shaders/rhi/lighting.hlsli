@@ -17,10 +17,21 @@ float sunVisibility(float3 p){
  return lerp(1,visibility/9,shadowConfig.z);
 }
 #endif
+// Cel shading (toon): lit / shaded in two tones. counts.z / counts.w carry the 色指定 (shadow
+// colour, border, highlight) packed by rs::Lighting; both 0 keeps the plain look.
+float3 toonLight(float3 a,float3 Li,float3 n,float3 l,float3 v,float visible){
+ float ndl=dot(n,l);
+ if(lighting.counts.z==0&&lighting.counts.w==0)return a*Li*visible*smoothstep(.0,.08,ndl)*.5;
+ uint s=(uint)lighting.counts.z;float3 shade=float3(s&255u,(s>>8)&255u,(s>>16)&255u)/255;
+ uint q=(uint)lighting.counts.w;float highlight=float(q&1023u)/1000;float border=float((q>>10)-1u)/500-1;
+ float lit=smoothstep(border-.015,border+.015,ndl)*visible;
+ float3 hv=l+v;float3 h=hv/max(length(hv),1e-5);float spec=smoothstep(.955,.965,dot(n,h))*highlight*lit;
+ return Li*.5*(a*lerp(shade,1,lit)+spec);}
 float3 illuminate(float3 a,float3 n,float3 v,float3 p,float metal,float rough,bool toon){float3 c=a*lighting.counts.y;float ndv=max(dot(n,v),1e-4);float alpha=max(.04,rough*rough),a2=alpha*alpha;float k=(rough+1)*(rough+1)/8;float3 F0=lerp(.04.xxx,a,metal);
- for(uint i=0;i<(uint)lighting.counts.x;++i){float3 l;float3 Li=incidentLight(i,p,l);
+ for(uint i=0;i<(uint)lighting.counts.x;++i){float3 l;float3 Li=incidentLight(i,p,l);float visible=1;
 #ifdef RME_SCENE_SHADOW
- if(i==(uint)shadowConfig.w)Li*=sunVisibility(p);
+ if(i==(uint)shadowConfig.w)visible=sunVisibility(p);
 #endif
- float ndl=max(dot(n,l),0);if(toon){c+=a*Li*smoothstep(.0,.08,ndl)*.5;continue;}float3 hv=l+v;float3 h=hv/max(length(hv),1e-5);float ndh=max(dot(n,h),0),vdh=max(dot(v,h),0);float den=ndh*ndh*(a2-1)+1;float D=a2/(3.14159265*den*den);float G=ndv/(ndv*(1-k)+k)*ndl/max(ndl*(1-k)+k,1e-5);float3 F=F0+(1-F0)*pow(1-vdh,5);c+=((1-F)*(1-metal)*a/3.14159265+D*G*F/max(4*ndv*ndl,1e-5))*Li*ndl;}
+ if(toon){c+=toonLight(a,Li,n,l,v,visible);continue;}
+ Li*=visible;float ndl=max(dot(n,l),0);float3 hv=l+v;float3 h=hv/max(length(hv),1e-5);float ndh=max(dot(n,h),0),vdh=max(dot(v,h),0);float den=ndh*ndh*(a2-1)+1;float D=a2/(3.14159265*den*den);float G=ndv/(ndv*(1-k)+k)*ndl/max(ndl*(1-k)+k,1e-5);float3 F=F0+(1-F0)*pow(1-vdh,5);c+=((1-F)*(1-metal)*a/3.14159265+D*G*F/max(4*ndv*ndl,1e-5))*Li*ndl;}
  return max(c,0);}

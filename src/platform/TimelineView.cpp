@@ -119,12 +119,13 @@ void TimelineView::scrollToFrame() {
 }
 void TimelineView::menu(POINT screen) {
   int track = timeline_.find(track_);
-  auto m = CreatePopupMenu(), ease = CreatePopupMenu();
+  auto m = CreatePopupMenu(), ease = CreatePopupMenu(), exposure = CreatePopupMenu();
   const auto *key = keyAt(track, frame_);
   AppendMenuW(m, MF_STRING, 1, rme::gui::tr(L"插入关键帧\tF6"));
   AppendMenuW(m, MF_STRING | (key ? 0 : MF_GRAYED), 2, rme::gui::tr(L"删除关键帧\tDelete"));
-  const wchar_t *names[]{L"保持（定格到下一关键帧）", L"线性", L"缓入（慢起）", L"缓出（慢停）", L"缓入缓出"};
-  for (UINT i = 0; i < 5; ++i)
+  const wchar_t *names[]{L"保持（定格到下一关键帧）", L"线性", L"缓入（慢起）", L"缓出（慢停）", L"缓入缓出",
+                         L"タメ（蓄势后快出）", L"ツメ（向下一关键帧收紧）"};
+  for (UINT i = 0; i < UINT(anime::easeCount); ++i)
     AppendMenuW(ease, MF_STRING | (key && size_t(key->ease) == i ? MF_CHECKED : 0) | (key ? 0 : MF_GRAYED), 10 + i,
                 rme::gui::tr(names[i]));
   AppendMenuW(m, MF_POPUP | (key ? 0 : MF_GRAYED), reinterpret_cast<UINT_PTR>(ease), rme::gui::tr(L"补间缓动"));
@@ -133,6 +134,13 @@ void TimelineView::menu(POINT screen) {
   anime::Track t = has ? timeline_.tracks[size_t(track)] : anime::Track{};
   AppendMenuW(m, MF_STRING | (has ? 0 : MF_GRAYED) | (has && t.hidden ? MF_CHECKED : 0), 3, rme::gui::tr(L"隐藏轨道（不播放）"));
   AppendMenuW(m, MF_STRING | (has ? 0 : MF_GRAYED) | (has && t.locked ? MF_CHECKED : 0), 4, rme::gui::tr(L"锁定轨道"));
+  const wchar_t *exposures[]{L"跟随时间轴", L"逐帧（一拍一）", L"一拍二", L"一拍三", L"一拍四"};
+  for (UINT i = 0; i < 5; ++i)
+    AppendMenuW(exposure, MF_STRING | (has && t.onN == int(i) ? MF_CHECKED : 0), 20 + i, rme::gui::tr(exposures[i]));
+  AppendMenuW(m, MF_POPUP | (has ? 0 : MF_GRAYED), reinterpret_cast<UINT_PTR>(exposure),
+              rme::gui::tr(L"本轨道一拍几"));
+  AppendMenuW(m, MF_STRING | (has && !anime::isCel(t.target) && t.keys.size() > 1 ? 0 : MF_GRAYED), 6,
+              rme::gui::tr(L"转为作画式定格关键帧（コマ打ち）"));
   AppendMenuW(m, MF_STRING | (has ? 0 : MF_GRAYED), 5, rme::gui::tr(L"删除轨道"));
   int chosen = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen.x, screen.y, 0, hwnd_, nullptr);
   DestroyMenu(m);
@@ -140,11 +148,15 @@ void TimelineView::menu(POINT screen) {
     emit_({ActionType::AnimeKey, double(frame_), 0, track_});
   else if (chosen == 2 && key)
     emit_({ActionType::AnimeDeleteKey, double(frame_), 0, track_});
-  else if (chosen >= 10 && chosen < 15 && key)
+  else if (chosen >= 10 && chosen < 10 + int(anime::easeCount) && key)
     emit_({ActionType::AnimeEase, double(frame_), double(chosen - 10), track_});
   else if (chosen >= 3 && chosen <= 5 && has) {
     Action a{ActionType::AnimeTrack, 0, 0, track_};
     a.extra = chosen == 3 ? "hide" : chosen == 4 ? "lock" : "delete";
+    emit_(std::move(a));
+  } else if ((chosen == 6 || (chosen >= 20 && chosen <= 24)) && has) {
+    Action a{ActionType::AnimeTrack, 0, 0, track_};
+    a.extra = chosen == 6 ? std::string("bake") : "on" + std::to_string(chosen - 20);
     emit_(std::move(a));
   }
 }

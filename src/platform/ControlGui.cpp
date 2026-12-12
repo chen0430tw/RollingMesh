@@ -125,6 +125,8 @@ struct Window::Impl {
   rs::Lighting lightState;
   rs::Medium mediumState;
   COLORREF customColors[16]{};
+  // RollingAnime look colours (shadow 影色, line 線色, gradient パラ), as the timeline has them.
+  std::array<float, 3> lookShade{.62f, .56f, .78f}, lookInk{.02f, .015f, .025f}, lookPara{1, .72f, .5f};
   bool updatingTimeline = false;
   std::array<HWND, 13> tabs{};
   HWND suite = nullptr;
@@ -321,7 +323,7 @@ struct Window::Impl {
     anime = options.anime;
     if (anime) {
       showTimeline = true;
-      bottomHeight = 300;
+      bottomHeight = 360;
     }
     if (!IsWindow(owner))
       throw std::invalid_argument("GUI needs a valid engine owner window");
@@ -1156,7 +1158,7 @@ struct Window::Impl {
     add(L"BUTTON", L"镜头关键帧", TlCameraKey);
     add(L"BUTTON", L"删除关键帧", TlDeleteKey);
     auto ease = add(L"COMBOBOX", L"", TlEase, CBS_DROPDOWNLIST | WS_VSCROLL);
-    for (auto name : {L"保持", L"线性", L"缓入", L"缓出", L"缓入缓出"})
+    for (auto name : {L"保持", L"线性", L"缓入", L"缓出", L"缓入缓出", L"タメ", L"ツメ"})
       SendMessageW(ease, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
     SendMessageW(ease, CB_SETCURSEL, 1, 0);
     add(L"BUTTON", L"自动关键帧", TlAutoKey, BS_AUTOCHECKBOX);
@@ -1189,6 +1191,34 @@ struct Window::Impl {
     add(L"EDIT", L"0", TlExportWidth, ES_NUMBER);
     add(L"EDIT", L"0", TlExportHeight, ES_NUMBER);
     add(L"BUTTON", L"2D 作画", TlMode2D, BS_AUTOCHECKBOX);
+    add(L"BUTTON", L"影色…", TlShadeColor);
+    add(L"STATIC", L"", TlShadeSwatch, SS_NOPREFIX);
+    add(L"STATIC", L"明暗交界", TlThresholdLabel, SS_RIGHT);
+    add(L"EDIT", L"0.05", TlThreshold);
+    add(L"STATIC", L"高光", TlHighlightLabel, SS_RIGHT);
+    add(L"EDIT", L"0", TlHighlight);
+    add(L"BUTTON", L"线色…", TlInkColor);
+    add(L"STATIC", L"", TlInkSwatch, SS_NOPREFIX);
+    add(L"STATIC", L"色トレス", TlTraceLabel, SS_RIGHT);
+    add(L"EDIT", L"0.25", TlTrace);
+    add(L"STATIC", L"远近粗细", TlTaperLabel, SS_RIGHT);
+    add(L"EDIT", L"0.5", TlTaper);
+    add(L"STATIC", L"内线", TlInnerLabel, SS_RIGHT);
+    add(L"EDIT", L"1", TlInner);
+    add(L"BUTTON", L"分层导出", TlLayers, BS_AUTOCHECKBOX);
+    add(L"BUTTON", L"2D 叠在 3D 上", TlCelsOver, BS_AUTOCHECKBOX);
+    add(L"STATIC", L"透过光", TlGlowLabel, SS_RIGHT);
+    add(L"EDIT", L"0", TlGlow);
+    add(L"STATIC", L"柔光", TlDiffusionLabel, SS_RIGHT);
+    add(L"EDIT", L"0", TlDiffusion);
+    add(L"STATIC", L"渐变", TlParaLabel, SS_RIGHT);
+    add(L"EDIT", L"0", TlPara);
+    add(L"BUTTON", L"渐变色…", TlParaColor);
+    add(L"STATIC", L"", TlParaSwatch, SS_NOPREFIX);
+    add(L"STATIC", L"角度", TlAngleLabel, SS_RIGHT);
+    add(L"EDIT", L"0", TlAngle);
+    add(L"BUTTON", L"应用风格", TlLookApply);
+    add(L"BUTTON", L"撮影关键帧", TlPhotoKey);
     celCanvas = std::make_unique<CelCanvas>(suite, CelCanvasId, font, dpi, [this](Action a) {
       if (a.type == ActionType::AnimeDrawn && a.extra == "error") {
         std::cerr << "[gui-error] canvas: " << a.text << std::endl;
@@ -1251,7 +1281,39 @@ struct Window::Impl {
     put(TlExportWidth, 48, 2);
     put(TlExportHeight, 48, 16);
     put(TlMode2D, 80);
-    place(TimelineCanvas, 0, bt + px(93), bw, std::max(0, bh - px(93)), shown);
+    x = px(8);
+    y = bt + px(93);
+    put(TlShadeColor, 56, 2);
+    put(TlShadeSwatch, 58, 8, 5, 20);
+    put(TlThresholdLabel, 56, 4, 5, 20);
+    put(TlThreshold, 40, 8);
+    put(TlHighlightLabel, 30, 4, 5, 20);
+    put(TlHighlight, 36, 16);
+    put(TlInkColor, 56, 2);
+    put(TlInkSwatch, 58, 8, 5, 20);
+    put(TlTraceLabel, 50, 4, 5, 20);
+    put(TlTrace, 36, 8);
+    put(TlTaperLabel, 56, 4, 5, 20);
+    put(TlTaper, 36, 8);
+    put(TlInnerLabel, 30, 4, 5, 20);
+    put(TlInner, 36, 16);
+    put(TlLayers, 80, 6);
+    put(TlCelsOver, 110);
+    x = px(8);
+    y = bt + px(123);
+    put(TlGlowLabel, 44, 4, 5, 20);
+    put(TlGlow, 36, 8);
+    put(TlDiffusionLabel, 30, 4, 5, 20);
+    put(TlDiffusion, 36, 8);
+    put(TlParaLabel, 30, 4, 5, 20);
+    put(TlPara, 36, 6);
+    put(TlParaColor, 66, 2);
+    put(TlParaSwatch, 58, 8, 5, 20);
+    put(TlAngleLabel, 30, 4, 5, 20);
+    put(TlAngle, 40, 16);
+    put(TlLookApply, 76, 6);
+    put(TlPhotoKey, 90);
+    place(TimelineCanvas, 0, bt + px(153), bw, std::max(0, bh - px(153)), shown);
   }
   void timelineLabels(double frame, bool running) {
     if (!timelineView)
@@ -1436,6 +1498,31 @@ struct Window::Impl {
       return true;
     case TlToon:
     case TlOutline: queueStyle(); return true;
+    case TlShadeColor:
+    case TlInkColor:
+    case TlParaColor: {
+      auto &c = id == TlShadeColor ? lookShade : id == TlInkColor ? lookInk : lookPara;
+      CHOOSECOLORW dialog{sizeof(dialog)};
+      dialog.hwndOwner = suite ? suite : hwnd;
+      dialog.rgbResult = RGB(int(c[0] * 255 + .5f), int(c[1] * 255 + .5f), int(c[2] * 255 + .5f));
+      dialog.lpCustColors = customColors;
+      dialog.Flags = CC_FULLOPEN | CC_RGBINIT;
+      if (ChooseColorW(&dialog)) {
+        c = {GetRValue(dialog.rgbResult) / 255.f, GetGValue(dialog.rgbResult) / 255.f,
+             GetBValue(dialog.rgbResult) / 255.f};
+        queueLook();
+      }
+      return true;
+    }
+    case TlLayers:
+    case TlCelsOver:
+    case TlLookApply: queueLook(); return true;
+    case TlPhotoKey: {
+      Action a{ActionType::AnimeKey, double(frame), 0, "photo"};
+      a.values = {number(TlGlow, L"透过光"), number(TlDiffusion, L"柔光"), number(TlPara, L"渐变")};
+      queue(std::move(a));
+      return true;
+    }
     case TlMorphKey: {
       auto index = SendMessageW(suiteItem(TlMorph), CB_GETCURSEL, 0, 0);
       if (index < 0 || size_t(index) >= morphNames.size())
@@ -1462,6 +1549,28 @@ struct Window::Impl {
     }
     }
     return true;
+  }
+  double lookNumber(unsigned id, const wchar_t *what) {
+    auto s = text(suiteItem(id));
+    try {
+      size_t used = 0;
+      double v = std::stod(s, &used);
+      if (used == s.size() && std::isfinite(v))
+        return v;
+    } catch (...) {
+    }
+    throw std::invalid_argument(utf8(tr(std::wstring(what)) + tr(L"需要数字")));
+  }
+  // 色指定, lines, 撮影 and the layer options in one edit.
+  void queueLook() {
+    auto check = [&](unsigned id) { return SendMessageW(suiteItem(id), BM_GETCHECK, 0, 0) == BST_CHECKED ? 1.0 : 0.0; };
+    Action a{ActionType::AnimeLook};
+    a.values = {lookShade[0], lookShade[1], lookShade[2], lookNumber(TlThreshold, L"明暗交界"),
+                lookNumber(TlHighlight, L"高光"), lookInk[0], lookInk[1], lookInk[2], lookNumber(TlTrace, L"色トレス"),
+                lookNumber(TlTaper, L"远近粗细"), lookNumber(TlInner, L"内线"), lookNumber(TlGlow, L"透过光"),
+                lookNumber(TlDiffusion, L"柔光"), lookNumber(TlPara, L"渐变"), lookPara[0], lookPara[1], lookPara[2],
+                lookNumber(TlAngle, L"角度"), check(TlLayers), check(TlCelsOver)};
+    queue(std::move(a));
   }
   void queueStyle() {
     Action a{ActionType::AnimeStyle};
@@ -2079,11 +2188,13 @@ struct Window::Impl {
             tr(a.kind == "texture" ? L"（拖到模型上贴图，拖到空地放图片板）" : L"（拖进视口放置，或双击）"));
   }
   bool suiteCommand(unsigned id, unsigned notification, HWND source) {
-    if (anime && !source && (id == TlAutoKey || id == TlOnion || id == TlToon || id == TlOutline || id == TlMode2D)) {
+    if (anime && !source &&
+        (id == TlAutoKey || id == TlOnion || id == TlToon || id == TlOutline || id == TlMode2D || id == TlLayers ||
+         id == TlCelsOver)) {
       auto box = suiteItem(id);
       SendMessageW(box, BM_SETCHECK, SendMessageW(box, BM_GETCHECK, 0, 0) == BST_CHECKED ? BST_UNCHECKED : BST_CHECKED, 0);
     }
-    if (anime && id >= TlFirst && id <= TlMode2D && id != CelCanvasId)
+    if (anime && ((id >= TlFirst && id <= TlMode2D && id != CelCanvasId) || (id >= TlShadeColor && id <= TlParaSwatch)))
       return timelineCommand(id, notification);
     switch (id) {
     case HierarchyList:
@@ -3646,8 +3757,10 @@ struct Window::Impl {
     item(anim, TlDeleteKey, L"删除关键帧");
     line(anim);
     for (auto [id, zh] : {std::pair{TlAutoKey, L"自动关键帧"}, {TlOnion, L"洋葱皮"}, {TlToon, L"卡通着色"},
-                          {TlOutline, L"描边"}, {TlMode2D, L"2D 作画模式"}})
+                          {TlOutline, L"描边"}, {TlMode2D, L"2D 作画模式"}, {TlCelsOver, L"2D 叠在 3D 上"},
+                          {TlLayers, L"分层导出（颜色 / 线条 / 赛璐璐层）"}})
       item(anim, id, zh);
+    item(anim, TlPhotoKey, L"撮影关键帧（透过光 / 柔光 / 渐变）");
     popup(menu, anim, L"动画");
     auto view = CreatePopupMenu();
     for (unsigned i = 0; i < panels.size(); ++i)
@@ -3664,7 +3777,7 @@ struct Window::Impl {
   }
   // Check marks of the animation menu follow the timeline dock's check boxes.
   void syncMenuChecks(HMENU m) {
-    for (unsigned id : {TlAutoKey, TlOnion, TlToon, TlOutline, TlMode2D})
+    for (unsigned id : {TlAutoKey, TlOnion, TlToon, TlOutline, TlMode2D, TlLayers, TlCelsOver})
       if (auto box = suiteItem(id))
         CheckMenuItem(m, id, MF_BYCOMMAND | (SendMessageW(box, BM_GETCHECK, 0, 0) == BST_CHECKED ? MF_CHECKED : MF_UNCHECKED));
     for (unsigned i = 0; i < panels.size(); ++i)
@@ -4170,6 +4283,35 @@ void Window::timeline(const anime::Timeline &t, double frame, bool playing, cons
   put(TlExportHeight, std::to_wstring(t.exportHeight));
   SendMessageW(i.suiteItem(TlMode2D), BM_SETCHECK, t.mode2d ? BST_CHECKED : BST_UNCHECKED, 0);
   EnableWindow(i.suiteItem(TlOnion), !t.mode2d);
+  auto &r = t.render;
+  auto decimal = [](float v) {
+    std::wostringstream s;
+    s << std::setprecision(3) << v;
+    return s.str();
+  };
+  auto hex = [](const std::array<float, 3> &c) {
+    wchar_t s[16];
+    swprintf(s, 16, L"#%02X%02X%02X", int(c[0] * 255 + .5f), int(c[1] * 255 + .5f), int(c[2] * 255 + .5f));
+    return std::wstring(s);
+  };
+  i.lookShade = r.shadow;
+  i.lookInk = r.ink;
+  i.lookPara = r.paraColor;
+  put(TlThreshold, decimal(r.threshold));
+  put(TlHighlight, decimal(r.highlight));
+  put(TlTrace, decimal(r.trace));
+  put(TlTaper, decimal(r.taper));
+  put(TlInner, decimal(r.inner));
+  put(TlGlow, decimal(r.glow));
+  put(TlDiffusion, decimal(r.diffusion));
+  put(TlPara, decimal(r.para));
+  put(TlAngle, decimal(r.paraAngle));
+  SetWindowTextW(i.suiteItem(TlShadeSwatch), hex(r.shadow).c_str());
+  SetWindowTextW(i.suiteItem(TlInkSwatch), hex(r.ink).c_str());
+  SetWindowTextW(i.suiteItem(TlParaSwatch), hex(r.paraColor).c_str());
+  SendMessageW(i.suiteItem(TlLayers), BM_SETCHECK, t.exportLayers ? BST_CHECKED : BST_UNCHECKED, 0);
+  SendMessageW(i.suiteItem(TlCelsOver), BM_SETCHECK, t.celsOver3d ? BST_CHECKED : BST_UNCHECKED, 0);
+  EnableWindow(i.suiteItem(TlCelsOver), !t.mode2d);
   if (i.celCanvas) {
     i.celCanvas->timeline(t);
     i.celCanvas->cursor(frame, playing);

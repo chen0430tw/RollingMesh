@@ -17,12 +17,13 @@ void require(bool ok, const char *what) {
   if (!ok)
     throw std::invalid_argument(what);
 }
-const char *const easeNames[]{"hold", "linear", "in", "out", "inout"};
+const char *const easeNames[]{"hold", "linear", "in", "out", "inout", "tame", "tsume"};
+bool unit(float x) { return std::isfinite(x) && x >= 0 && x <= 1; }
 } // namespace
 
-const char *easeName(Ease e) { return easeNames[std::min<size_t>(size_t(e), 4)]; }
+const char *easeName(Ease e) { return easeNames[std::min<size_t>(size_t(e), easeCount - 1)]; }
 std::optional<Ease> easeFromName(std::string_view n) {
-  for (size_t i = 0; i < 5; ++i)
+  for (size_t i = 0; i < easeCount; ++i)
     if (n == easeNames[i])
       return Ease(i);
   return std::nullopt;
@@ -35,6 +36,8 @@ float ease(Ease e, float t) {
   case Ease::EaseIn: return t * t;
   case Ease::EaseOut: return 1 - (1 - t) * (1 - t);
   case Ease::EaseInOut: return t * t * (3 - 2 * t);
+  case Ease::Tame: return t * t * t;
+  case Ease::Tsume: return 1 - (1 - t) * (1 - t) * (1 - t);
   }
   return t;
 }
@@ -52,6 +55,8 @@ size_t valueWidth(std::string_view target) {
     return 1;
   if (target == "camera2d")
     return 4;
+  if (target == "photo")
+    return 3;
   return 0;
 }
 std::optional<int> lightIndex(std::string_view target) {
@@ -141,10 +146,70 @@ int Timeline::exposed(int frame) const {
   frame = std::clamp(frame, 0, frames - 1);
   return frame - frame % std::max(1, onN);
 }
+int Timeline::exposed(const Track &t, int frame) const {
+  frame = std::clamp(frame, 0, frames - 1);
+  return frame - frame % std::max(1, exposure(t));
+}
+bool Timeline::mixedExposure() const {
+  return std::any_of(tracks.begin(), tracks.end(), [&](auto &t) { return t.onN > 0 && t.onN != onN; });
+}
+bool Timeline::held(int frame) const {
+  if (frame <= 0 || frame >= frames)
+    return false;
+  for (auto &t : tracks)
+    if (!t.hidden && !t.keys.empty() && frame % std::max(1, exposure(t)) == 0)
+      return false;
+  return true;
+}
+RenderStyle Timeline::style(double frame) const {
+  RenderStyle s = render;
+  if (int i = find("photo"); i >= 0 && !tracks[size_t(i)].hidden)
+    if (auto v = sample(tracks[size_t(i)], frame)) {
+      s.glow = std::clamp((*v)[0], 0.f, 4.f);
+      s.diffusion = std::clamp((*v)[1], 0.f, 1.f);
+      s.para = std::clamp((*v)[2], 0.f, 1.f);
+    }
+  return s;
+}
+size_t Timeline::bake(size_t index, int step) {
+  auto &t = tracks.at(index);
+  require(!isCel(t.target), "cel layers are already held drawings");
+  require(step >= 1 && step <= 100, "bake step must be 1..100 frames");
+  if (t.keys.size() < 2)
+    return t.keys.size();
+  Track smooth = t;
+  smooth.onN = 1; // sample the motion itself, not its exposure
+  int first = t.keys.front().frame, last = t.keys.back().frame;
+  std::set<int> at;
+  for (int f = first; f <= last; f += step)
+    at.insert(f);
+  for (auto &k : t.keys)
+    at.insert(k.frame);
+  // Turning points: a component changes direction there, so the pose is an extreme (原画).
+  std::vector<float> before = *sample(smooth, first);
+  for (int f = first + 1; f < last; ++f) {
+    auto now = *sample(smooth, f), next = *sample(smooth, f + 1);
+    for (size_t c = 0; c < now.size(); ++c) {
+      float a = now[c] - before[c], b = next[c] - now[c];
+      if ((a > 1e-6f && b < -1e-6f) || (a < -1e-6f && b > 1e-6f)) {
+        at.insert(f);
+        break;
+      }
+    }
+    before = now;
+  }
+  std::vector<Key> keys;
+  for (int f : at)
+    keys.push_back({f, Ease::Hold, *sample(smooth, f)});
+  keys.back().ease = t.keys.back().ease;
+  t.keys = std::move(keys);
+  t.onN = 0;
+  return t.keys.size();
+}
 std::optional<std::vector<float>> Timeline::sample(const Track &t, double frame) const {
   if (t.keys.empty())
     return std::nullopt;
-  double f = onN > 1 ? double(exposed(int(std::floor(frame)))) : std::clamp(frame, 0.0, double(frames - 1));
+  double f = exposure(t) > 1 ? double(exposed(t, int(std::floor(frame)))) : std::clamp(frame, 0.0, double(frames - 1));
   if (f <= t.keys.front().frame)
     return t.keys.front().value;
   if (f >= t.keys.back().frame)
@@ -181,16 +246,27 @@ void Timeline::validate() const {
           "export size must be 16..7680 x 16..4320 (or 0 x 0)");
   require(paperWidth >= 64 && paperWidth <= 4096 && paperHeight >= 64 && paperHeight <= 4096,
           "paper size must be 64..4096");
+  auto &r = render;
+  require(std::all_of(r.shadow.begin(), r.shadow.end(), unit) && std::all_of(r.ink.begin(), r.ink.end(), unit) &&
+              std::all_of(r.paraColor.begin(), r.paraColor.end(), unit),
+          "colours must be 0..1");
+  require(std::isfinite(r.threshold) && r.threshold >= -1 && r.threshold <= 1, "shadow threshold must be -1..1");
+  require(unit(r.highlight) && unit(r.trace) && unit(r.taper) && unit(r.diffusion) && unit(r.para),
+          "highlight, colour trace, taper, diffusion and gradient must be 0..1");
+  require(std::isfinite(r.inner) && r.inner >= 0 && r.inner <= 2, "inner line strength must be 0..2");
+  require(std::isfinite(r.glow) && r.glow >= 0 && r.glow <= 4, "glow must be 0..4");
+  require(std::isfinite(r.paraAngle) && r.paraAngle >= -360 && r.paraAngle <= 360, "gradient angle must be -360..360");
   std::set<std::string> seen;
   for (auto &t : tracks) {
     require(valueWidth(t.target) > 0, "unknown animation target");
     require(seen.insert(t.target).second, "two tracks animate the same target");
+    require(t.onN >= 0 && t.onN <= 4, "track exposure must be on 1s..4s (0 = the timeline's)");
     for (size_t i = 0; i < t.keys.size(); ++i) {
       auto &k = t.keys[i];
       require(k.frame >= 0 && k.frame < frames, "key frame outside the timeline");
       require(i == 0 || t.keys[i - 1].frame < k.frame, "keys out of order");
       require(k.value.size() == valueWidth(t.target), "key value does not fit its track");
-      require(size_t(k.ease) <= 4, "unknown ease");
+      require(size_t(k.ease) < easeCount, "unknown ease");
       for (float v : k.value)
         require(std::isfinite(v), "key value must be finite");
       if (isCel(t.target))
@@ -204,7 +280,7 @@ Timeline parseTimeline(const std::string &text) {
   std::istringstream f(text);
   std::string magic;
   int version = 0;
-  require(bool(f >> magic >> version) && magic == "rmetimeline" && (version == 1 || version == 2),
+  require(bool(f >> magic >> version) && magic == "rmetimeline" && version >= 1 && version <= 3,
           "not a RollingAnime timeline");
   Timeline t;
   std::string word;
@@ -223,13 +299,29 @@ Timeline parseTimeline(const std::string &text) {
     t.onion.enabled = onion != 0;
     t.mode2d = mode != 0;
   }
+  if (version >= 3) {
+    auto &r = t.render;
+    int layers = 0, over = 0;
+    require(bool(f >> word >> r.shadow[0] >> r.shadow[1] >> r.shadow[2] >> r.threshold >> r.highlight) &&
+                word == "shade",
+            "shade settings damaged");
+    require(bool(f >> word >> r.ink[0] >> r.ink[1] >> r.ink[2] >> r.trace >> r.taper >> r.inner) && word == "ink",
+            "line settings damaged");
+    require(bool(f >> word >> r.glow >> r.diffusion >> r.para >> r.paraColor[0] >> r.paraColor[1] >> r.paraColor[2] >>
+                 r.paraAngle) &&
+                word == "photo",
+            "photo settings damaged");
+    require(bool(f >> word >> layers >> over) && word == "layers", "layer settings damaged");
+    t.exportLayers = layers != 0;
+    t.celsOver3d = over != 0;
+  }
   require(bool(f >> word >> count) && word == "tracks" && count <= 10000, "track list damaged");
   for (size_t i = 0; i < count; ++i) {
     Track track;
     int hidden = 0, locked = 0;
     size_t keys = 0;
-    require(bool(f >> std::quoted(track.name) >> std::quoted(track.target) >> hidden >> locked >> keys) &&
-                keys <= 100000,
+    require(bool(f >> std::quoted(track.name) >> std::quoted(track.target) >> hidden >> locked) &&
+                (version < 3 || bool(f >> track.onN)) && bool(f >> keys) && keys <= 100000,
             "track damaged");
     track.hidden = hidden != 0;
     track.locked = locked != 0;
@@ -254,18 +346,26 @@ Timeline parseTimeline(const std::string &text) {
 std::string timelineText(const Timeline &t) {
   t.validate();
   std::ostringstream f;
-  f << "rmetimeline 2\n"
+  f << "rmetimeline 3\n"
     << "fps " << t.fps << " frames " << t.frames << " on " << t.onN << '\n'
     << "render " << int(t.render.toon) << ' ' << int(t.render.outline) << ' ' << t.render.outlineWidth << '\n'
     << "onion " << int(t.onion.enabled) << ' ' << t.onion.before << ' ' << t.onion.after << ' ' << t.onion.spacing
     << '\n'
     << "export " << t.exportWidth << ' ' << t.exportHeight << '\n'
-    << "paper " << t.paperWidth << ' ' << t.paperHeight << ' ' << int(t.mode2d) << '\n'
-    << "tracks " << t.tracks.size() << '\n';
+    << "paper " << t.paperWidth << ' ' << t.paperHeight << ' ' << int(t.mode2d) << '\n';
   f << std::setprecision(9);
+  auto &r = t.render;
+  f << "shade " << r.shadow[0] << ' ' << r.shadow[1] << ' ' << r.shadow[2] << ' ' << r.threshold << ' ' << r.highlight
+    << '\n'
+    << "ink " << r.ink[0] << ' ' << r.ink[1] << ' ' << r.ink[2] << ' ' << r.trace << ' ' << r.taper << ' ' << r.inner
+    << '\n'
+    << "photo " << r.glow << ' ' << r.diffusion << ' ' << r.para << ' ' << r.paraColor[0] << ' ' << r.paraColor[1] << ' '
+    << r.paraColor[2] << ' ' << r.paraAngle << '\n'
+    << "layers " << int(t.exportLayers) << ' ' << int(t.celsOver3d) << '\n'
+    << "tracks " << t.tracks.size() << '\n';
   for (auto &track : t.tracks) {
     f << std::quoted(track.name) << ' ' << std::quoted(track.target) << ' ' << int(track.hidden) << ' '
-      << int(track.locked) << ' ' << track.keys.size() << '\n';
+      << int(track.locked) << ' ' << track.onN << ' ' << track.keys.size() << '\n';
     for (auto &k : track.keys) {
       f << ' ' << k.frame << ' ' << easeName(k.ease);
       for (float v : k.value)

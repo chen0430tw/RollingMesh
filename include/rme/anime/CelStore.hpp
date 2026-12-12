@@ -13,6 +13,7 @@ class CelStore {
   std::filesystem::path root_;
   std::map<std::pair<std::string, int>, Image> cache_;
   std::set<std::pair<std::string, int>> missing_, dirty_;
+  uint64_t revision_ = 0;
 
 public:
   // Project folder; forgets everything loaded from the previous one.
@@ -22,7 +23,12 @@ public:
   // Drawing to paint on: created blank (width x height) when it does not exist yet.
   Image &edit(const std::string &layer, int number, int width, int height);
   void put(const std::string &layer, int number, Image);
-  void touched(const std::string &layer, int number) { dirty_.insert({layer, number}); }
+  void touched(const std::string &layer, int number) {
+    dirty_.insert({layer, number});
+    ++revision_;
+  }
+  // Changes on every edit, import or project switch (what is drawn may have changed).
+  uint64_t revision() const { return revision_; }
   // First unused drawing number of the layer (files and unsaved drawings).
   int next(const std::string &layer) const;
   bool dirty() const { return !dirty_.empty(); }

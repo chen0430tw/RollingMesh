@@ -25,6 +25,7 @@ void CelStore::open(const std::string &projectRoot) {
   root_ = projectRoot.empty() ? std::filesystem::path{} : fromUtf8(projectRoot) / L"Anime" / L"cels";
   cache_.clear();
   missing_.clear();
+  ++revision_;
   dirty_.clear();
 }
 std::filesystem::path CelStore::file(const std::string &layer, int number) const {
@@ -52,6 +53,7 @@ const Image *CelStore::get(const std::string &layer, int number) {
 Image &CelStore::edit(const std::string &layer, int number, int width, int height) {
   if (number <= 0)
     throw std::invalid_argument("drawing numbers start at 1");
+  ++revision_;
   if (auto *found = get(layer, number))
     return const_cast<Image &>(*found);
   missing_.erase({layer, number});
@@ -64,6 +66,7 @@ void CelStore::put(const std::string &layer, int number, Image img) {
   missing_.erase({layer, number});
   dirty_.insert({layer, number});
   cache_[{layer, number}] = std::move(img);
+  ++revision_;
 }
 int CelStore::next(const std::string &layer) const {
   int top = 0;

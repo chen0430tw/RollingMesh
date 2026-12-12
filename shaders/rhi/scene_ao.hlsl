@@ -1,4 +1,7 @@
-struct Constants{float4x4 inverse;float4 settings;float4 eye;};
+// ink: line colour rgb, colour trace; stroke: taper, reference distance, inner lines, layer mode
+// (0 picture, 1 colour layer, 2 line layer); photo: glow, diffusion, gradient, glow threshold;
+// para: gradient colour rgb, angle (radians, 0 = from the top).
+struct Constants{float4x4 inverse;float4 settings;float4 eye;float4 ink;float4 stroke;float4 photo;float4 para;};
 #ifdef RME_VULKAN
 [[vk::push_constant]] ConstantBuffer<Constants> pc;
 #else
@@ -17,17 +20,35 @@ float4 encodeMask(float ao){return float4(ao,6.0/255.0,0,1);}
 float4 PSMain(Output v):SV_Target{
 #ifdef AO_COMPOSITE
  float3 color=source.SampleLevel(pointSampler,v.uv,0).rgb;float occlusion=auxiliary.SampleLevel(pointSampler,v.uv,0).r;color*=occlusion;
+ float centerDepth=sceneDepth.Load(int3(depthPixel(v.uv),0)).r;bool sky=centerDepth>=.999999;
  // RollingAnime ink lines: eye.w = line width in pixels (0 = off). Silhouettes where a
- // neighbour lies much further away, creases where the depth bends sharply.
- if(pc.eye.w>0){
-  float2 step=pc.eye.w/pc.settings.xy;float2 offsets[4]={float2(step.x,0),float2(-step.x,0),float2(0,step.y),float2(0,-step.y)};
-  float centerDepth=sceneDepth.Load(int3(depthPixel(v.uv),0)).r;float center=centerDepth>=.999999?1e6:length(reconstruct(v.uv,centerDepth)-pc.eye.xyz);
-  float d[4];float silhouette=0;
-  [unroll]for(int k=0;k<4;++k){float2 uv=saturate(v.uv+offsets[k]);float z=sceneDepth.Load(int3(depthPixel(uv),0)).r;d[k]=z>=.999999?1e6:length(reconstruct(uv,z)-pc.eye.xyz);silhouette=max(silhouette,(d[k]-center)/max(center,1e-3));}
+ // neighbour lies much further away, creases where the depth bends sharply. 線の強弱: nearer
+ // surfaces get wider lines (taper) and big depth steps (outer contours) a second, wider ring.
+ float ink=0;float3 lineColor=lerp(pc.ink.rgb,color*.25,pc.ink.w);
+ if(pc.eye.w>0&&!sky){
+  float center=length(reconstruct(v.uv,centerDepth)-pc.eye.xyz);
+  float closeness=lerp(1,clamp(pc.stroke.y/max(center,1e-3),.4,1.8),pc.stroke.x);
+  float2 step=max(1,pc.eye.w*closeness)/pc.settings.xy;float2 offsets[4]={float2(step.x,0),float2(-step.x,0),float2(0,step.y),float2(0,-step.y)};
+  float d[4];float silhouette=0,outer=0;
+  [unroll]for(int k=0;k<4;++k){float2 uv=saturate(v.uv+offsets[k]);float z=sceneDepth.Load(int3(depthPixel(uv),0)).r;d[k]=z>=.999999?1e6:length(reconstruct(uv,z)-pc.eye.xyz);silhouette=max(silhouette,(d[k]-center)/max(center,1e-3));
+   float2 wide=saturate(v.uv+offsets[k]*2);float z2=sceneDepth.Load(int3(depthPixel(wide),0)).r;float d2=z2>=.999999?1e6:length(reconstruct(wide,z2)-pc.eye.xyz);outer=max(outer,(d2-center)/max(center,1e-3));}
   float crease=(abs(d[0]+d[1]-2*center)+abs(d[2]+d[3]-2*center))/max(center,1e-3);
-  float ink=center>=1e6?0:saturate((silhouette-.035)*30)+saturate((min(crease,1)-.02)*20);
-  color=lerp(color,color*.06+float3(.012,.01,.016),saturate(ink));
+  ink=saturate(max(saturate((silhouette-.035)*30),saturate((outer-.3)*5))+saturate((min(crease,1)-.02)*20)*pc.stroke.z);
  }
+ if(pc.stroke.w>1.5)return float4(lineColor,ink);          // line layer (straight alpha)
+ if(pc.stroke.w>.5)return float4(color,sky?0:1);           // colour layer: no lines, no 撮影
+ color=lerp(color,lineColor,ink);
+ // 撮影: 透過光 (glow of bright parts) and ディフュージョン (soft overall diffusion) from a
+ // golden-angle disc around the pixel, then パラ (a gradient wash over the frame).
+ if(pc.photo.x>0||pc.photo.y>0){
+  float radius=max(3,18*pc.settings.y/1080);float3 blur=0,glow=0;
+  [loop]for(int k=0;k<32;++k){float a=k*2.39996323;float r=sqrt((k+.5)/32)*radius;float2 uv=saturate(v.uv+float2(cos(a),sin(a))*r/pc.settings.xy);
+   float3 s=source.SampleLevel(pointSampler,uv,0).rgb;blur+=s;float l=dot(s,float3(.2126,.7152,.0722));glow+=s*saturate((l-pc.photo.w)/max(pc.photo.w,.05));}
+  blur/=32;glow/=32;
+  color=lerp(color,max(color,blur)*1.08,pc.photo.y)+glow*pc.photo.x;
+ }
+ if(pc.photo.z>0){float2 toward=float2(sin(pc.para.w),-cos(pc.para.w));float t=saturate(dot(v.uv-.5,toward)+.5);
+  color=lerp(color,color*pc.para.rgb*1.35+pc.para.rgb*.06,t*pc.photo.z);}
  return float4(color,1);
 #elif defined(AO_BLUR)
  float depth=auxiliary.Load(int3(depthPixel(v.uv),0)).r;float3 p=reconstruct(v.uv,depth);float sum=0,weight=0;for(int y=-2;y<=2;++y)for(int x=-2;x<=2;++x){float2 uv=v.uv+float2(x,y)*2/pc.settings.xy;float d=auxiliary.Load(int3(depthPixel(uv),0)).r;float w=exp(-float(x*x+y*y)*.35-length(reconstruct(uv,d)-p)*20);sum+=source.SampleLevel(pointSampler,uv,0).r*w;weight+=w;}return encodeMask(sum/max(weight,1e-6));
