@@ -37,7 +37,10 @@ inline Sections sections(const ProjectDocument &d) {
   for (float v : d.spectrum.constants())
     at(Section::Spectrum) << ' ' << v;
   auto &light = at(Section::Lighting);
-  light << d.lighting.ambient;
+  auto &s = d.scenery;
+  light << d.lighting.ambient << ' ' << s.background[0] << ' ' << s.background[1] << ' ' << s.background[2] << ' '
+        << std::quoted(s.backgroundImage) << ' ' << s.floorColored << ' ' << s.floorColor[0] << ' ' << s.floorColor[1]
+        << ' ' << s.floorColor[2] << ' ' << std::quoted(s.floorImage);
   for (auto &l : d.lighting.lights)
     light << '|' << l.enabled << ' ' << l.directional << ' ' << l.position.x
           << ' ' << l.position.y << ' ' << l.position.z << ' ' << l.direction.x
@@ -87,7 +90,10 @@ inline void copySection(Section s, const ProjectDocument &from,
     to.clip = from.clip;
     break;
   case Section::Spectrum: to.spectrum = from.spectrum; break;
-  case Section::Lighting: to.lighting = from.lighting; break;
+  case Section::Lighting:
+    to.lighting = from.lighting;
+    to.scenery = from.scenery;
+    break;
   case Section::Medium: to.medium = from.medium; break;
   case Section::Particles:
     to.particlePhysics = from.particlePhysics;

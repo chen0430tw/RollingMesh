@@ -16,6 +16,21 @@ struct ProjectAudio {
   void validate() const;                  // volumes 0..1
   bool operator==(const ProjectAudio &) const = default;
 };
+// Colour behind the scene as it shows on screen (sRGB 0..1, after tone mapping): the clear
+// colour of the 3D view, also in play and exported games. The default is the engine's blue.
+inline constexpr std::array<float, 3> defaultBackground{0.467f, 0.556f, 0.652f};
+// What surrounds the scene (version 7): the background behind it and the floor (the boxes
+// whose top sits on the scene's floor height). Image paths are absolute in memory and
+// relative to the project file on disk; empty means none.
+struct Scenery {
+  std::array<float, 3> background = defaultBackground; // on-screen colour behind the scene
+  std::string backgroundImage;                         // fills the view behind the scene instead
+  bool floorColored = false;                           // floor takes floorColor, not the scene file's colour
+  std::array<float, 3> floorColor{.5f, .53f, .58f};    // as picked on screen (sRGB 0..1)
+  std::string floorImage;                              // stretched over the floor instead of its colour
+  bool operator==(const Scenery &) const = default;
+  void validate() const;                               // colours 0..1
+};
 struct ProjectDocument {
   std::string root, scene, activeMotion, activePose;
   // RollingAnime timeline text (anime::timelineText) for undo; kept in Anime/timeline.rmetl, not in the project file.
@@ -39,6 +54,7 @@ struct ProjectDocument {
   rs::State spectrum;
   rs::Lighting lighting;
   rs::Medium medium;
+  Scenery scenery; // version 7
   double motionTime = 0, worldTime = 0, timeScale = 1;
   bool motionPlaying = true, placementMode = false, sceneModelsIncluded = true;
   float plane = 0, snap = 0;

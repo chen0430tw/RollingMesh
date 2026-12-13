@@ -117,6 +117,9 @@ class Scene
     std::unordered_map<uint64_t,rme::editor::Object> baselineObjects;
     std::unordered_map<size_t,uint64_t> jobActors;
     Batch base;
+    // Floor: the boxes whose top sits at the scene's floor height, kept apart from the rest of
+    // the scene so the project can recolour them or stretch an image over them.
+    Batch floor;std::vector<rme::SceneItem> floorBoxes;bool floorColored=false;rme::Color floorColor{1,1,1,1};rme::TxdTexture floorImage;
     std::unordered_map<uint64_t,Batch> edited;
     std::unordered_map<uint64_t,rme::editor::Object> renderedObjects;
     Batch lightMarkers;
@@ -136,6 +139,14 @@ class Scene
         for(auto h:b.textures)d.destroy(h);
         for(auto h:b.buffers)d.destroy(h);
         b={};
+    }
+    void buildFloor(){
+        d.graphicsQueue().waitIdle();release(floor);rme::ImportedModel m;bool image=!floorImage.rgba.empty();
+        for(auto&b:floorBoxes)rme::appendBox(m.mesh,b.position,b.halfExtent,image?rme::Color{1,1,1,1}:floorColored?floorColor:b.color);
+        if(m.mesh.triangles.empty())return;
+        std::vector<rme::TxdTexture> images;
+        if(image){auto t=floorImage;t.name="floor image";images.push_back(std::move(t));m.surfaces.push_back({0,uint32_t(m.mesh.triangles.size()*3),"floor image"});}
+        add(floor,m,images);
     }
 public:
     bool editorScene=false,gpuDriven=true,lodEnabled=true,sunEnabled=true;
@@ -243,7 +254,7 @@ public:
         culling.shutdown();
         stream.reset(); // Join CPU work before destroying its captured scene data.
         for(auto& [_,b]:resident)release(b);resident.clear();release(base);
-        for(auto&[_,batch]:edited)release(batch);edited.clear();sources.clear();
+        release(floor);for(auto&[_,batch]:edited)release(batch);edited.clear();sources.clear();
         release(lightMarkers);release(selectionLines);release(ghosts);d.destroy(shadowPipeline);d.destroy(sunBuffer);d.destroy(sunTexture);d.destroy(white);d.destroy(litPipeline);d.destroy(lightBuffer);d.destroy(pipeline);
     }
     void load(const std::string& path,rme::stream::Options options,bool editing=false) {
@@ -289,7 +300,10 @@ public:
     void loadBackground(const std::string& path) {
         rme::SceneDocument document;if(!rme::readSceneDocument(path,document))throw std::runtime_error("项目的背景场景无法读取: "+path);
         std::erase_if(document.items,[](auto&i){return i.type!=rme::SceneItemType::Box;});
+        floorBoxes.clear();std::erase_if(document.items,[&](auto&i){if(std::abs(i.position.y+i.halfExtent.y-document.floorY)>.05f)return false;floorBoxes.push_back(i);return true;});
         rme::Level level;if(!rme::buildScene(document,level))throw std::runtime_error("无效背景场景");rme::ImportedModel m;m.mesh=std::move(level.renderMesh);colliders=level.colliders;add(base,m,{});editorScene=true;
+        for(auto&b:floorBoxes)if(b.solid)colliders.push_back({b.position-b.halfExtent,b.position+b.halfExtent});
+        buildFloor();
     }
     void loadEditorScene(const std::string& path,rme::stream::Options options) {
         editorScene=true;options.validate();streamOptions=options;interestSchedule=rme::time::DistanceSchedule(options.updateInterval,options.lookahead);
@@ -307,7 +321,7 @@ public:
     }
     void swapContent(Scene& other) {
         if(&d!=&other.d)throw std::logic_error("cannot exchange rendering devices");using std::swap;
-        swap(base,other.base);swap(edited,other.edited);swap(renderedObjects,other.renderedObjects);swap(lightMarkers,other.lightMarkers);swap(selectionLines,other.selectionLines);swap(outlineRevision,other.outlineRevision);swap(sources,other.sources);swap(resident,other.resident);swap(stream,other.stream);swap(streamOptions,other.streamOptions);swap(interestSchedule,other.interestSchedule);swap(distanceScans,other.distanceScans);swap(maxUploads,other.maxUploads);swap(oversized,other.oversized);swap(maxUploadBytes,other.maxUploadBytes);swap(seenFailures,other.seenFailures);swap(forceInterest,other.forceInterest);swap(placements,other.placements);swap(litPipeline,other.litPipeline);swap(lightBuffer,other.lightBuffer);swap(lights,other.lights);swap(pipeline,other.pipeline);swap(shadowPipeline,other.shadowPipeline);swap(sunBuffer,other.sunBuffer);swap(sunTexture,other.sunTexture);swap(sun,other.sun);swap(white,other.white);swap(colliders,other.colliders);swap(baselineObjects,other.baselineObjects);swap(jobActors,other.jobActors);swap(editorScene,other.editorScene);
+        swap(base,other.base);swap(floor,other.floor);swap(floorBoxes,other.floorBoxes);swap(floorColored,other.floorColored);swap(floorColor,other.floorColor);swap(floorImage,other.floorImage);swap(edited,other.edited);swap(renderedObjects,other.renderedObjects);swap(lightMarkers,other.lightMarkers);swap(selectionLines,other.selectionLines);swap(outlineRevision,other.outlineRevision);swap(sources,other.sources);swap(resident,other.resident);swap(stream,other.stream);swap(streamOptions,other.streamOptions);swap(interestSchedule,other.interestSchedule);swap(distanceScans,other.distanceScans);swap(maxUploads,other.maxUploads);swap(oversized,other.oversized);swap(maxUploadBytes,other.maxUploadBytes);swap(seenFailures,other.seenFailures);swap(forceInterest,other.forceInterest);swap(placements,other.placements);swap(litPipeline,other.litPipeline);swap(lightBuffer,other.lightBuffer);swap(lights,other.lights);swap(pipeline,other.pipeline);swap(shadowPipeline,other.shadowPipeline);swap(sunBuffer,other.sunBuffer);swap(sunTexture,other.sunTexture);swap(sun,other.sun);swap(white,other.white);swap(colliders,other.colliders);swap(baselineObjects,other.baselineObjects);swap(jobActors,other.jobActors);swap(editorScene,other.editorScene);
     }
 
     void update(rme::Vec3 focus,const rme::time::Frame& clock,double latency=0) {
@@ -426,10 +440,13 @@ public:
     }
     template<class Visit> void forEachDraw(Visit visit,bool casters=false){
         auto batch=[&](Batch&b){if(b.owner){if(b.owner==volumeTarget||hideModels)return;if(!std::any_of(placements.objects().begin(),placements.objects().end(),[&](auto&o){return o.id==b.owner;}))return;if(edited.contains(b.owner)&&&edited.at(b.owner)!=&b)return;}for(auto&draw:b.draws)if(draw.count)visit(draw);};
-        batch(base);for(auto&[_,b]:resident)batch(b);for(auto&[_,b]:edited)batch(b);if(showLightMarkers&&!hideOverlays)batch(lightMarkers);if(!hideOverlays)batch(selectionLines);if(!hideOverlays&&!casters)batch(ghosts);
+        batch(base);batch(floor);for(auto&[_,b]:resident)batch(b);for(auto&[_,b]:edited)batch(b);if(showLightMarkers&&!hideOverlays)batch(lightMarkers);if(!hideOverlays)batch(selectionLines);if(!hideOverlays&&!casters)batch(ghosts);
     }
     rme::FrameGraph::Resource cull(rme::FrameGraph&graph,const float*vp,float pixels){std::vector<rme::GpuDrawCandidate> candidates;forEachDraw([&](Draw&draw){auto candidate=draw.candidate;if(!lodEnabled)candidate.maximum[3]=1;candidates.push_back(candidate);});if(candidates.empty())return UINT32_MAX;culling.prepare(candidates);return culling.addPass(graph,vp,pixels);}
     void cullingReport(){if(!gpuDriven)return;auto args=culling.readArguments();uint64_t visible=0,indices=0;for(auto&a:args){visible+=a.instanceCount!=0;if(a.instanceCount)indices+=a.indexCount;}std::cout<<"[gpu-scene] draws="<<args.size()<<" visible="<<visible<<" triangles="<<indices/3<<std::endl;}
+    // Floor colour (linear) replaces the scene file's when colored; an image replaces both.
+    size_t floorCount()const{return floorBoxes.size();}
+    void setFloor(bool colored,std::array<float,3> c,rme::TxdTexture image){floorColored=colored;floorColor={c[0],c[1],c[2],1};floorImage=std::move(image);buildFloor();}
     void renderSun(GraphicsCommandList&c){if(!sunEnabled)return;c.setPipeline(shadowPipeline);c.setConstants({reinterpret_cast<const std::byte*>(sun.matrix),64});forEachDraw([&](Draw&draw){c.setBindings(draw.shadowBinding);c.setVertexBuffer(draw.vertex,sizeof(rme::Vertex));c.setIndexBuffer(draw.index);c.drawIndexed(draw.count,1,draw.first);},true);}
     uint64_t volumeTarget=0;
     void prepare(GraphicsCommandList& c) {
@@ -825,6 +842,8 @@ int wmain(int argc, wchar_t **argv)
         };
         PipelineDesc overlayDesc;overlayDesc.vertex=shader("editor_overlay","vs",backend);overlayDesc.pixel=shader("editor_overlay","ps",backend);overlayDesc.colors={Format::RGBA8};overlayDesc.depthWrite=overlayDesc.depthTest=false;overlayDesc.constants=16;auto selectionOverlay=d->createPipeline(overlayDesc);
         auto tonePipeline = post("tonemap", Format::RGBA8), presentPipeline = post("fullscreen", d->backbufferFormat());
+        PipelineDesc backdropDesc;backdropDesc.vertex=shader("backdrop","vs",backend);backdropDesc.pixel=shader("backdrop","ps",backend);backdropDesc.colors={Format::RGBA16Float};backdropDesc.depth=Format::Depth32;
+        backdropDesc.depthWrite=backdropDesc.depthTest=false;backdropDesc.constants=16;backdropDesc.bindings={{0,BindingType::Texture},{8,BindingType::Sampler,{Filter::Linear,Address::Clamp}}};auto backdropPipeline=d->createPipeline(backdropDesc);
         auto spectrumPipeline=post("spectrum",Format::RGBA8);
         // AVG layer: blended over the finished frame, redrawn only when the story view changes.
         PipelineDesc avgDesc;avgDesc.vertex=shader("avg","vs",backend);avgDesc.pixel=shader("avg","ps",backend);avgDesc.colors={Format::RGBA8};avgDesc.depthWrite=avgDesc.depthTest=false;avgDesc.blend=true;
@@ -836,6 +855,8 @@ int wmain(int argc, wchar_t **argv)
         auto setMenus=[&](const std::string&text){menus=text.empty()?rme::avg::MenuDesign{}:rme::avg::MenuDesign::parse(text,"");menuText=text;++menuRevision;};
         rme::rs::State spectrumState;
         rme::rs::Medium mediumState;std::unique_ptr<rme::rs::Volume> volumeRenderer;
+        rme::editor::Scenery scenery; // project's background (colour or image) and floor
+        Texture backdrop{};BindingGroup backdropGroup{};float backdropAspect=1;std::string backdropPath; // background image, when set
         std::vector<rme::Vertex> volumeVertices;std::vector<uint32_t> volumeIndices;uint64_t volumeTarget=0,volumeRevision=0;
         Texture mediumTexture{};
         Texture spectrumTexture{};BindingGroup spectrumGroup{};Texture spectrumSource{};
@@ -905,6 +926,22 @@ int wmain(int argc, wchar_t **argv)
         double networkReport = 0;
         std::vector<rme::net::PlayerState> networkPlayers;
         auto gui=std::make_unique<rme::gui::Window>(hwnd,guiOptions,hidden);
+        // Puts the project's background and floor on screen; returns what could not be read.
+        auto applyScenery=[&]{
+            std::string failed;gui->scenery(scenery);
+            if(backdropPath!=scenery.backgroundImage){
+                d->graphicsQueue().waitIdle();if(backdrop){d->destroy(backdropGroup);d->destroy(backdrop);backdrop={};backdropGroup={};}backdropPath=scenery.backgroundImage;
+                if(!backdropPath.empty())try{auto t=rme::editor::loadTexture(backdropPath);backdrop=d->createTexture({uint32_t(t.width),uint32_t(t.height),1,1,Format::RGBA8,TextureUsage::Sampled,"background image"},bytes(t.rgba));
+                    Binding b{0,backdrop};backdropGroup=d->createBindings(backdropPipeline,std::span(&b,1));backdropAspect=float(t.width)/float(std::max(t.height,1));}
+                catch(const std::exception&e){failed="背景图片无法读取："+std::string(e.what());}
+            }
+            rme::TxdTexture floorImage;
+            if(!scenery.floorImage.empty())try{floorImage=rme::editor::loadTexture(scenery.floorImage);}catch(const std::exception&e){failed="地板图片无法读取："+std::string(e.what());}
+            std::array<float,3> linear;for(size_t k=0;k<3;++k)linear[k]=std::pow(scenery.floorColor[k],2.2f);
+            world.setFloor(scenery.floorColored,linear,std::move(floorImage));
+            if(!failed.empty())std::cerr<<"[scenery] "<<failed<<std::endl;
+            return failed;
+        };
         // 2.5D sprite stacking: settings saved with the project; slices baked when first drawn.
         rme::stack::Options stackOptions;std::unique_ptr<rme::stack::Renderer> stacks;std::set<std::string> failedStacks;
         std::optional<float> sideLane; // depth the character keeps while side-scrolling
@@ -1557,7 +1594,7 @@ int wmain(int argc, wchar_t **argv)
         gui->gameplay(characterAsset,gameAssembly,{characterClips.idle,characterClips.walk,characterClips.run});gui->playState(playing);
         auto previousCamera=orbit.state();
         auto captureProject=[&](){
-            rme::editor::ProjectDocument doc;if(animeMode)doc.animeTimeline=rme::anime::timelineText(timeline);doc.avgScript=avgScript;doc.avgEnabled=avgEnabled;doc.menuDesign=menuText;doc.stack=stackOptions;doc.audio=projectAudio;doc.character=characterAsset;doc.gameplayAssembly=gameAssembly;doc.locomotionClips={characterClips.idle,characterClips.walk,characterClips.run};doc.spectrum=spectrumState;doc.lighting=world.lights;doc.medium=mediumState;doc.root=project().root();doc.activeMotion=activeMotion;doc.activePose=activePose;doc.scene=rme::editor::utf8(std::filesystem::absolute(std::filesystem::u8path(scene)).lexically_normal());doc.objects=world.placements.objects();doc.selection=world.placements.selected();doc.sceneModelsIncluded=world.editorScene;doc.camera=orbit.state();doc.clip=motionClip;doc.motionTime=motionTime;doc.motionPlaying=motionPlaying;doc.worldTime=worldClock.seconds();doc.timeScale=worldClock.scale();doc.placementMode=placeMode;doc.plane=placementPlane;doc.snap=placementSnap;doc.streaming=world.streamConfig();
+            rme::editor::ProjectDocument doc;doc.scenery=scenery;if(animeMode)doc.animeTimeline=rme::anime::timelineText(timeline);doc.avgScript=avgScript;doc.avgEnabled=avgEnabled;doc.menuDesign=menuText;doc.stack=stackOptions;doc.audio=projectAudio;doc.character=characterAsset;doc.gameplayAssembly=gameAssembly;doc.locomotionClips={characterClips.idle,characterClips.walk,characterClips.run};doc.spectrum=spectrumState;doc.lighting=world.lights;doc.medium=mediumState;doc.root=project().root();doc.activeMotion=activeMotion;doc.activePose=activePose;doc.scene=rme::editor::utf8(std::filesystem::absolute(std::filesystem::u8path(scene)).lexically_normal());doc.objects=world.placements.objects();doc.selection=world.placements.selected();doc.sceneModelsIncluded=world.editorScene;doc.camera=orbit.state();doc.clip=motionClip;doc.motionTime=motionTime;doc.motionPlaying=motionPlaying;doc.worldTime=worldClock.seconds();doc.timeScale=worldClock.scale();doc.placementMode=placeMode;doc.plane=placementPlane;doc.snap=placementSnap;doc.streaming=world.streamConfig();
 #ifdef RME_HAS_PARTICLES
             auto&config=sparksOptions.config;doc.particlePhysics={config.floor,config.gravity,config.drag,config.bounce,config.friction,config.burst?1.f:0.f};doc.particleCapacity=config.capacity;doc.particleSeed=config.seed;doc.particleRate=config.rate;doc.particleOrigin=config.origin;doc.particleSmoke=config.smoke;doc.particleMeshCollision=config.meshCollision;
 #endif
@@ -1624,7 +1661,7 @@ int wmain(int argc, wchar_t **argv)
 #ifdef RME_HAS_MONO
             scriptEditor=std::make_unique<rme::script::ScriptEditor>(hwnd,mmdModel.get(),false);
 #endif
-            world.setLights(doc.lighting);gui->lighting(doc.lighting);mediumState=doc.medium;gui->medium(mediumState);volumeRenderer.reset();volumeTarget=0;
+            world.setLights(doc.lighting);gui->lighting(doc.lighting);scenery=doc.scenery;if(auto failed=applyScenery();!failed.empty())gui->feedback(failed,true);mediumState=doc.medium;gui->medium(mediumState);volumeRenderer.reset();volumeTarget=0;
             spectrumState=doc.spectrum;gui->spectrum(spectrumState);
             scene=doc.scene;activeMotion=doc.activeMotion;activePose=doc.activePose;streamOptions=doc.streaming;orbit.restore(doc.camera);previousCamera=doc.camera;worldClock.adopt(doc.worldTime);worldClock.setScale(runtimeMode&&doc.timeScale==0?1:doc.timeScale);placeMode=doc.placementMode;placementPlane=doc.plane;placementSnap=doc.snap;gui->placementMode(placeMode,placementPlane,placementSnap);activeProjectFile=path;projectDirty=false;gui->projectInformation(path,false);refreshEditor();
         };
@@ -1696,7 +1733,7 @@ int wmain(int argc, wchar_t **argv)
                     if(mmdModel)mmdModel->seek(float(motionTime));
 #endif
                 }
-                if(changed(S::Lighting)){world.setLights(doc.lighting);gui->lighting(doc.lighting);}
+                if(changed(S::Lighting)){world.setLights(doc.lighting);gui->lighting(doc.lighting);scenery=doc.scenery;applyScenery();}
                 if(changed(S::Medium)){d->graphicsQueue().waitIdle();mediumState=doc.medium;gui->medium(mediumState);volumeRenderer.reset();volumeTarget=0;}
                 if(changed(S::Spectrum)){spectrumState=doc.spectrum;gui->spectrum(spectrumState);}
             }
@@ -2227,6 +2264,27 @@ int wmain(int argc, wchar_t **argv)
                     continue;
                 }
                 if(action.type==A::MenuPreview){if(!action.text.empty())setMenus(action.text);menuPreview=int(action.value);avgHover=-1;continue;}
+                if(action.type==A::SetBackground){
+                    // value: 0 background, 1 floor, -1 both back to default; values = colour, text = image.
+                    auto next=scenery;int target=int(action.value);auto&v=action.values;std::string label;
+                    if(target<0){next={};label="恢复默认背景和地板";}
+                    else if(target>1)throw std::invalid_argument("未知的背景目标");
+                    else if(!v.empty()){
+                        if(v.size()!=3)throw std::invalid_argument("颜色需要 R G B");std::array<float,3> c;
+                        for(size_t k=0;k<3;++k){if(!std::isfinite(v[k])||v[k]<0||v[k]>1)throw std::invalid_argument("颜色须为 0–1");c[k]=float(v[k]);}
+                        if(target==0){next.background=c;next.backgroundImage.clear();label="背景颜色";}else{next.floorColored=true;next.floorColor=c;next.floorImage.clear();label="地板颜色";}
+                    } else {
+                        if(action.text.empty())throw std::invalid_argument("需要颜色或图片");
+                        auto file=rme::editor::utf8(std::filesystem::absolute(std::filesystem::u8path(action.text)).lexically_normal());
+                        rme::editor::loadTexture(file); // a broken image leaves the scene as it was
+                        if(target==0){next.backgroundImage=file;label="背景图片";}else{next.floorImage=file;label="地板图片";}
+                    }
+                    next.validate();
+                    recordEdit(label,0,false,[&]{scenery=next;projectDirty=true;});auto failed=applyScenery();
+                    auto&s=scenery;std::cout<<"[scenery] background="<<s.background[0]<<' '<<s.background[1]<<' '<<s.background[2]<<" image="<<(s.backgroundImage.empty()?"-":s.backgroundImage)
+                        <<" floor="<<s.floorColored<<' '<<s.floorColor[0]<<' '<<s.floorColor[1]<<' '<<s.floorColor[2]<<" image="<<(s.floorImage.empty()?"-":s.floorImage)<<" floor_boxes="<<world.floorCount()<<std::endl;
+                    if(!failed.empty())gui->feedback(failed,true);
+                    else gui->feedback(target<0?"背景和地板已恢复默认":label+"已更改（随项目保存，游玩和导出的游戏也会用）");continue;}
                 if(action.type==A::ConfigureMenu){recordEdit("菜单设计",0,false,[&]{setMenus(action.text);projectDirty=true;});gui->feedback("菜单设计已应用，可保存到项目");continue;}
                 if(action.type==A::ConfigureAvg||action.type==A::NewAvgScript){
                     recordEdit("AVG 设置",0,action.type==A::NewAvgScript,[&]{
@@ -2576,9 +2634,17 @@ int wmain(int argc, wchar_t **argv)
             graph.addPass("scene",sceneUses,
                           [&](CommandList &) {
                               Rendering r;
-                              r.colors = {{hdr, {.23f, .38f, .64f, 1}}};
+                              // The picked colour is what shows after tone mapping: undo the tone map
+                              // (c / (1 + c), gamma 2.2) for the HDR clear value; the default keeps its exact value.
+                              std::array<float,3> clear{.23f,.38f,.64f};
+                              if(scenery.background!=rme::editor::defaultBackground)for(size_t k=0;k<3;++k){float x=std::min(std::pow(std::clamp(scenery.background[k],0.f,1.f),2.2f),.985f);clear[k]=x/(1-x);}
+                              r.colors = {{hdr, {clear[0], clear[1], clear[2], 1}}};
                               r.depth = depth;
                               c.beginRendering(r);
+                              if(backdrop){ // background image fills the view, cropped to keep its shape
+                                  float aspect=float(w)/float(std::max(h,1u));std::array<float,4> scale{1,1,0,0};
+                                  if(aspect>backdropAspect)scale[1]=backdropAspect/aspect;else scale[0]=aspect/backdropAspect;
+                                  c.setPipeline(backdropPipeline);c.setBindings(backdropGroup);c.setConstants(bytes(scale));c.draw(3);}
                               world.render(c, vp, eye);
                               if(stackOptions.enabled&&stacks)for(auto&o:world.placements.objects())if(o.kind=="model"&&o.id!=world.volumeTarget)
                                   stacks->draw(c,vp,world.stackKey(o,stackOptions),o.placement.position,o.placement.yaw,o.placement.scale,stackOptions.shade);
