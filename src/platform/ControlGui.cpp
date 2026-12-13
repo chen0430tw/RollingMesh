@@ -126,6 +126,63 @@ struct Window::Impl {
   rs::Medium mediumState;
   COLORREF customColors[16]{};
   int dockTabsEnd = 0; // right edge of the bottom dock's tabs (layoutSuite)
+  editor::Scenery scenery;
+  HMENU sceneryMenu() {
+    auto m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING, MenuSceneColor, tr(L"背景颜色…"));
+    AppendMenuW(m, MF_STRING, MenuSceneImage, tr(L"背景图片…"));
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, MenuFloorColor, tr(L"地板颜色…"));
+    AppendMenuW(m, MF_STRING, MenuFloorImage, tr(L"地板图片…"));
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, MenuSceneColorReset, tr(L"恢复默认背景和地板"));
+    return m;
+  }
+  // Colour for the background (0) or floor (1): RME_TEST_COLOR "r g b" (0..255) in automated checks.
+  void pickScenery(int target) {
+    COLORREF chosen = 0;
+    bool picked = false;
+    if (auto given = _wgetenv(L"RME_TEST_COLOR"); given && *given) {
+      int r = 0, g = 0, b = 0;
+      if (swscanf_s(given, L"%d %d %d", &r, &g, &b) == 3) {
+        chosen = RGB(r, g, b);
+        picked = true;
+      }
+    } else {
+      auto &c = target ? scenery.floorColor : scenery.background;
+      CHOOSECOLORW dialog{sizeof(dialog)};
+      dialog.hwndOwner = suite ? suite : hwnd;
+      dialog.rgbResult = RGB(int(c[0] * 255 + .5f), int(c[1] * 255 + .5f), int(c[2] * 255 + .5f));
+      dialog.lpCustColors = customColors;
+      dialog.Flags = CC_FULLOPEN | CC_RGBINIT;
+      picked = ChooseColorW(&dialog) != 0;
+      chosen = dialog.rgbResult;
+    }
+    if (!picked)
+      return;
+    Action a{ActionType::SetBackground, double(target)};
+    a.values = {GetRValue(chosen) / 255.0, GetGValue(chosen) / 255.0, GetBValue(chosen) / 255.0};
+    queue(std::move(a));
+  }
+  // Image for the background (0) or floor (1): RME_TEST_OPEN gives the file in automated checks.
+  void pickSceneryImage(int target) {
+    std::wstring file;
+    if (auto given = _wgetenv(L"RME_TEST_OPEN"); given && *given)
+      file = given;
+    else {
+      wchar_t name[32768]{};
+      OPENFILENAMEW dialog{sizeof(dialog)};
+      dialog.hwndOwner = suite ? suite : hwnd;
+      dialog.lpstrFile = name;
+      dialog.nMaxFile = 32768;
+      dialog.lpstrFilter = L"图片\0*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.dds\0全部文件\0*.*\0";
+      dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+      if (!GetOpenFileNameW(&dialog))
+        return;
+      file = name;
+    }
+    queue({ActionType::SetBackground, double(target), 0, utf8(file)});
+  }
   // RollingAnime look colours (shadow 影色, line 線色, gradient パラ), as the timeline has them.
   std::array<float, 3> lookShade{.62f, .56f, .78f}, lookInk{.02f, .015f, .025f}, lookPara{1, .72f, .5f};
   bool updatingTimeline = false;
@@ -3751,6 +3808,8 @@ struct Window::Impl {
     line(edit);
     popup(edit, primitiveMenu(), L"添加基本体");
     item(edit, DeleteObjects, L"删除场景所选对象\tDel");
+    line(edit);
+    popup(edit, sceneryMenu(), L"背景和地板");
     popup(menu, edit, L"编辑");
     auto anim = CreatePopupMenu();
     item(anim, TlPlay, L"播放 / 停止");
@@ -3813,6 +3872,8 @@ struct Window::Impl {
     AppendMenuW(edit,MF_POPUP,reinterpret_cast<UINT_PTR>(primitiveMenu()),tr(L"添加基本体"));
     AppendMenuW(edit,MF_STRING,MenuImport,tr(L"导入资产…"));
     AppendMenuW(edit,MF_STRING,DeleteObjects,tr(L"删除场景所选对象\tDel"));
+    AppendMenuW(edit,MF_SEPARATOR,0,nullptr);
+    AppendMenuW(edit,MF_POPUP,reinterpret_cast<UINT_PTR>(sceneryMenu()),tr(L"背景和地板"));
     AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(edit),tr(L"编辑"));
     auto view=CreatePopupMenu();
     for(unsigned i=0;i<panels.size();++i)AppendMenuW(view,MF_STRING,WorldTab+i,tr(pageName(i)));
@@ -3865,6 +3926,9 @@ struct Window::Impl {
     if(id>=MenuLanguageFirst&&id<=MenuLanguageLast){language(Language(id-MenuLanguageFirst));applyLanguage();return;}
     if(id==MenuCelImport){if(!celCanvas||!canvas2d){feedback(utf8(tr(L"请先打开「2D 作画」模式")),true);return;}SendMessageW(celCanvas->hwnd(),WM_COMMAND,MAKEWPARAM(CvImport,BN_CLICKED),0);return;}
     if(id==MenuExport){select(7);return;}
+    if(id==MenuSceneColorReset){queue({ActionType::SetBackground,-1});return;}
+    if(id==MenuSceneColor||id==MenuFloorColor){pickScenery(id==MenuFloorColor);return;}
+    if(id==MenuSceneImage||id==MenuFloorImage){pickSceneryImage(id==MenuFloorImage);return;}
     if(id==MenuScript){queue({ActionType::ShowScriptEditor});return;}
     if(id==MenuAbout){if(anime)MessageBoxW(suite?suite:hwnd,tr(L"RollingAnime\n基于 RollingMesh Engine\n关键帧动画、3D 动漫（卡通着色与描边）、2.5D 动画、MMD 动作与表情、视频与律表导出"),tr(L"关于 RollingAnime"),MB_OK);else MessageBoxW(suite?suite:hwnd,tr(L"RME Studio\nRollingMesh Engine\n场景、资产、动画、光照、脚本、游玩与游戏导出"),tr(L"关于 RME Studio"),MB_OK);return;}
     if(id==MenuImport){select(3);command(BrowseAsset,BN_CLICKED);return;}
@@ -4241,6 +4305,7 @@ void Window::avg(const std::string &script, bool enabled) {
   set(impl->item(0, AvgScript), wide(script));
   SendMessageW(impl->item(0, AvgEnabled), BM_SETCHECK, enabled ? BST_CHECKED : BST_UNCHECKED, 0);
 }
+void Window::scenery(const editor::Scenery &s) { impl->scenery = s; }
 void Window::audio(const editor::ProjectAudio &a) {
   set(impl->item(0, BgmPath), wide(a.bgm));
   set(impl->item(0, AmbientPath), wide(a.ambient));

@@ -143,6 +143,20 @@ int main() {
     check(playLoaded.character==playable.character&&playLoaded.gameplayAssembly==playable.gameplayAssembly&&playLoaded.locomotionClips==playable.locomotionClips,"version-four gameplay references and clip mapping round-trip through UTF-8 relative paths");
     playable.locomotionClips[1]=-1;rejects([&]{saveProject(playFile,playable);},"invalid locomotion mapping preserves saved project");
     check(readProject(playFile).locomotionClips[1]==0,"rejected gameplay save leaves previous mapping intact");
+    {
+      // Background and floor (version 7): written only when they differ from the default.
+      auto coloured=doc;coloured.scenery.background={1,.5f,0};coloured.scenery.floorColored=true;coloured.scenery.floorColor={.1f,.6f,.2f};
+      coloured.scenery.backgroundImage=workspace.path("Assets/天空.png");coloured.scenery.floorImage=workspace.path("Assets/草地.png");
+      auto colourFile=utf8(dir/"Saved"/fromUtf8("底色.rmeproj"));saveProject(colourFile,coloured);
+      std::ifstream in(fromUtf8(colourFile));std::string head;std::getline(in,head);
+      auto back=readProject(colourFile);
+      check(head=="RME_PROJECT 7"&&back.scenery==coloured.scenery,"background and floor round-trip in version 7");
+      std::ifstream raw(fromUtf8(colourFile));std::string all((std::istreambuf_iterator<char>(raw)),{});
+      check(all.find("\"../")!=std::string::npos||all.find("Assets")!=std::string::npos,"scenery images are stored relative to the project");
+      check(readProject(file).scenery==Scenery{},"older projects keep the default background and floor");
+      coloured.scenery.floorColor={0,-1,0};rejects([&]{saveProject(colourFile,coloured);},"floor colour outside 0..1 rejected");
+      coloured.scenery.floorColor={0,0,0};coloured.scenery.background={2,0,0};rejects([&]{saveProject(colourFile,coloured);},"background outside 0..1 rejected");
+    }
     doc.clip.duration = -1;
     rejects([&] { saveProject(file, doc); },
             "invalid project cannot overwrite saved version");

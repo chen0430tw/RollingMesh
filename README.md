@@ -45,7 +45,7 @@ cmd /c build_msvc.bat
 - 视频导出：PNG 序列 / ffmpeg MP4，可自定义分辨率
 - 律表导出
 
-Studio 和 RollingAnime 的界面都可以在「语言」菜单里切换中文、English 和日本語。
+Studio 和 RollingAnime 的界面都可以在「语言」菜单里切换中文、English 和日本語。「编辑 → 背景和地板」可以换场景背景和地板的颜色，或导入图片代替，随项目保存，游玩和导出的游戏也一样。
 
 详见 [RollingAnime](docs/ANIME.md)。
 

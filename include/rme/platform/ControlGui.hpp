@@ -87,6 +87,7 @@ enum class ActionType {
   AddPrimitive,
   DragAsset, // text = source, value/second = viewport u/v (second < 0: outside)
   DropAsset,
+  SetBackground, // value 0 background / 1 floor / -1 reset; values = colour r g b (0..1) or text = image
   ConfigureAvg, // text = script, value = enabled
   NewAvgScript, // value = enabled
   ConfigureMenu, // text = RME_UI design
@@ -180,6 +181,8 @@ public:
   void avg(const std::string &script, bool enabled);
   void stack(const stack::Options &);
   void audio(const editor::ProjectAudio &);
+  // Project background and floor, for the colour pickers' starting colours.
+  void scenery(const editor::Scenery &);
   // RollingAnime timeline shown in the bottom dock; morphs lists the MMD expressions.
   void timeline(const anime::Timeline &, double frame, bool playing, const std::vector<std::string> &morphs);
   void timelineCursor(double frame, bool playing);
@@ -565,7 +568,12 @@ enum Control : unsigned {
   TlPhotoKey = 2318,
   TlShadeSwatch = 2319,
   TlInkSwatch = 2320,
-  TlParaSwatch = 2321
+  TlParaSwatch = 2321,
+  MenuSceneColor = 2322,      // 编辑 → 背景和地板 → 背景颜色…
+  MenuSceneColorReset = 2323, // … → 恢复默认背景和地板
+  MenuSceneImage = 2324,      // … → 背景图片…
+  MenuFloorColor = 2325,      // … → 地板颜色…
+  MenuFloorImage = 2326       // … → 地板图片…
 };
 // RME Studio registers .rmeproj; RollingAnime (anime = true) registers .raeproj.
 void registerProjectFiles(bool anime = false);
