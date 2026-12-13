@@ -125,6 +125,7 @@ struct Window::Impl {
   rs::Lighting lightState;
   rs::Medium mediumState;
   COLORREF customColors[16]{};
+  int dockTabsEnd = 0; // right edge of the bottom dock's tabs (layoutSuite)
   // RollingAnime look colours (shadow 影色, line 線色, gradient パラ), as the timeline has them.
   std::array<float, 3> lookShade{.62f, .56f, .78f}, lookInk{.02f, .015f, .025f}, lookPara{1, .72f, .5f};
   bool updatingTimeline = false;
@@ -1093,9 +1094,17 @@ struct Window::Impl {
     place(DockLights, 0, a.left.bottom - lights, lw, lights, a.docks);
     int bt = a.bottom.top, bw = a.bottom.right, bh = a.bottom.bottom - bt;
     bool assets = a.docks && !showOutput && !showTimeline;
-    place(DockAssets, 0, bt, px(84), px(30), a.docks);
-    place(DockOutput, px(84), bt, px(84), px(30), a.docks);
-    int dx = px(178);
+    // Dock tabs as wide as their (translated) names, at least 84 px; the tools follow them.
+    int tabs = 0;
+    for (unsigned id : {unsigned(DockAssets), unsigned(DockOutput), unsigned(DockTimeline)}) {
+      if (id == DockTimeline && !anime)
+        continue;
+      int width = fit(id, px(84));
+      place(id, tabs, bt, width, px(30), a.docks);
+      tabs += width;
+    }
+    dockTabsEnd = tabs;
+    int dx = tabs + px(10);
     for (auto [id, least, shown] : {std::tuple{unsigned(DockImport), 72, true}, {unsigned(LoadAsset), 90, true},
                                     {unsigned(UseAsCharacter), 82, !anime}, {unsigned(DockDelete), 60, true}}) {
       int width = fit(id, px(least));
@@ -1235,8 +1244,7 @@ struct Window::Impl {
     SendMessageW(suiteItem(TlOutline), BM_SETCHECK, BST_CHECKED, 0);
   }
   void layoutTimeline(bool docks, bool shown, int bt, int bw, int bh) {
-    place(DockTimeline, px(168), bt, px(84), px(30), docks);
-    int x = px(262), y = bt + px(2);
+    int x = dockTabsEnd + px(10), y = bt + px(2);
     auto put = [&](unsigned id, int w, int gap = 4, int dy = 0, int h = 26) {
       int width = fit(id, px(w));
       place(id, x, y + px(dy), width, px(h), shown);
