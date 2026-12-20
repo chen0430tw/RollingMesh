@@ -3,6 +3,7 @@
 #include "rme/render/FrameGraph.hpp"
 #include "rme/rhi/RenderDevice.hpp"
 #include <array>
+#include <span>
 namespace rme {
 class ScenePostProcess {
     struct Impl;std::unique_ptr<Impl> impl_;
@@ -20,6 +21,11 @@ public:
     void look(const Look&);
     // 0 = the picture, 1 = colour layer (no lines, alpha = coverage), 2 = line layer (alpha = ink).
     void layer(int mode);
+    // RollingAnime 色指定: the line colours of the materials that bring their own, in the slots
+    // the scene pass writes into the picture's alpha. At most inkSlots of them; the rest take
+    // the project's line colour. Give an empty list to clear them.
+    static constexpr size_t inkSlots = 8;
+    void inkPalette(std::span<const std::array<float,3>>);
     rhi::Texture output()const;
     rhi::Texture mask()const;
 };

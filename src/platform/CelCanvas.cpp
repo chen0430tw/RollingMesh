@@ -77,6 +77,8 @@ CelCanvas::CelCanvas(HWND parent, unsigned id, HFONT font, unsigned dpi, Emit em
 CelCanvas::~CelCanvas() {
   release(strokeDib_);
   release(currentDib_);
+  release(stackDib_);
+  release(selectionDib_);
   for (auto &[_, d] : dibs_)
     release(d);
   if (hwnd_ && IsWindow(hwnd_)) {
@@ -99,6 +101,9 @@ void CelCanvas::create() {
   add(L"BUTTON", L"橡皮", CvEraser, BS_OWNERDRAW);
   add(L"BUTTON", L"填充", CvFill, BS_OWNERDRAW);
   add(L"BUTTON", L"吸管", CvPicker, BS_OWNERDRAW);
+  add(L"BUTTON", L"选区", CvSelect, BS_OWNERDRAW);
+  add(L"BUTTON", L"套索", CvLasso, BS_OWNERDRAW);
+  add(L"BUTTON", L"魔棒", CvWand, BS_OWNERDRAW);
   auto colors = add(L"COMBOBOX", L"", CvColor, CBS_DROPDOWNLIST | WS_VSCROLL | WS_GROUP);
   for (auto &s : palette)
     SendMessageW(colors, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(s.name));
@@ -132,6 +137,17 @@ void CelCanvas::create() {
   caption(L"旋转");
   add(L"EDIT", L"0", CvCamRotate);
   add(L"BUTTON", L"镜头关键帧", CvCamKey, BS_OWNERDRAW);
+  caption(L"移动 X");
+  add(L"EDIT", L"0", CvMoveX);
+  caption(L"Y");
+  add(L"EDIT", L"0", CvMoveY);
+  caption(L"缩放");
+  add(L"EDIT", L"1", CvScale);
+  caption(L"旋转");
+  add(L"EDIT", L"0", CvRotate);
+  add(L"BUTTON", L"应用变形", CvApplyTransform);
+  add(L"BUTTON", L"取消选区", CvDeselect);
+  add(L"BUTTON", L"自动中割", CvInbetween);
   add(L"STATIC", L"", CvInfo, SS_ENDELLIPSIS | SS_NOPREFIX);
   tips_ = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, 0, 0, 0, 0,
                           hwnd_, nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -146,7 +162,11 @@ void CelCanvas::tooltips() {
       {CvNewDrawing, L"新建原画"},  {CvBlank, L"在当前帧放空白赛璐璐"},
       {CvRemoveExposure, L"删除这一帧的曝光"}, {CvExpose, L"在当前帧重新曝光原画"},
       {CvLightTable, L"光桌（前后原画）"},     {CvImport, L"导入图片到当前层…"},
-      {CvCamKey, L"记录 2D 镜头关键帧"}};
+      {CvCamKey, L"记录 2D 镜头关键帧"},
+      {CvSelect, L"矩形选区 (M)"},  {CvLasso, L"套索选区 (L)"},     {CvWand, L"魔棒选区 (W)"},
+      {CvApplyTransform, L"把选区内的画移动 / 缩放 / 旋转"},
+      {CvDeselect, L"取消选区（Delete 清空选区内的画）"},
+      {CvInbetween, L"用前后两张原画生成这一帧的中间张"}};
   for (auto [id, zh] : tips) {
     std::wstring text = rme::gui::tr(zh);
     TTTOOLINFOW info{sizeof(info)};
@@ -168,7 +188,7 @@ void CelCanvas::retranslate() {
       if (auto key = rme::gui::untranslated(shown); !key.empty())
         SetWindowTextW(h, rme::gui::tr(key).c_str());
     }
-  for (unsigned id : {CvTaper, CvLightTable, CvExpose})
+  for (unsigned id : {CvTaper, CvLightTable, CvExpose, CvApplyTransform, CvDeselect, CvInbetween})
     if (auto h = GetDlgItem(hwnd_, id)) {
       std::wstring shown(size_t(GetWindowTextLengthW(h)) + 1, L'\0');
       shown.resize(size_t(GetWindowTextW(h, shown.data(), int(shown.size()))));
@@ -199,7 +219,9 @@ void CelCanvas::drawButton(const DRAWITEMSTRUCT &d) {
   RECT r = d.rcItem;
   unsigned id = d.CtlID;
   bool active = (id == CvPen && tool_ == Tool::Pen) || (id == CvEraser && tool_ == Tool::Eraser) ||
-                (id == CvFill && tool_ == Tool::Fill) || (id == CvPicker && tool_ == Tool::Picker);
+                (id == CvFill && tool_ == Tool::Fill) || (id == CvPicker && tool_ == Tool::Picker) ||
+                (id == CvSelect && tool_ == Tool::Select) || (id == CvLasso && tool_ == Tool::Lasso) ||
+                (id == CvWand && tool_ == Tool::Wand);
   bool pressed = d.itemState & ODS_SELECTED, disabled = d.itemState & ODS_DISABLED;
   Graphics g(d.hDC);
   g.SetSmoothingMode(SmoothingModeAntiAlias);
@@ -311,6 +333,37 @@ void CelCanvas::drawButton(const DRAWITEMSTRUCT &d) {
     g.DrawPath(&outline, &chip);
     break;
   }
+  case CvSelect: { // marquee: a dashed rectangle with corner handles
+    Pen dash(ink, std::max(1.f, s / 18));
+    dash.SetDashStyle(DashStyleDash);
+    g.DrawRectangle(&dash, x0 + .08f * s, y0 + .18f * s, .84f * s, .64f * s);
+    SolidBrush handle(ink);
+    for (auto corner : {PointF(.08f, .18f), PointF(.92f, .18f), PointF(.08f, .82f), PointF(.92f, .82f)})
+      g.FillRectangle(&handle, x0 + corner.X * s - .06f * s, y0 + corner.Y * s - .06f * s, .12f * s, .12f * s);
+    break;
+  }
+  case CvLasso: { // lasso: a dashed loop with a tail
+    Pen dash(ink, std::max(1.f, s / 18));
+    dash.SetDashStyle(DashStyleDash);
+    g.DrawEllipse(&dash, x0 + .1f * s, y0 + .06f * s, .8f * s, .56f * s);
+    line({P(.5, .62), P(.42, .82), P(.6, .96)});
+    break;
+  }
+  case CvWand: { // wand: a diagonal stick with sparkles
+    auto Q = diagonal(.12, .9, .9, .2);
+    shape(rgb(186, 192, 202), {Q(0, -.5), Q(.3, -.5), Q(.3, .5), Q(0, .5)}, false);
+    shape(rgb(96, 102, 114), {Q(.3, -.5), Q(1, -.5), Q(1, .5), Q(.3, .5)}, false);
+    shape(Gdiplus::Color(0, 0, 0, 0), {Q(0, -.5), Q(1, -.5), Q(1, .5), Q(0, .5)});
+    {
+      SolidBrush spark(rgb(255, 196, 46));
+      for (auto star : {PointF(.74f, .12f), PointF(.92f, .4f), PointF(.56f, .3f)}) {
+        PointF pts[]{P(star.X, star.Y - .13), P(star.X + .09, star.Y), P(star.X, star.Y + .13),
+                     P(star.X - .09, star.Y)};
+        g.FillPolygon(&spark, pts, 4);
+      }
+    }
+    break;
+  }
   case CvNewLayer:
     sheet(.06, .3, .62, .48, rgb(206, 218, 236));
     sheet(.18, .14, .62, .48, rgb(255, 255, 255));
@@ -364,11 +417,13 @@ void CelCanvas::drawButton(const DRAWITEMSTRUCT &d) {
 void CelCanvas::layout() {
   RECT c;
   GetClientRect(hwnd_, &c);
-  int x = px(6), y = px(4);
+  int x = px(6), y = px(2);
   // Words widen their control to fit the current language; icons and fields keep their size.
   auto dc = GetDC(hwnd_);
   auto oldFont = SelectObject(dc, font_);
-  auto put = [&](unsigned id, int w, int gap = 4, int dy = 0, int h = 26) {
+  // Three rows of tools now, so they are drawn a little tighter: every pixel the toolbar takes
+  // is one the paper loses, and the desk has no zoom of its own yet.
+  auto put = [&](unsigned id, int w, int gap = 4, int dy = 0, int h = 24) {
     auto c = GetDlgItem(hwnd_, id);
     int width = px(w);
     wchar_t cls[32]{};
@@ -391,6 +446,9 @@ void CelCanvas::layout() {
   put(CvEraser, 28, 2);
   put(CvFill, 28, 2);
   put(CvPicker, 28, 12);
+  put(CvSelect, 28, 2);
+  put(CvLasso, 28, 2);
+  put(CvWand, 28, 12);
   put(CvColor, 150, 4, 0, 400);
   put(CvCustomColor, 28, 12);
   put(label++, 48, 4, 5, 20);
@@ -401,7 +459,7 @@ void CelCanvas::layout() {
   put(label++, 72, 4, 5, 20);
   put(CvGap, 30, 8);
   x = px(6);
-  y = px(34);
+  y = px(30);
   put(label++, 48, 4, 5, 20);
   put(CvLayer, 90, 4, 0, 300);
   put(CvNewLayer, 28, 8);
@@ -421,10 +479,29 @@ void CelCanvas::layout() {
   put(label++, 44, 4, 5, 20);
   put(CvCamRotate, 40, 6);
   put(CvCamKey, 28, 10);
-  MoveWindow(GetDlgItem(hwnd_, CvInfo), px(6), px(64), std::max(10L, c.right - px(12)), px(20), FALSE);
+  x = px(6);
+  y = px(58);
+  put(label++, 60, 4, 5, 20);
+  put(CvMoveX, 46, 4);
+  put(label++, 12, 4, 5, 20);
+  put(CvMoveY, 46, 4);
+  put(label++, 44, 4, 5, 20);
+  put(CvScale, 40, 4);
+  put(label++, 44, 4, 5, 20);
+  put(CvRotate, 40, 6);
+  put(CvApplyTransform, 80, 6);
+  put(CvDeselect, 80, 14);
+  put(CvInbetween, 80, 6);
+  // The paper gets every pixel the toolbar does not need: where the window is wide enough the
+  // status line sits beside the selection row, and only a narrow desk spends a row on it.
+  bool beside = c.right - x > px(260);
+  if (beside)
+    MoveWindow(GetDlgItem(hwnd_, CvInfo), x, px(60), std::max(10L, c.right - x - px(6)), px(20), FALSE);
+  else
+    MoveWindow(GetDlgItem(hwnd_, CvInfo), px(6), px(84), std::max(10L, c.right - px(12)), px(20), FALSE);
   SelectObject(dc, oldFont);
   ReleaseDC(hwnd_, dc);
-  toolbarHeight_ = px(86);
+  toolbarHeight_ = beside ? px(86) : px(106);
   RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 void CelCanvas::dpi(unsigned value) {
@@ -456,6 +533,8 @@ void CelCanvas::cursor(double frame, bool playing) {
     return;
   frame_ = f;
   playing_ = playing;
+  if (!selection_.empty())
+    select({}); // a selection belongs to the drawing it was made on
   refreshCamera();
   invalidate();
 }
@@ -537,8 +616,113 @@ anime::Color CelCanvas::color() const {
 }
 void CelCanvas::setTool(Tool t) {
   tool_ = t;
-  for (unsigned id : {CvPen, CvEraser, CvFill, CvPicker})
+  for (unsigned id : {CvPen, CvEraser, CvFill, CvPicker, CvSelect, CvLasso, CvWand})
     InvalidateRect(GetDlgItem(hwnd_, id), nullptr, FALSE);
+}
+void CelCanvas::select(anime::Selection s) {
+  selection_ = std::move(s);
+  release(selectionDib_);
+  if (!selection_.empty()) {
+    // Only the edge of the selection is drawn, so the art under it stays visible.
+    anime::Image edge(selection_.width, selection_.height);
+    for (int y = 0; y < selection_.height; ++y)
+      for (int x = 0; x < selection_.width; ++x) {
+        auto in = [&](int px_, int py_) {
+          return px_ >= 0 && py_ >= 0 && px_ < selection_.width && py_ < selection_.height &&
+                 selection_.at(selection_.x + px_, selection_.y + py_) >= 128;
+        };
+        if (!in(x, y) || (in(x - 1, y) && in(x + 1, y) && in(x, y - 1) && in(x, y + 1)))
+          continue;
+        // Dashes along the edge, as marching ants are drawn in a paint program.
+        anime::Color c = ((x + y) / 4) % 2 ? anime::Color{250, 250, 255, 230} : anime::Color{20, 20, 30, 230};
+        std::copy_n(c.data(), 4, edge.at(x, y));
+      }
+    upload(selectionDib_, edge);
+  }
+  invalidate();
+}
+void CelCanvas::clearSelected() {
+  if (selection_.empty())
+    throw std::invalid_argument("请先框选一块画");
+  auto *img = target(false);
+  if (!img)
+    throw std::invalid_argument("这一帧在此层还没有原画");
+  int n = frameDrawing();
+  snapshot(layer_, n, L"清空选区");
+  anime::cutSelection(*img, selection_, true);
+  store_->touched(layer_, n);
+  ++changes_[{layer_, n}];
+  emit_({ActionType::AnimeDrawn, double(n), 0, layer_});
+  invalidate();
+}
+void CelCanvas::applyTransform() {
+  if (selection_.empty())
+    throw std::invalid_argument("请先框选一块画");
+  auto *img = target(false);
+  if (!img)
+    throw std::invalid_argument("这一帧在此层还没有原画");
+  anime::Transform move;
+  move.dx = float(field(CvMoveX, L"移动 X"));
+  move.dy = float(field(CvMoveY, L"移动 Y"));
+  move.scale = float(field(CvScale, L"缩放"));
+  move.rotation = float(field(CvRotate, L"旋转"));
+  if (!(move.scale > 0))
+    throw std::invalid_argument("缩放必须大于 0");
+  if (move.dx == 0 && move.dy == 0 && move.scale == 1 && move.rotation == 0)
+    throw std::invalid_argument("填好移动 / 缩放 / 旋转再按「应用变形」");
+  int n = frameDrawing();
+  snapshot(layer_, n, L"选区变形");
+  anime::transformSelection(*img, selection_, move);
+  store_->touched(layer_, n);
+  ++changes_[{layer_, n}];
+  emit_({ActionType::AnimeDrawn, double(n), 0, layer_});
+  // A plain move keeps the selection on what moved, so it can be nudged again; scaling or
+  // turning changes its shape, so the selection is dropped.
+  if (move.scale == 1 && move.rotation == 0) {
+    auto moved = selection_;
+    moved.x += int(std::lround(move.dx));
+    moved.y += int(std::lround(move.dy));
+    select(std::move(moved));
+  } else
+    select({});
+  SetWindowTextW(GetDlgItem(hwnd_, CvMoveX), L"0");
+  SetWindowTextW(GetDlgItem(hwnd_, CvMoveY), L"0");
+  SetWindowTextW(GetDlgItem(hwnd_, CvScale), L"1");
+  SetWindowTextW(GetDlgItem(hwnd_, CvRotate), L"0");
+}
+void CelCanvas::autoInbetween() {
+  if (!store_ || layer_.empty())
+    throw std::invalid_argument("请先新建一个赛璐璐层");
+  int i = timeline_.find("cel:" + layer_);
+  if (i < 0)
+    throw std::invalid_argument("此层还没有曝光");
+  auto &keys = timeline_.tracks[size_t(i)].keys;
+  int here = timeline_.exposed(timeline_.tracks[size_t(i)], frame_);
+  const anime::Key *before = nullptr, *after = nullptr;
+  for (auto &k : keys) {
+    if (k.value[0] == 0)
+      continue;
+    if (k.frame < here)
+      before = &k;
+    else if (k.frame > here && !after)
+      after = &k;
+  }
+  if (!before || !after)
+    throw std::invalid_argument("自动中割需要这一帧前后各有一张原画");
+  const auto *a = store_->get(layer_, int(before->value[0]));
+  const auto *b = store_->get(layer_, int(after->value[0]));
+  if (!a || !b || a->empty() || b->empty())
+    throw std::invalid_argument("前后的原画读取失败");
+  if (a->width != b->width || a->height != b->height)
+    throw std::invalid_argument("前后的原画尺寸不同，无法中割");
+  float t = float(here - before->frame) / float(after->frame - before->frame);
+  auto made = anime::inbetween(*a, *b, t);
+  int number = store_->next(layer_);
+  snapshot(layer_, number, L"自动中割");
+  store_->put(layer_, number, std::move(made));
+  ++changes_[{layer_, number}];
+  expose(number);
+  emit_({ActionType::AnimeDrawn, double(number), 0, layer_});
 }
 std::wstring CelCanvas::fieldText(unsigned id) const {
   auto h = GetDlgItem(hwnd_, id);
@@ -574,6 +758,8 @@ anime::Image *CelCanvas::target(bool create) {
 void CelCanvas::expose(int number) {
   if (layer_.empty())
     throw std::invalid_argument("请先新建一个赛璐璐层");
+  if (!selection_.empty())
+    select({}); // the frame now shows another drawing
   // Shown here at once; the engine echoes the same timeline back.
   auto i = timeline_.ensure("cel:" + layer_, layer_);
   if (number < 0)
@@ -644,6 +830,27 @@ void CelCanvas::begin(float x, float y, float pressure) {
     click(x, y);
     return;
   }
+  if (tool_ == Tool::Select || tool_ == Tool::Lasso || tool_ == Tool::Wand) {
+    auto *drawn = target(false);
+    if (!drawn)
+      throw std::invalid_argument("这一帧在此层还没有原画：先用笔画线稿，再框选");
+    if (tool_ == Tool::Wand) {
+      anime::FillOptions o;
+      o.gap = int(std::clamp(field(CvGap, L"补间隙"), 0.0, 20.0));
+      auto picked = anime::wandSelection(*drawn, int(x * drawn->width / timeline_.paperWidth),
+                                         int(y * drawn->height / timeline_.paperHeight), o);
+      if (picked.empty())
+        MessageBeep(MB_OK);
+      select(std::move(picked));
+      return;
+    }
+    selecting_ = true;
+    selX_ = x;
+    selY_ = y;
+    lasso_ = {{x, y, 1}};
+    SetCapture(hwnd_);
+    return;
+  }
   if (!store_ || layer_.empty())
     throw std::invalid_argument("请先新建一个赛璐璐层");
   int had = frameDrawing();
@@ -661,6 +868,13 @@ void CelCanvas::begin(float x, float y, float pressure) {
   SetCapture(hwnd_);
 }
 void CelCanvas::extend(float x, float y, float pressure) {
+  if (selecting_) {
+    auto &last = lasso_.back();
+    if (std::hypot(x - last.x, y - last.y) >= .5f)
+      lasso_.push_back({x, y, 1});
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    return;
+  }
   if (!drawing_)
     return;
   // Live 手ブレ補正: each point follows the pen part of the way.
@@ -698,6 +912,26 @@ void CelCanvas::extend(float x, float y, float pressure) {
   InvalidateRect(hwnd_, &screen, FALSE);
 }
 void CelCanvas::finish() {
+  if (selecting_) {
+    selecting_ = false;
+    if (GetCapture() == hwnd_)
+      ReleaseCapture();
+    auto *drawn = target(false);
+    auto points = std::move(lasso_);
+    lasso_.clear();
+    if (drawn) {
+      if (tool_ == Tool::Select) {
+        auto &end = points.back();
+        select(anime::rectSelection(*drawn, int(std::lround(std::min(selX_, end.x))),
+                                    int(std::lround(std::min(selY_, end.y))),
+                                    int(std::lround(std::abs(end.x - selX_))),
+                                    int(std::lround(std::abs(end.y - selY_)))));
+      } else
+        select(anime::lassoSelection(*drawn, points));
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    return;
+  }
   if (!drawing_)
     return;
   drawing_ = false;
@@ -773,6 +1007,22 @@ void CelCanvas::release(Dib &d) {
   if (d.bitmap)
     DeleteObject(d.bitmap);
   d = {};
+}
+std::string CelCanvas::stackKey() const {
+  bool needed = false;
+  for (auto &t : timeline_.tracks)
+    needed |= anime::isCel(t.target) && !t.hidden && (t.blend != anime::Blend::Normal || t.opacity < 1);
+  if (!needed || !store_)
+    return {};
+  bool lightTable = SendMessageW(GetDlgItem(hwnd_, CvLightTable), BM_GETCHECK, 0, 0) == BST_CHECKED && !playing_;
+  std::string key = std::to_string(frame_) + '/' + std::to_string(store_->revision()) + '/' + layer_ + '/' +
+                    (lightTable ? "lt" : "") + (playing_ ? "p" : "") + '/' + std::to_string(timeline_.paperWidth) + 'x' +
+                    std::to_string(timeline_.paperHeight);
+  for (auto &t : timeline_.tracks)
+    if (anime::isCel(t.target) && !t.hidden)
+      key += '/' + t.target + '=' + std::to_string(anime::exposedDrawing(timeline_, anime::celLayer(t.target), frame_)) +
+             '*' + std::to_string(t.opacity) + anime::blendName(t.blend);
+  return key;
 }
 void CelCanvas::upload(Dib &d, const anime::Image &img, std::optional<RECT> dirty) {
   if (img.empty())
@@ -856,22 +1106,91 @@ void CelCanvas::paint(HDC target, RECT client) {
     return &d;
   };
   bool lightTable = SendMessageW(GetDlgItem(hwnd_, CvLightTable), BM_GETCHECK, 0, 0) == BST_CHECKED && !playing_;
-  for (size_t k = timeline_.tracks.size(); k-- > 0;) {
-    auto &t = timeline_.tracks[k];
-    if (!anime::isCel(t.target) || t.hidden)
-      continue;
-    auto layer = anime::celLayer(t.target);
-    bool current = layer == layer_;
-    if (current && lightTable) {
-      if (auto *d = drawing(layer, anime::neighbourDrawing(timeline_, layer, frame_, -1), "b"))
-        draw(*d);
-      if (auto *d = drawing(layer, anime::neighbourDrawing(timeline_, layer, frame_, 1), "n"))
-        draw(*d);
+  // Layers whose blend mode GDI cannot draw are composed on the CPU, as the exported frame is.
+  // While the pen is down the pile is drawn layer by layer instead, so the stroke stays fast.
+  auto key = drawing_ ? std::string() : stackKey();
+  if (!key.empty()) {
+    if (key != stackKey_ || !stackDib_.bitmap) {
+      anime::Image pile(timeline_.paperWidth, timeline_.paperHeight, {255, 255, 255, 255});
+      for (size_t k = timeline_.tracks.size(); k-- > 0;) {
+        auto &t = timeline_.tracks[k];
+        if (!anime::isCel(t.target) || t.hidden)
+          continue;
+        auto layer = anime::celLayer(t.target);
+        bool current = layer == layer_;
+        auto lay = [&](const anime::Image &img, anime::Blend blend, float opacity) {
+          if (img.width == pile.width && img.height == pile.height)
+            anime::overBlend(pile, img, blend, opacity);
+        };
+        if (current && lightTable && store_) {
+          for (int direction : {-1, 1})
+            if (auto *g = store_->get(layer, anime::neighbourDrawing(timeline_, layer, frame_, direction)))
+              lay(anime::tinted(*g, direction < 0 ? anime::Color{40, 90, 240, 255} : anime::Color{30, 170, 70, 255},
+                                .45f),
+                  anime::Blend::Normal, 1);
+        }
+        if (!store_)
+          continue;
+        if (auto *img = store_->get(layer, anime::exposedDrawing(timeline_, layer, frame_)))
+          lay(*img, t.blend, std::clamp(t.opacity, 0.f, 1.f) * (current || playing_ ? 1.f : 235 / 255.f));
+      }
+      upload(stackDib_, pile);
+      stackKey_ = key;
     }
-    if (auto *d = drawing(layer, anime::exposedDrawing(timeline_, layer, frame_), ""))
-      draw(*d, current || playing_ ? 255 : 235);
-    if (current && strokeDib_.bitmap)
-      draw(strokeDib_);
+    draw(stackDib_);
+  } else {
+    for (size_t k = timeline_.tracks.size(); k-- > 0;) {
+      auto &t = timeline_.tracks[k];
+      if (!anime::isCel(t.target) || t.hidden)
+        continue;
+      auto layer = anime::celLayer(t.target);
+      bool current = layer == layer_;
+      if (current && lightTable) {
+        if (auto *d = drawing(layer, anime::neighbourDrawing(timeline_, layer, frame_, -1), "b"))
+          draw(*d);
+        if (auto *d = drawing(layer, anime::neighbourDrawing(timeline_, layer, frame_, 1), "n"))
+          draw(*d);
+      }
+      BYTE opacity = BYTE(std::lround(std::clamp(t.opacity, 0.f, 1.f) * (current || playing_ ? 255 : 235)));
+      if (auto *d = drawing(layer, anime::exposedDrawing(timeline_, layer, frame_), ""))
+        draw(*d, opacity);
+      if (current && strokeDib_.bitmap)
+        draw(strokeDib_);
+    }
+  }
+  // Selection: its edge over the paper, plus the marquee or lasso being dragged.
+  {
+    double s = (paper.right - paper.left) / double(timeline_.paperWidth);
+    if (selectionDib_.bitmap && !selection_.empty()) {
+      auto old = SelectObject(src, selectionDib_.bitmap);
+      BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+      AlphaBlend(dc, LONG(paper.left + selection_.x * s), LONG(paper.top + selection_.y * s),
+                 std::max(1L, LONG(selection_.width * s)), std::max(1L, LONG(selection_.height * s)), src, 0, 0,
+                 selectionDib_.width, selectionDib_.height, bf);
+      SelectObject(src, old);
+    }
+    if (selecting_ && !lasso_.empty()) {
+      auto pen = CreatePen(PS_DOT, 1, RGB(24, 24, 32));
+      auto oldPen = SelectObject(dc, pen);
+      auto oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+      auto toClient = [&](const anime::StrokePoint &p) {
+        return POINT{LONG(paper.left + p.x * s), LONG(paper.top + p.y * s)};
+      };
+      if (tool_ == Tool::Select) {
+        auto a = toClient({selX_, selY_, 1}), b = toClient(lasso_.back());
+        Rectangle(dc, std::min(a.x, b.x), std::min(a.y, b.y), std::max(a.x, b.x), std::max(a.y, b.y));
+      } else {
+        std::vector<POINT> pts;
+        pts.reserve(lasso_.size() + 1);
+        for (auto &p : lasso_)
+          pts.push_back(toClient(p));
+        pts.push_back(pts.front());
+        Polyline(dc, pts.data(), int(pts.size()));
+      }
+      SelectObject(dc, oldBrush);
+      SelectObject(dc, oldPen);
+      DeleteObject(pen);
+    }
   }
   DeleteDC(src);
   // Camera frame (撮影枠): what the 2D camera sees at this frame.
@@ -938,6 +1257,8 @@ void CelCanvas::command(unsigned id, unsigned notification) {
       std::wstring name(size_t(SendMessageW(box, CB_GETLBTEXTLEN, i, 0)) + 1, L'\0');
       name.resize(size_t(SendMessageW(box, CB_GETLBTEXT, i, reinterpret_cast<LPARAM>(name.data()))));
       layer_ = utf8Text(name);
+      if (!selection_.empty())
+        select({});
       invalidate();
     }
     break;
@@ -950,6 +1271,8 @@ void CelCanvas::command(unsigned id, unsigned notification) {
       if (timeline_.find("cel:L" + std::to_string(i)) < 0)
         name = "L" + std::to_string(i);
     layer_ = name;
+    if (!selection_.empty())
+      select({});
     emit_({ActionType::AnimeLayer, 0, 0, name, {}, "add"});
     break;
   }
@@ -971,6 +1294,12 @@ void CelCanvas::command(unsigned id, unsigned notification) {
     break;
   }
   case CvLightTable: invalidate(); break;
+  case CvSelect: setTool(Tool::Select); break;
+  case CvLasso: setTool(Tool::Lasso); break;
+  case CvWand: setTool(Tool::Wand); break;
+  case CvApplyTransform: applyTransform(); break;
+  case CvDeselect: select({}); break;
+  case CvInbetween: autoInbetween(); break;
   case CvCamKey: {
     Action a{ActionType::AnimeKey, double(frame_), 0, "camera2d"};
     a.values = {field(CvCamX, L"镜头 X"), field(CvCamY, L"镜头 Y"), field(CvCamZoom, L"镜头缩放"), field(CvCamRotate, L"镜头旋转")};
@@ -1033,6 +1362,7 @@ LRESULT CALLBACK CelCanvas::proc(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
     return self->handle(message, w, l);
   } catch (const std::exception &e) {
     self->drawing_ = false;
+    self->selecting_ = false;
     if (GetCapture() == hwnd)
       ReleaseCapture();
     Action a{ActionType::AnimeDrawn, -1, 0, e.what()};
@@ -1095,17 +1425,22 @@ LRESULT CelCanvas::handle(UINT message, WPARAM w, LPARAM l) {
     return 0;
   }
   case WM_MOUSEMOVE:
-    if (drawing_ && (w & MK_LBUTTON))
+    if ((drawing_ || selecting_) && (w & MK_LBUTTON))
       extend(paperX(GET_X_LPARAM(l)), paperY(GET_Y_LPARAM(l)), 1.f);
     return 0;
   case WM_LBUTTONUP: finish(); return 0;
   case WM_CAPTURECHANGED:
-    if (drawing_ && HWND(l) != hwnd_)
+    if ((drawing_ || selecting_) && HWND(l) != hwnd_)
       finish();
     return 0;
   case WM_KEYDOWN:
     if (GetKeyState(VK_CONTROL) < 0 && (w == 'Z' || w == 'Y')) {
       SendMessageW(GetParent(hwnd_), WM_COMMAND, MAKEWPARAM(w == 'Y' ? RedoEdit : UndoEdit, BN_CLICKED), 0);
+      return 0;
+    }
+    if (GetKeyState(VK_CONTROL) < 0 && w == 'A') {
+      if (auto *img = target(false))
+        select(anime::rectSelection(*img, 0, 0, img->width, img->height));
       return 0;
     }
     if (w == 'B')
@@ -1116,6 +1451,16 @@ LRESULT CelCanvas::handle(UINT message, WPARAM w, LPARAM l) {
       setTool(Tool::Fill);
     else if (w == 'I')
       setTool(Tool::Picker);
+    else if (w == 'M')
+      setTool(Tool::Select);
+    else if (w == 'L')
+      setTool(Tool::Lasso);
+    else if (w == 'W')
+      setTool(Tool::Wand);
+    else if ((w == VK_DELETE || w == VK_BACK) && !selection_.empty())
+      clearSelected();
+    else if (w == VK_ESCAPE && !selection_.empty())
+      select({});
     return 0;
   case CanvasPaperOrigin: {
     auto r = paperRect();
@@ -1129,6 +1474,8 @@ LRESULT CelCanvas::handle(UINT message, WPARAM w, LPARAM l) {
     custom_ = {GetRValue(COLORREF(l)), GetGValue(COLORREF(l)), GetBValue(COLORREF(l)), 255};
     SendMessageW(GetDlgItem(hwnd_, CvColor), CB_SETCURSEL, customIndex, 0);
     return 0;
+  case CanvasSelection:
+    return selection_.empty() ? 0 : MAKELONG(selection_.width, selection_.height);
   case CanvasProbe: {
     auto *img = target(false);
     if (!img)

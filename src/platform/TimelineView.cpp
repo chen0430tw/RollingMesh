@@ -2,6 +2,7 @@
 #include "rme/platform/Localization.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cwchar>
 #include <string>
 #include <windowsx.h>
 
@@ -120,6 +121,7 @@ void TimelineView::scrollToFrame() {
 void TimelineView::menu(POINT screen) {
   int track = timeline_.find(track_);
   auto m = CreatePopupMenu(), ease = CreatePopupMenu(), exposure = CreatePopupMenu();
+  auto blend = CreatePopupMenu(), alpha = CreatePopupMenu();
   const auto *key = keyAt(track, frame_);
   AppendMenuW(m, MF_STRING, 1, rme::gui::tr(L"插入关键帧\tF6"));
   AppendMenuW(m, MF_STRING | (key ? 0 : MF_GRAYED), 2, rme::gui::tr(L"删除关键帧\tDelete"));
@@ -141,6 +143,20 @@ void TimelineView::menu(POINT screen) {
               rme::gui::tr(L"本轨道一拍几"));
   AppendMenuW(m, MF_STRING | (has && !anime::isCel(t.target) && t.keys.size() > 1 ? 0 : MF_GRAYED), 6,
               rme::gui::tr(L"转为作画式定格关键帧（コマ打ち）"));
+  // 2D cel layers: how the layer is laid over the ones under it.
+  bool cel = has && anime::isCel(t.target);
+  const wchar_t *blends[]{L"普通叠加", L"相加（透过光）", L"滤色（柔光）", L"正片叠底（影）"};
+  for (UINT i = 0; i < UINT(anime::blendCount); ++i)
+    AppendMenuW(blend, MF_STRING | (cel && size_t(t.blend) == i ? MF_CHECKED : 0), 30 + i, rme::gui::tr(blends[i]));
+  AppendMenuW(m, MF_POPUP | (cel ? 0 : MF_GRAYED), reinterpret_cast<UINT_PTR>(blend), rme::gui::tr(L"本层合成模式"));
+  const int percents[]{100, 80, 60, 40, 20, 10};
+  for (UINT i = 0; i < 6; ++i) {
+    wchar_t label[16];
+    swprintf(label, 16, L"%d%%", percents[i]);
+    int now = int(std::lround(std::clamp(t.opacity, 0.f, 1.f) * 100));
+    AppendMenuW(alpha, MF_STRING | (cel && now == percents[i] ? MF_CHECKED : 0), 40 + i, label);
+  }
+  AppendMenuW(m, MF_POPUP | (cel ? 0 : MF_GRAYED), reinterpret_cast<UINT_PTR>(alpha), rme::gui::tr(L"本层不透明度"));
   AppendMenuW(m, MF_STRING | (has ? 0 : MF_GRAYED), 5, rme::gui::tr(L"删除轨道"));
   int chosen = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen.x, screen.y, 0, hwnd_, nullptr);
   DestroyMenu(m);
@@ -157,6 +173,14 @@ void TimelineView::menu(POINT screen) {
   } else if ((chosen == 6 || (chosen >= 20 && chosen <= 24)) && has) {
     Action a{ActionType::AnimeTrack, 0, 0, track_};
     a.extra = chosen == 6 ? std::string("bake") : "on" + std::to_string(chosen - 20);
+    emit_(std::move(a));
+  } else if (chosen >= 30 && chosen < 30 + int(anime::blendCount) && cel) {
+    Action a{ActionType::AnimeTrack, 0, 0, track_};
+    a.extra = "blend" + std::to_string(chosen - 30);
+    emit_(std::move(a));
+  } else if (chosen >= 40 && chosen <= 45 && cel) {
+    Action a{ActionType::AnimeTrack, 0, 0, track_};
+    a.extra = "alpha" + std::to_string(percents[chosen - 40]);
     emit_(std::move(a));
   }
 }

@@ -111,8 +111,10 @@ enum class ActionType {
   AnimeExpose,      // text = cel layer, value = frame, second = drawing number (0 blank, -1 remove the exposure)
   AnimeLayer,       // text = layer name, extra = "add"
   AnimeDrawn,       // text = layer, value = drawing: the canvas changed a drawing (marks the project unsaved)
-  AnimeLook         // values = shadow rgb, border, highlight, line rgb, colour trace, taper, inner lines,
+  AnimeLook,        // values = shadow rgb, border, highlight, line rgb, colour trace, taper, inner lines,
                     //          glow, diffusion, gradient, gradient rgb, gradient angle, export layers, cels over 3D
+  AnimeMaterial     // 色指定 of the selected objects' own materials. extra = "apply" | "clear";
+                    // values (apply only) = shadow rgb, border, highlight, line rgb
 };
 struct Action {
   ActionType type;
@@ -573,7 +575,10 @@ enum Control : unsigned {
   MenuSceneColorReset = 2323, // … → 恢复默认背景和地板
   MenuSceneImage = 2324,      // … → 背景图片…
   MenuFloorColor = 2325,      // … → 地板颜色…
-  MenuFloorImage = 2326       // … → 地板图片…
+  MenuFloorImage = 2326,      // … → 地板图片…
+  TlMaterialApply = 2327,     // 色指定 → 所选物件（本材质自己的影色和线色）
+  TlMaterialClear = 2328,
+  BoneTimelineKey = 2329     // 动作面板 → 把这根骨骼写进时间轴的 bone 轨道
 };
 // RME Studio registers .rmeproj; RollingAnime (anime = true) registers .raeproj.
 void registerProjectFiles(bool anime = false);

@@ -1285,6 +1285,8 @@ struct Window::Impl {
     add(L"EDIT", L"0", TlAngle);
     add(L"BUTTON", L"应用风格", TlLookApply);
     add(L"BUTTON", L"撮影关键帧", TlPhotoKey);
+    add(L"BUTTON", L"色指定→所选物件", TlMaterialApply);
+    add(L"BUTTON", L"清除物件色指定", TlMaterialClear);
     celCanvas = std::make_unique<CelCanvas>(suite, CelCanvasId, font, dpi, [this](Action a) {
       if (a.type == ActionType::AnimeDrawn && a.extra == "error") {
         std::cerr << "[gui-error] canvas: " << a.text << std::endl;
@@ -1377,7 +1379,9 @@ struct Window::Impl {
     put(TlAngleLabel, 30, 4, 5, 20);
     put(TlAngle, 40, 16);
     put(TlLookApply, 76, 6);
-    put(TlPhotoKey, 90);
+    put(TlPhotoKey, 90, 16);
+    put(TlMaterialApply, 120, 6);
+    put(TlMaterialClear, 110);
     place(TimelineCanvas, 0, bt + px(153), bw, std::max(0, bh - px(153)), shown);
   }
   void timelineLabels(double frame, bool running) {
@@ -1582,6 +1586,18 @@ struct Window::Impl {
     case TlLayers:
     case TlCelsOver:
     case TlLookApply: queueLook(); return true;
+    case TlMaterialApply:
+    case TlMaterialClear: {
+      // 色指定表: the shadow and line colours on the toolbar become this object's own, instead
+      // of the whole project's. Clearing puts it back on the project's.
+      Action a{ActionType::AnimeMaterial};
+      a.extra = id == TlMaterialApply ? "apply" : "clear";
+      if (id == TlMaterialApply)
+        a.values = {lookShade[0], lookShade[1], lookShade[2], lookNumber(TlThreshold, L"明暗交界"),
+                    lookNumber(TlHighlight, L"高光"), lookInk[0], lookInk[1], lookInk[2]};
+      queue(std::move(a));
+      return true;
+    }
     case TlPhotoKey: {
       Action a{ActionType::AnimeKey, double(frame), 0, "photo"};
       a.values = {number(TlGlow, L"透过光"), number(TlDiffusion, L"柔光"), number(TlPara, L"渐变")};
@@ -2259,7 +2275,8 @@ struct Window::Impl {
       auto box = suiteItem(id);
       SendMessageW(box, BM_SETCHECK, SendMessageW(box, BM_GETCHECK, 0, 0) == BST_CHECKED ? BST_UNCHECKED : BST_CHECKED, 0);
     }
-    if (anime && ((id >= TlFirst && id <= TlMode2D && id != CelCanvasId) || (id >= TlShadeColor && id <= TlParaSwatch)))
+    if (anime && ((id >= TlFirst && id <= TlMode2D && id != CelCanvasId) || (id >= TlShadeColor && id <= TlParaSwatch) ||
+                  id == TlMaterialApply || id == TlMaterialClear))
       return timelineCommand(id, notification);
     switch (id) {
     case HierarchyList:
@@ -3287,6 +3304,7 @@ struct Window::Impl {
            3);
     auto put = button(5, L"写入关键帧", PutKey);
     buttons(5, {put, button(5, L"删除此时此骨骼", DeleteKey)});
+    row(5, 28, {{button(5, L"写进时间轴", BoneTimelineKey)}});
     row(5, 90, {{listbox(5, KeyList)}}, true);
     auto motionOut = edit(5, L"Motions/Edited.rmeanim", MotionOutput);
     row(5, 28, {{motionOut}, {button(5, L"保存动作", SaveMotion), 84}});
@@ -3620,6 +3638,18 @@ struct Window::Impl {
       queue(std::move(a));
       return true;
     }
+    if (id == BoneTimelineKey) {
+      // The same X/Y/Z, but as a 骨骼 track on the timeline: eased and exposed like every other.
+      if (!timelineView)
+        throw std::runtime_error("时间轴不可用");
+      auto bone = SendMessageW(item(5, BoneList), CB_GETCURSEL, 0, 0);
+      if (bone < 0)
+        throw std::invalid_argument("请先加载 MMD 模型并选择骨骼");
+      Action a{ActionType::AnimeKey, double(timelineView->frame()), 0, "bone:" + std::to_string(bone)};
+      a.values = {number(item(5, RotateX)), number(item(5, RotateY)), number(item(5, RotateZ))};
+      queue(std::move(a));
+      return true;
+    }
     if (id == SaveMotion) {
       queue({ActionType::SaveMotion, number(item(5, MotionDuration)), 0,
              utf8(text(item(5, MotionOutput)))});
@@ -3828,6 +3858,10 @@ struct Window::Impl {
                           {TlLayers, L"分层导出（颜色 / 线条 / 赛璐璐层）"}})
       item(anim, id, zh);
     item(anim, TlPhotoKey, L"撮影关键帧（透过光 / 柔光 / 渐变）");
+    item(anim, BoneTimelineKey, L"骨骼关键帧（动作面板选中的骨骼）");
+    line(anim);
+    item(anim, TlMaterialApply, L"色指定→所选物件");
+    item(anim, TlMaterialClear, L"清除物件色指定");
     popup(menu, anim, L"动画");
     auto view = CreatePopupMenu();
     for (unsigned i = 0; i < panels.size(); ++i)

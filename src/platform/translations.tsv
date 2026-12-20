@@ -422,6 +422,19 @@ RME Studio\nRollingMesh Engine\n场景、资产、动画、光照、脚本、游
 曝光 #	Expose #	露出 #
 光桌	Light table	ライトテーブル
 导入图片…	Import image…	画像を読み込み…
+选区	Marquee	選択範囲
+套索	Lasso	なげなわ
+魔棒	Wand	自動選択
+移动 X	Move X	移動 X
+移动 Y	Move Y	移動 Y
+应用变形	Apply transform	変形を適用
+色指定→所选物件	Colours → selected	色指定 → 選択物
+写进时间轴	Key on timeline	タイムラインへ
+清除物件色指定	Clear object colours	物の色指定を解除
+取消选区	Deselect	選択を解除
+自动中割	Auto in-between	自動中割
+选区变形	Transform selection	選択範囲の変形
+清空选区	Clear what is selected	選択範囲を消去
 镜头 X	Camera X	カメラ X
 旋转	Rotate	回転
 没有赛璐璐层：点「新层」开始作画	No cel layer: press "New layer" to start drawing	セルレイヤーがありません：「新規レイヤー」で描き始めます
@@ -476,6 +489,12 @@ RME Studio\nRollingMesh Engine\n场景、资产、动画、光照、脚本、游
 光桌（前后原画）	Light table (neighbour drawings)	ライトテーブル（前後の動画）
 自定义颜色	Custom color	カスタム色
 记录 2D 镜头关键帧	Key the 2D camera	2D カメラにキー
+矩形选区 (M)	Rectangle selection (M)	長方形選択 (M)
+套索选区 (L)	Lasso selection (L)	なげなわ選択 (L)
+魔棒选区 (W)	Wand selection (W)	自動選択 (W)
+把选区内的画移动 / 缩放 / 旋转	Move / scale / turn what is selected	選択範囲を移動 / 拡大 / 回転
+取消选区（Delete 清空选区内的画）	Deselect (Delete clears what is selected)	選択解除（Delete で中身を消去）
+用前后两张原画生成这一帧的中间张	Make this frame from the drawings before and after	前後の動画からこのフレームの中割を作る
 方向光	directional	平行光源
 点光	point	点光源
 （关闭）	 (off)	（オフ）
@@ -516,6 +535,12 @@ RollingAnime 项目 (*.raeproj)\0*.raeproj\0RME 项目 (*.rmeproj)\0*.rmeproj\0\
 跟随时间轴	Follow the timeline	タイムラインに従う
 本轨道一拍几	Exposure of this track	このトラックのコマ打ち
 转为作画式定格关键帧（コマ打ち）	Convert to held drawings (on Ns)	作画風の止めキーに変換（コマ打ち）
+本层合成模式	Blend mode of this layer	このレイヤーの合成モード
+本层不透明度	Opacity of this layer	このレイヤーの不透明度
+普通叠加	Normal	通常
+相加（透过光）	Add (glow)	加算（透過光）
+滤色（柔光）	Screen (soft light)	スクリーン（柔らかい光）
+正片叠底（影）	Multiply (shadow)	乗算（影）
 分层导出（颜色 / 线条 / 赛璐璐层）	Export layers (colour / line / cels)	レイヤー書き出し（色 / 線 / セル）
 撮影关键帧（透过光 / 柔光 / 渐变）	Photo key (glow / diffusion / gradient)	撮影キー（透過光 / ディフュージョン / パラ）
 背景和地板	Background and floor	背景と床

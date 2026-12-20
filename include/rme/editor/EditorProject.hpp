@@ -13,7 +13,17 @@ struct Material {
   std::array<float, 4> color{1, 1, 1, 1};
   float metallic = 0, roughness = .6f;
   std::string texture;
+  // RollingAnime 色指定 of this material: its own shadow colour, light / shadow border and
+  // hard highlight, and its own ink colour for the lines around it. Off means the whole
+  // project's 色指定 (the timeline's) decides, as it did before.
+  bool toon = false;
+  std::array<float, 3> shadow{.62f, .56f, .78f};
+  float threshold = .05f, highlight = 0;
+  bool inked = false;
+  std::array<float, 3> ink{.02f, .015f, .025f};
+  bool anime() const { return toon || inked; }
   void validate() const;
+  bool operator==(const Material &) const = default;
 };
 Material readMaterial(const std::string &);
 void saveMaterial(const std::string &, const Material &);

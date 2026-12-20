@@ -85,6 +85,9 @@ struct PC
 {
     float mvp[16]{};
     float tint[4]{1, 1, 1, 1}, eye[4]{}, material[4]{0, .6f, 0, 0};
+    // RollingAnime 色指定 of this draw's material: packed shadow colour, packed border and
+    // highlight (0 = the project's own), ink palette slot (0 = the project's line colour).
+    float anime[4]{};
 };
 struct SunData{float matrix[16]{};float config[4]{2048,.0007f,.85f,-1};};
 SunData sunData(const rme::rs::Lighting&lights,bool enabled){SunData data;rme::Vec3 direction{.35f,.55f,.45f};if(enabled)for(size_t i=0;i<lights.lights.size();++i)if(lights.lights[i].enabled&&lights.lights[i].directional){direction=lights.lights[i].direction;data.config[3]=float(i);break;}direction=rme::normalize(direction);auto right=rme::normalize(rme::cross(std::abs(direction.y)>.99f?rme::Vec3{1,0,0}:rme::Vec3{0,1,0},direction));auto up=rme::cross(direction,right);constexpr float extent=24,range=100;for(int col=0;col<3;++col){float r=col==0?right.x:col==1?right.y:right.z,u=col==0?up.x:col==1?up.y:up.z,z=col==0?direction.x:col==1?direction.y:direction.z;data.matrix[col*4]=r/extent;data.matrix[col*4+1]=u/extent;data.matrix[col*4+2]=-z/range;}data.matrix[14]=.5f;data.matrix[15]=1;return data;}
@@ -179,7 +182,7 @@ public:
         white = d.createTexture({2, 2, 1, 1, Format::RGBA8, TextureUsage::Sampled, "white"}, bytes(w));
     }
     void add(Batch& out,const rme::ImportedModel &m,const std::vector<rme::TxdTexture> &images,
-             bool toon=false,float metallic=0,float roughness=.6f)
+             bool toon=false,float metallic=0,float roughness=.6f,std::array<float,3> anime={0,0,0})
     {
         if (m.mesh.vertices.empty() || m.mesh.triangles.empty())
             return;
@@ -242,6 +245,9 @@ public:
             draw.pc.material[0] = metallic;
             draw.pc.material[1] = roughness;
             draw.pc.material[2] = toon ? 1.f : 0.f;
+            draw.pc.anime[0] = anime[0];
+            draw.pc.anime[1] = anime[1];
+            draw.pc.anime[2] = anime[2];
             Binding shadowBinding{0,textureHandles.at(name)};draw.shadowBinding=d.createBindings(shadowPipeline,std::span(&shadowBinding,1));out.bindings.push_back(draw.shadowBinding);
             draw.candidate=candidates.at(surfaceIndex++);
             out.draws.push_back(draw);
@@ -376,6 +382,7 @@ public:
     bool hideModels=false;
     bool forceToon=false,hideOverlays=false; // RollingAnime: cel shading everywhere; no gizmos in exported frames
     float toonShade=0,toonShape=0;           // RollingAnime 色指定, stamped into every light upload
+    std::vector<std::array<float,3>> inkColors; // line colours of the materials that bring their own
     bool showLightMarkers=true;   // editor-only light gizmos; off in Play and in exported games
     rme::stream::Asset dataFor(const rme::editor::Object& object) {
         std::ostringstream recipe;recipe<<object.source;
@@ -389,19 +396,38 @@ public:
         for(auto&v:data.model.mesh.vertices){v.position=object.placement.point(v.position);v.normal=object.placement.normal(v.normal);}
         return data;
     }
+    // RollingAnime 色指定 (packed as the shader reads it) of an object's own material.
+    std::array<float,3> animeOf(const rme::editor::Object&o)const{
+        std::array<float,3> out{0,0,0};if(!o.material)return out;auto&m=*o.material;
+        if(m.toon){auto b=[](float x){return std::round(std::clamp(x,0.f,1.f)*255);};
+            out[0]=b(m.shadow[0])+b(m.shadow[1])*256+b(m.shadow[2])*65536;
+            out[1]=(std::round((std::clamp(m.threshold,-1.f,1.f)+1)*500)+1)*1024+std::round(std::clamp(m.highlight,0.f,1.f)*1000);}
+        if(m.inked)for(size_t i=0;i<inkColors.size();++i)if(inkColors[i]==m.ink){out[2]=float(i+1);break;}
+        return out;
+    }
+    // Line colours of the materials that bring their own, in the order the slots go out. A
+    // change moves the slots, so everything is drawn again.
+    void collectInk(){
+        std::vector<std::array<float,3>> next;
+        for(auto&o:placements.objects())if(o.material&&o.material->inked&&next.size()<rme::ScenePostProcess::inkSlots)
+            if(std::find(next.begin(),next.end(),o.material->ink)==next.end())next.push_back(o.material->ink);
+        if(next==inkColors)return;
+        inkColors=std::move(next);renderedObjects.clear();
+    }
     void syncPlacements() {
+        collectInk();
         std::unordered_map<uint64_t,Batch> replacements;
         try {for(auto&o:placements.objects())if(o.kind=="model") {
             if(!edited.contains(o.id)&&baselineObjects.contains(o.id)&&sameObject(baselineObjects.at(o.id),o))continue;
             auto prior=renderedObjects.find(o.id);if(prior!=renderedObjects.end()&&sameObject(prior->second,o))continue;
-            auto data=dataFor(o);auto&b=replacements[o.id];b.owner=o.id;add(b,data.model,data.images,data.toon,data.metallic,data.roughness);
+            auto data=dataFor(o);auto&b=replacements[o.id];b.owner=o.id;add(b,data.model,data.images,data.toon,data.metallic,data.roughness,animeOf(o));
         }}catch(...){for(auto&[_,b]:replacements)release(b);throw;}
         if(!replacements.empty()){d.graphicsQueue().waitIdle();for(auto&[id,b]:replacements){if(edited.contains(id))release(edited.at(id));edited[id]=std::move(b);renderedObjects[id]=placements.object(id);}}
         for(auto i=edited.begin();i!=edited.end();) {bool exists=std::any_of(placements.objects().begin(),placements.objects().end(),[&](auto&o){return o.id==i->first;});if(!exists){d.graphicsQueue().waitIdle();release(i->second);renderedObjects.erase(i->first);i=edited.erase(i);}else ++i;}
     }
     static bool sameObject(const rme::editor::Object&a,const rme::editor::Object&b){
         auto x=a.placement,y=b.placement;if(a.source!=b.source||x.position.x!=y.position.x||x.position.y!=y.position.y||x.position.z!=y.position.z||x.yaw!=y.yaw||x.scale!=y.scale||bool(a.material)!=bool(b.material))return false;
-        if(a.material){auto&m=*a.material;auto&n=*b.material;return m.color==n.color&&m.texture==n.texture&&m.metallic==n.metallic&&m.roughness==n.roughness;}return true;
+        if(a.material)return *a.material==*b.material;return true;
     }
     void forgetSource(const std::string& path){sources.erase(path);}
     uint64_t importModel(const std::string& path) {
@@ -1007,16 +1033,24 @@ int wmain(int argc, wchar_t **argv)
 #endif
             priorBoneRotations.clear();
         };
+        // One bone turned to a local rotation in degrees, the way both the 动作 panel's keys and
+        // the timeline's 骨骼 tracks give it. The bone it replaces is remembered for restoreBones.
+        auto setBoneEuler=[&](unsigned bone,std::array<float,3> euler){
+#ifdef RME_HAS_MMD
+            if(!mmdModel)return;
+            if(bone>=mmdModel->statistics().bones)throw std::invalid_argument("动作骨骼编号超出模型范围");
+            if(!priorBoneRotations.contains(bone))priorBoneRotations[bone]=mmdModel->boneRotationOverride(bone);
+            float x=euler[0]*3.14159265f/360,y=euler[1]*3.14159265f/360,z=euler[2]*3.14159265f/360;
+            float sx=std::sin(x),cx=std::cos(x),sy=std::sin(y),cy=std::cos(y),sz=std::sin(z),cz=std::cos(z);
+            mmdModel->setBoneRotation(bone,{sx*cy*cz-cx*sy*sz,cx*sy*cz+sx*cy*sz,cx*cy*sz-sx*sy*cz,cx*cy*cz+sx*sy*sz});
+#else
+            (void)bone;(void)euler;
+#endif
+        };
         auto applyClip=[&](){
 #ifdef RME_HAS_MMD
             if(!mmdModel)return;
-            for(auto& k:motionClip.sample(motionTime)) {
-                if(k.bone>=mmdModel->statistics().bones)throw std::invalid_argument("动作骨骼编号超出模型范围");
-                if(!priorBoneRotations.contains(k.bone))priorBoneRotations[k.bone]=mmdModel->boneRotationOverride(k.bone);
-                float x=k.euler[0]*3.14159265f/360,y=k.euler[1]*3.14159265f/360,z=k.euler[2]*3.14159265f/360;
-                float sx=std::sin(x),cx=std::cos(x),sy=std::sin(y),cy=std::cos(y),sz=std::sin(z),cz=std::cos(z);
-                mmdModel->setBoneRotation(k.bone,{sx*cy*cz-cx*sy*sz,cx*sy*cz+sx*cy*sz,cx*cy*sz-sx*sy*cz,cx*cy*cz+sx*sy*sz});
-            }
+            for(auto& k:motionClip.sample(motionTime))setBoneEuler(k.bone,k.euler);
 #endif
         };
         auto loadEditorMotion=[&](const std::string&path){
@@ -1271,12 +1305,14 @@ int wmain(int argc, wchar_t **argv)
             if(toon){auto b=[](float x){return std::round(std::clamp(x,0.f,1.f)*255);};shade=b(s.shadow[0])+b(s.shadow[1])*256+b(s.shadow[2])*65536;
                 shape=(std::round((std::clamp(s.threshold,-1.f,1.f)+1)*500)+1)*1024+std::round(std::clamp(s.highlight,0.f,1.f)*1000);}
             if(world.toonShade!=shade||world.toonShape!=shape){world.toonShade=shade;world.toonShape=shape;world.setLights(world.lights);}
+            scenePost->inkPalette(world.inkColors); // the per-material line colours the composite picks from
         };
         // Poses the scene as it is at frame (exposure applied). Quiet moves (playback, export) do not
         // refresh the editor lists on every frame: they are a playback state, not an edit.
         auto applyTimeline=[&](double frame,bool quiet=false){
             bool upToDate=quiet&&placementRevision==world.placements.revision(),moved=false,lit=false;
             auto lights=world.lights;
+            std::vector<std::pair<unsigned,std::array<float,3>>> bones; // applied last, so a track beats the 动作
             for(auto&t:timeline.tracks){
                 if(t.hidden)continue;auto v=timeline.sample(t,frame);if(!v)continue;auto&value=*v;
                 if(auto id=rme::anime::objectId(t.target)){
@@ -1293,6 +1329,7 @@ int wmain(int argc, wchar_t **argv)
                     for(int c=0;c<3;++c)l.color[size_t(c)]=std::clamp(value[size_t(3+c)],0.f,1.f);
                     l.intensity=std::max(0.f,value[6]);lit=true;
                 }
+                else if(auto bi=rme::anime::boneIndex(t.target)){bones.push_back({unsigned(*bi),{value[0],value[1],value[2]}});}
 #ifdef RME_HAS_MMD
                 else if(t.target.starts_with("morph:")&&mmdModel){int m=mmdModel->findMorph(t.target.substr(6));if(m>=0)mmdModel->setMorph(uint32_t(m),std::clamp(value[0],0.f,1.f));}
 #endif
@@ -1307,6 +1344,11 @@ int wmain(int argc, wchar_t **argv)
                 motionPlaying=false;
                 if(!motionClip.keys.empty()){motionTime=std::fmod(seconds,motionClip.duration);applyClip();}else motionTime=seconds;
                 mmdModel->seek(float(motionTime));
+            }
+            // 骨骼 tracks come after the 动作, so keying a bone on the timeline overrides the clip's.
+            if(mmdModel)for(auto&[bone,euler]:bones){
+                if(bone>=mmdModel->statistics().bones)continue;
+                try{setBoneEuler(bone,euler);}catch(const std::exception&e){std::cerr<<"[anime] bone "<<e.what()<<std::endl;}
             }
 #endif
         };
@@ -1367,6 +1409,22 @@ int wmain(int argc, wchar_t **argv)
 #else
                 throw std::runtime_error("此版本没有 MMD 支持");
 #endif
+            }else if(auto bi=rme::anime::boneIndex(target)){
+#ifdef RME_HAS_MMD
+                if(!mmdModel)throw std::runtime_error("骨骼关键帧需要先载入 MMD 模型");
+                auto names=mmdModel->boneNames();
+                if(size_t(*bi)>=names.size())throw std::invalid_argument("模型没有这根骨骼");
+                // F6 on the row repeats what the track already says there; the 动作 panel sends its own
+                // X/Y/Z, because a bone's rotation cannot be read back out of the model as euler angles.
+                if(given.empty()){int t=timeline.find(target);auto v=t<0?std::nullopt:timeline.sample(timeline.tracks[size_t(t)],frame);
+                    value=v?*v:std::vector<float>{0,0,0};}
+                else if(given.size()!=3)throw std::invalid_argument("骨骼关键帧需要 X、Y、Z 三个角度");
+                else for(double v:given)value.push_back(float(v));
+                for(float v:value)if(!(v>=-360&&v<=360))throw std::invalid_argument("骨骼旋转需要 -360–360 度");
+                name="骨骼 "+names[size_t(*bi)];
+#else
+                throw std::runtime_error("此版本没有 MMD 支持");
+#endif
             }else if(rme::anime::isCel(target))throw std::invalid_argument("赛璐璐层在画布上用「新画」或律表格子曝光");
             else throw std::invalid_argument("未知动画轨道："+target);
             auto track=timeline.ensure(target,name);auto ease=rme::anime::Ease::Linear;
@@ -1419,7 +1477,9 @@ int wmain(int argc, wchar_t **argv)
             if(!each){saveSequence(animeExport.folder/L"cels",toImage(rme::anime::compose(timeline,animeExport.next,cels.lookup(),w,h,{0,0,0,0})));return;}
             for(auto&layer:timeline.tracks){
                 if(!rme::anime::isCel(layer.target)||layer.hidden)continue;
-                auto alone=timeline;for(auto&t:alone.tracks)if(rme::anime::isCel(t.target)&&t.target!=layer.target)t.hidden=true;
+                // The layer itself goes out raw, so compositing it again elsewhere (After Effects)
+                // can apply its opacity and blend mode there.
+                auto alone=timeline;for(auto&t:alone.tracks)if(rme::anime::isCel(t.target)){if(t.target!=layer.target)t.hidden=true;else{t.opacity=1;t.blend=rme::anime::Blend::Normal;}}
                 saveSequence(animeExport.folder/std::filesystem::u8path("layer_"+rme::anime::celLayer(layer.target)),toImage(rme::anime::compose(alone,animeExport.next,cels.lookup(),w,h,{0,0,0,0})));
             }
         };
@@ -1481,6 +1541,7 @@ int wmain(int argc, wchar_t **argv)
             case A::AnimeKey:return "动画关键帧";case A::AnimeDeleteKey:return "删除动画关键帧";case A::AnimeMoveKey:return "移动关键帧";case A::AnimeEase:return "补间缓动";
             case A::AnimeTrack:return "动画轨道";case A::AnimeSettings:return "时间轴设置";case A::AnimeStyle:return "动漫渲染";case A::AnimeOptions:return "动画选项";
             case A::AnimeMode2D:return "2D 作画模式";case A::AnimeLook:return "动漫风格 / 撮影";case A::AnimeExpose:return "律表曝光";case A::AnimeLayer:return "新建赛璐璐层";
+            case A::AnimeMaterial:return a.extra=="clear"?"清除物件色指定":"物件色指定";
             case A::AnimeMorph:return a.second!=0?"表情关键帧":nullptr;default:return nullptr;}};
         auto animeAction=[&](const rme::gui::Action&action)->bool{
             using A=rme::gui::ActionType;
@@ -1508,6 +1569,10 @@ int wmain(int argc, wchar_t **argv)
                 else if(action.extra=="up"){if(i==0)throw std::invalid_argument("已经在最上层");std::swap(timeline.tracks[i],timeline.tracks[i-1]);}
                 else if(action.extra=="down"){if(i+1>=timeline.tracks.size())throw std::invalid_argument("已经在最下层");std::swap(timeline.tracks[i],timeline.tracks[i+1]);}
                 else if(action.extra.size()==3&&action.extra.starts_with("on")&&action.extra[2]>='0'&&action.extra[2]<='4'){if(t.locked)throw std::runtime_error("轨道已锁定");t.onN=action.extra[2]-'0';animeShown=-1;}
+                else if(action.extra.starts_with("blend")){if(t.locked)throw std::runtime_error("轨道已锁定");if(!rme::anime::isCel(t.target))throw std::invalid_argument("合成模式只用于赛璐璐层");
+                    auto n=action.extra.substr(5);if(n.size()!=1||n[0]<'0'||n[0]>='0'+char(rme::anime::blendCount))throw std::invalid_argument("未知合成模式");t.blend=rme::anime::Blend(n[0]-'0');celOverlayKey.clear();}
+                else if(action.extra.starts_with("alpha")){if(t.locked)throw std::runtime_error("轨道已锁定");if(!rme::anime::isCel(t.target))throw std::invalid_argument("不透明度只用于赛璐璐层");
+                    int percent=whole(std::stod(action.extra.substr(5)),"不透明度",0,100);t.opacity=float(percent)/100;celOverlayKey.clear();}
                 else if(action.extra=="bake"){if(t.locked)throw std::runtime_error("轨道已锁定");if(rme::anime::isCel(t.target))throw std::invalid_argument("赛璐璐层本来就是定格的原画");
                     int step=std::max(2,timeline.exposure(t));auto n=timeline.bake(i,step);gui->feedback("已转为每 "+std::to_string(step)+" 帧一张的定格关键帧（含原关键帧与动作极点），共 "+std::to_string(n)+" 个");}
                 else throw std::invalid_argument("未知轨道操作");edited("track "+action.extra);applyTimeline(animeFrame);break;}
@@ -1536,6 +1601,32 @@ int wmain(int argc, wchar_t **argv)
                 try{next.validate();}catch(const std::exception&e){throw std::invalid_argument(std::string("动漫风格数值超出范围：")+e.what());}
                 timeline=std::move(next);applyAnimeStyle();
                 edited("look glow="+std::to_string(timeline.render.glow)+" layers="+std::to_string(timeline.exportLayers)+" over3d="+std::to_string(timeline.celsOver3d));break;}
+            case A::AnimeMaterial:{
+                if(world.placements.selected().empty())throw std::runtime_error("请先在场景里选择要设色指定的物件");
+                bool clear=action.extra=="clear";
+                if(!clear&&(action.extra!="apply"||action.values.size()!=8))throw std::invalid_argument("色指定不完整");
+                auto before=world.placements;int changed=0;
+                try{
+                    for(auto id:world.placements.selected()){
+                        auto o=world.placements.object(id);
+                        if(o.kind!="model")throw std::runtime_error("色指定仅适用于静态模型");
+                        rme::editor::Material m=o.material.value_or(rme::editor::Material{});
+                        auto&v=action.values;
+                        if(clear){m.toon=false;m.inked=false;}
+                        else {m.toon=m.inked=true;m.shadow={float(v[0]),float(v[1]),float(v[2])};m.threshold=float(v[3]);
+                            m.highlight=float(v[4]);m.ink={float(v[5]),float(v[6]),float(v[7])};}
+                        m.validate();
+                        // Clearing the 色指定 of an object that had no material override of its own
+                        // leaves it with none, rather than with a default one.
+                        if(m==rme::editor::Material{})o.material.reset();else o.material=m;
+                        world.placements.replace(id,std::move(o));++changed;
+                    }
+                    world.syncPlacements();
+                }catch(...){world.placements=std::move(before);world.syncPlacements();throw;}
+                projectDirty=true;refreshEditor();applyAnimeStyle();
+                gui->feedback(clear?"所选物件改回项目的色指定，共 "+std::to_string(changed)+" 个"
+                                   :"所选物件用上这套色指定，共 "+std::to_string(changed)+" 个");
+                std::cout<<"[anime-material] "<<action.extra<<" objects="<<changed<<" palette="<<world.inkColors.size()<<std::endl;break;}
             case A::AnimeMode2D:{
                 timeline.mode2d=action.value!=0;animePlaying=false;
                 // A fresh 2D sheet starts with the usual layers: A and B cels over the background.
@@ -2709,7 +2800,7 @@ int wmain(int argc, wchar_t **argv)
             if(animeMode&&!timeline.mode2d&&timeline.celsOver3d&&!playing&&w&&h&&!(animeExport.active&&timeline.exportLayers&&animeExport.layer>0)&&hasCels()){
                 auto cam=rme::anime::camera2d(timeline,animeFrame);
                 std::string key=std::to_string(w)+'x'+std::to_string(h)+'/'+std::to_string(cels.revision())+'/'+std::to_string(cam.x)+','+std::to_string(cam.y)+','+std::to_string(cam.zoom)+','+std::to_string(cam.rotation);
-                for(auto&t:timeline.tracks)if(rme::anime::isCel(t.target)&&!t.hidden)key+='/'+t.target+'='+std::to_string(rme::anime::exposedDrawing(timeline,rme::anime::celLayer(t.target),animeFrame));
+                for(auto&t:timeline.tracks)if(rme::anime::isCel(t.target)&&!t.hidden)key+='/'+t.target+'='+std::to_string(rme::anime::exposedDrawing(timeline,rme::anime::celLayer(t.target),animeFrame))+'*'+std::to_string(t.opacity)+rme::anime::blendName(t.blend);
                 if(key!=celOverlayKey){
                     auto image=rme::anime::compose(timeline,animeFrame,cels.lookup(),int(w),int(h),{0,0,0,0});
                     auto texture=d->createTexture({w,h,1,1,Format::RGBA8,TextureUsage::Sampled,"cel layer over 3D"},std::as_bytes(std::span(image.rgba)));

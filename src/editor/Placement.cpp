@@ -307,13 +307,20 @@ void writeObject(std::ostream &f, const Object &o) {
     << o.localBounds.mn.x << ' ' << o.localBounds.mn.y << ' '
     << o.localBounds.mn.z << ' ' << o.localBounds.mx.x << ' '
     << o.localBounds.mx.y << ' ' << o.localBounds.mx.z << '\n'
-    << bool(o.material);
+    // 0 no material, 1 a plain one, 2 one that also carries its own RollingAnime 色指定.
+    // Projects that set no 色指定 still write 1, so older builds keep reading them.
+    << (o.material ? (o.material->anime() ? 2 : 1) : 0);
   if (o.material) {
     auto &m = *o.material;
     for (float v : m.color)
       f << ' ' << v;
     f << ' ' << m.metallic << ' ' << m.roughness << ' '
       << std::quoted(m.texture);
+    if (m.anime()) {
+      f << ' ' << m.toon << ' ' << m.shadow[0] << ' ' << m.shadow[1] << ' '
+        << m.shadow[2] << ' ' << m.threshold << ' ' << m.highlight << ' '
+        << m.inked << ' ' << m.ink[0] << ' ' << m.ink[1] << ' ' << m.ink[2];
+    }
   }
   f << '\n';
   for (float v : o.emitter)
@@ -331,7 +338,7 @@ void writeObject(std::ostream &f, const Object &o) {
 Object readObject(std::istream &f, unsigned version) {
   Object o;
   auto &t = o.placement;
-  bool material = false;
+  int material = 0;
   require(bool(f >> std::quoted(o.kind) >> std::quoted(o.name) >>
                std::quoted(o.source) >> std::quoted(o.motion) >> t.position.x >>
                t.position.y >> t.position.z >> t.yaw >> t.scale >>
@@ -339,11 +346,17 @@ Object readObject(std::istream &f, unsigned version) {
                o.localBounds.mx.x >> o.localBounds.mx.y >> o.localBounds.mx.z >>
                material),
           "对象记录损坏");
+  require(material >= 0 && material <= 2, "对象材质记录无法识别");
   if (material) {
     Material m;
     require(bool(f >> m.color[0] >> m.color[1] >> m.color[2] >> m.color[3] >>
                  m.metallic >> m.roughness >> std::quoted(m.texture)),
             "对象材质损坏");
+    if (material == 2)
+      require(bool(f >> m.toon >> m.shadow[0] >> m.shadow[1] >> m.shadow[2] >>
+                   m.threshold >> m.highlight >> m.inked >> m.ink[0] >>
+                   m.ink[1] >> m.ink[2]),
+              "对象色指定损坏");
     o.material = m;
   }
   require(

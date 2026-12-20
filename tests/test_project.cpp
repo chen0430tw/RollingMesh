@@ -63,6 +63,14 @@ int main() {
     o.import = import;
     Material material;
     material.color = {.7f, .2f, .3f, 1};
+    // RollingAnime 色指定 of this object alone: its own 影色, 明暗交界, 高光 and 線色.
+    material.toon = true;
+    material.shadow = {.5f, .45f, .7f};
+    material.threshold = .12f;
+    material.highlight = .4f;
+    material.inked = true;
+    material.ink = {.1f, .05f, .2f};
+    material.validate();
     o.material = material;
     doc.objects.push_back(o);
     Object m = o;
@@ -122,6 +130,8 @@ int main() {
     check(loaded.objects[0].import && loaded.objects[0].import->fit == 3 &&
               loaded.objects[0].material->color == material.color,
           "scene import settings and material overrides persist");
+    check(*loaded.objects[0].material == material && loaded.objects[0].material->anime(),
+          "per-object 色指定 persists");
     check(loaded.clip.keys.size() == 2 &&
               loaded.clip.sample(.5)[0].euler[1] == 22.5f &&
               loaded.motionTime == .5 && !loaded.motionPlaying,

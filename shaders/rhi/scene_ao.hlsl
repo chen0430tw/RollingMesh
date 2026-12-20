@@ -10,6 +10,9 @@ ConstantBuffer<Constants> pc:register(b0);
 Texture2D<float4> source:register(t0);Texture2D<float4> auxiliary:register(t1);SamplerState pointSampler:register(s8);
 #ifdef AO_COMPOSITE
 Texture2D<float4> sceneDepth:register(t2);
+// RollingAnime: line colours of the materials that bring their own (色指定表). rgb is the
+// colour, a > .5 marks a slot in use; the scene writes its slot into the picture's alpha.
+cbuffer InkPalette:register(b3){float4 inkSlots[8];}
 #endif
 struct Output{float4 pos:SV_Position;float2 uv:TEXCOORD0;};
 Output VSMain(uint id:SV_VertexID){Output o;o.uv=float2((id<<1)&2,id&2);o.pos=float4(o.uv*float2(2,-2)+float2(-1,1),0,1);return o;}
@@ -24,7 +27,10 @@ float4 PSMain(Output v):SV_Target{
  // RollingAnime ink lines: eye.w = line width in pixels (0 = off). Silhouettes where a
  // neighbour lies much further away, creases where the depth bends sharply. 線の強弱: nearer
  // surfaces get wider lines (taper) and big depth steps (outer contours) a second, wider ring.
- float ink=0;float3 lineColor=lerp(pc.ink.rgb,color*.25,pc.ink.w);
+ float ink=0;float3 ownInk=pc.ink.rgb;
+ {uint slot=(uint)round((1-source.SampleLevel(pointSampler,v.uv,0).a)*255);
+  if(slot>=1&&slot<=8&&inkSlots[slot-1].a>.5)ownInk=inkSlots[slot-1].rgb;}
+ float3 lineColor=lerp(ownInk,color*.25,pc.ink.w);
  if(pc.eye.w>0&&!sky){
   float center=length(reconstruct(v.uv,centerDepth)-pc.eye.xyz);
   float closeness=lerp(1,clamp(pc.stroke.y/max(center,1e-3),.4,1.8),pc.stroke.x);

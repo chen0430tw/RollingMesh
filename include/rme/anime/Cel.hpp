@@ -48,6 +48,41 @@ size_t fill(Image &, int x, int y, Color, const FillOptions & = {});
 // The colour under (x, y), or transparent outside.
 Color pick(const Image &, int x, int y);
 
+// A selection on a drawing (選択範囲): a box, with optional per-pixel coverage inside it for
+// a lasso or a wand. Coverage is antialiased, so a rotated cut-out keeps a soft edge.
+struct Selection {
+  int x = 0, y = 0, width = 0, height = 0;
+  std::vector<uint8_t> mask; // width*height, row major; empty means the whole box
+  bool empty() const { return width <= 0 || height <= 0; }
+  uint8_t at(int px, int py) const; // coverage of the pixel in image coordinates, 0 outside
+};
+// Rectangle, clipped to the image.
+Selection rectSelection(const Image &, int x, int y, int width, int height);
+// Lasso (なげなわ): the closed polygon, filled by the even-odd rule and antialiased.
+Selection lassoSelection(const Image &, const std::vector<StrokePoint> &polygon);
+// Magic wand: everything the paint bucket would reach from (x, y), lines included as its edge.
+Selection wandSelection(const Image &, int x, int y, const FillOptions & = {});
+
+// Move, scale and turn a selection, around the centre of its box.
+struct Transform {
+  float dx = 0, dy = 0; // in image pixels
+  float scale = 1;
+  float rotation = 0; // degrees
+};
+// The selected pixels as an image of their own (the selection's box). `erase` also takes them
+// out of the source, leaving transparent paper behind.
+Image cutSelection(Image &, const Selection &, bool erase);
+// 選択範囲の変形: lifts the selection out and lays it back transformed. The pixels it leaves
+// show through, so moving a cel part does not smear it. False when nothing is selected.
+bool transformSelection(Image &, const Selection &, const Transform &);
+
+// 自動中割: a drawing between a and b (t = 0 is a, 1 is b), the same size as both. The drawn
+// pixels of each become a signed distance field; the fields are mixed and re-inked, so lines
+// travel across the paper instead of fading through one another, and each pixel takes the
+// colour of the nearest drawn pixel of either drawing. Meant as a first 中割り for the
+// animator to correct, not a finished drawing.
+Image inbetween(const Image &a, const Image &b, float t);
+
 struct Camera2D {
   float x = 0, y = 0, zoom = 1, rotation = 0; // pan in paper pixels, rotation in degrees
 };
@@ -55,10 +90,13 @@ Camera2D camera2d(const Timeline &, double frame);
 
 // Drawing lookup: the image of drawing `number` of `layer`, or nullptr.
 using Drawings = std::function<const Image *(const std::string &layer, int number)>;
-// Final frame (撮影): cel layers of the timeline at frame, the first track on top, seen
-// through the 2D camera, at width x height. Paper colour shows where no cel covers.
+// Final frame (撮影): cel layers of the timeline at frame, the first track on top, each laid
+// on the ones under it with its own opacity and blend mode, seen through the 2D camera, at
+// width x height. Paper colour shows where no cel covers.
+// `camera` false ignores the 2D camera and lays the paper straight over the output (the
+// drawing desk); `skipLayer`, when given, leaves that one layer out (it is drawn live).
 Image compose(const Timeline &, double frame, const Drawings &, int width, int height,
-              Color paper = {255, 255, 255, 255});
+              Color paper = {255, 255, 255, 255}, bool camera = true, const std::string *skipLayer = nullptr);
 // Drawing number shown on layer at frame (0 = none).
 int exposedDrawing(const Timeline &, const std::string &layer, double frame);
 // Previous / next different drawing exposed on the layer around frame (light table).
@@ -67,4 +105,6 @@ int neighbourDrawing(const Timeline &, const std::string &layer, double frame, i
 Image tinted(const Image &, Color tint, float opacity);
 // src over dst, both the same size.
 void over(Image &dst, const Image &src);
+// The same with a layer's blend mode and opacity (0..1).
+void overBlend(Image &dst, const Image &src, Blend, float opacity = 1);
 } // namespace rme::anime
