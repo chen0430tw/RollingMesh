@@ -21,6 +21,9 @@ enum CanvasControl : unsigned {
   CvEraser,
   CvFill,
   CvPicker,
+  CvSelect,      // rectangle selection (選択範囲)
+  CvLasso,
+  CvWand,
   CvColor,      // palette combo
   CvCustomColor,
   CvSize,
@@ -42,6 +45,13 @@ enum CanvasControl : unsigned {
   CvInfo,
   CvNumber,     // drawing number to expose
   CvExpose,
+  CvMoveX,      // transform of the selection
+  CvMoveY,
+  CvScale,
+  CvRotate,
+  CvApplyTransform,
+  CvDeselect,
+  CvInbetween,  // 自動中割 between the drawings around this frame
   CvLabelFirst = 140
 };
 // Messages for automated checks: paper → client mapping and the active drawing.
@@ -49,6 +59,7 @@ constexpr UINT CanvasPaperOrigin = WM_APP + 40; // returns MAKELONG(left, top) o
 constexpr UINT CanvasPaperScale = WM_APP + 41;  // returns client pixels per paper pixel × 10000
 constexpr UINT CanvasSetColor = WM_APP + 42;    // lParam = 0x00BBGGRR (opaque)
 constexpr UINT CanvasProbe = WM_APP + 43;       // wParam, lParam = paper x, y: RGBA of the active drawing (A in the top byte)
+constexpr UINT CanvasSelection = WM_APP + 44;   // returns the selection box as MAKELONG(width, height), 0 when none
 
 class CelCanvas {
 public:
@@ -72,7 +83,7 @@ public:
   const std::string &layer() const { return layer_; }
 
 private:
-  enum class Tool { Pen, Eraser, Fill, Picker };
+  enum class Tool { Pen, Eraser, Fill, Picker, Select, Lasso, Wand };
   struct Dib {
     HBITMAP bitmap = nullptr;
     void *bits = nullptr;
@@ -97,6 +108,11 @@ private:
   void extend(float x, float y, float pressure);
   void finish();
   void click(float x, float y);
+  // Selection (選択範囲): marquee, lasso and wand, then move / scale / turn what is inside.
+  void select(anime::Selection);
+  void applyTransform();
+  void clearSelected();
+  void autoInbetween(); // 自動中割 from the drawings before and after this frame
   void snapshot(const std::string &layer, int number, const wchar_t *label);
   void expose(int number);
   anime::Color color() const;
@@ -107,6 +123,8 @@ private:
   // Premultiplied BGRA copies of images for fast scaled drawing.
   void upload(Dib &, const anime::Image &, std::optional<RECT> dirty = std::nullopt);
   void release(Dib &);
+  // Key of what the composed pile shows; empty when no layer needs composing.
+  std::string stackKey() const;
   std::vector<anime::StrokePoint> tapered(const std::vector<anime::StrokePoint> &) const;
   std::wstring fieldText(unsigned id) const;
   double field(unsigned id, const wchar_t *what) const;
@@ -127,6 +145,16 @@ private:
   anime::StrokePoint lastRaw_; // where the pen really is (the stabilized line trails it)
   anime::Image strokeLayer_; // live preview of the stroke being drawn
   Dib strokeDib_, currentDib_;
+  // Whole cel pile composed on the CPU, for layers whose blend mode GDI cannot draw.
+  // Rebuilt when stackKey_ changes; while the pen is down the layers are drawn one by one
+  // instead, so a stroke stays responsive (blend modes then show as plain stacking).
+  Dib stackDib_;
+  std::string stackKey_;
+  anime::Selection selection_;
+  Dib selectionDib_; // the edge of the selection, drawn over the paper
+  bool selecting_ = false;
+  float selX_ = 0, selY_ = 0;                 // where a marquee drag started, in paper pixels
+  std::vector<anime::StrokePoint> lasso_;
   std::map<std::pair<std::string, int>, Dib> dibs_; // uploaded drawings
   std::map<std::pair<std::string, int>, size_t> uploaded_; // change counter seen when uploaded
   std::map<std::pair<std::string, int>, size_t> changes_;

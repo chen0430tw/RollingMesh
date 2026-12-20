@@ -147,6 +147,39 @@ int main() {
                              "paper 1920 1080 0\ntracks 1\n\"cam\" \"camera\" 0 0 1\n 0 linear 0 0 0 0 0 5 1\n");
     check(old.tracks.size() == 1 && old.tracks[0].onN == 0 && !old.exportLayers && near(old.render.threshold, .05f),
           "version 2 still reads");
+    // Version 3 files (no layer opacity or blend mode) read as plain, fully opaque layers.
+    auto v3 = parseTimeline("rmetimeline 3\nfps 24 frames 10 on 1\nrender 1 1 1.5\nonion 0 2 2 3\nexport 0 0\n"
+                            "paper 1920 1080 1\nshade .6 .5 .7 .05 0\nink 0 0 0 .25 .5 1\n"
+                            "photo 0 0 0 1 .7 .5 0\nlayers 0 0\ntracks 1\n\"A\" \"cel:A\" 0 0 2 1\n 0 hold 3\n");
+    check(v3.tracks.size() == 1 && v3.tracks[0].onN == 2 && near(v3.tracks[0].opacity, 1) &&
+              v3.tracks[0].blend == Blend::Normal,
+          "version 3 still reads");
+    check(!blendFromName("glow") && blendFromName("screen") == Blend::Screen &&
+              std::string(blendName(Blend::Multiply)) == "multiply",
+          "blend mode names");
+    // Per-bone tracks: three angles, and the number has to be a plain index.
+    check(valueWidth("bone:0") == 3 && valueWidth("bone:12") == 3 && valueWidth("bone:") == 0 &&
+              valueWidth("bone:x") == 0 && valueWidth("light:2") == 7 && valueWidth("light:") == 0,
+          "bone and light track widths");
+    check(boneTarget(7) == "bone:7" && boneIndex("bone:7") == 7 && !boneIndex("bone:-1") && !boneIndex("bonefoo") &&
+              !boneIndex("bone:123456") && lightIndex("light:3") == 3,
+          "bone target names");
+    auto bone = k.ensure("bone:4", "骨骼 右腕");
+    k.put(bone, {0, Ease::Linear, {0, 0, 0}});
+    k.put(bone, {12, Ease::EaseInOut, {30, -15, 5}});
+    k.validate();
+    auto posed = parseTimeline(timelineText(k));
+    auto *row = &posed.tracks[size_t(posed.find("bone:4"))];
+    check(row->name == "骨骼 右腕" && row->keys.size() == 2, "bone track round trips");
+    auto mid = posed.sample(*row, 6);
+    check(mid && mid->size() == 3 && near((*mid)[0], 15) && near((*mid)[1], -7.5f) && near((*mid)[2], 2.5f),
+          "bone rotation eases between its keys");
+    k.tracks[bone].keys[1].value = {30, -15};
+    check(throws([&] { k.validate(); }), "bone key with two angles rejected");
+    k.tracks[bone].keys[1].value = {30, -15, 5};
+    k.tracks[cam2].opacity = 2;
+    check(throws([&] { k.validate(); }), "layer opacity out of range rejected");
+    k.tracks[cam2].opacity = 1;
     k.render.glow = 9;
     check(throws([&] { k.validate(); }), "glow out of range rejected");
   }

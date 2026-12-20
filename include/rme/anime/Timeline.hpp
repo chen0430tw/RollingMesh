@@ -19,6 +19,14 @@ const char *easeName(Ease);
 std::optional<Ease> easeFromName(std::string_view);
 float ease(Ease, float t);
 
+// How a 2D cel layer sits on the layers under it (レイヤー合成). Normal is the plain cel pile;
+// the others are the 撮影 modes: Add for 透過光 and flares, Screen for haze and soft light,
+// Multiply for shadows and 影ベタ laid over the picture.
+enum class Blend : uint8_t { Normal, Add, Screen, Multiply };
+constexpr size_t blendCount = 4;
+const char *blendName(Blend);
+std::optional<Blend> blendFromName(std::string_view);
+
 struct Key {
   int frame = 0;
   Ease ease = Ease::Linear;
@@ -28,6 +36,8 @@ struct Key {
 //   "object:<id>"   placed object: x y z yaw(deg) scale
 //   "camera"        view: target x y z, yaw, pitch, distance, fov (radians)
 //   "morph:<name>"  expression of the MMD model: weight 0..1
+//   "bone:<n>"      bone n of the MMD model (0-based): local rotation x y z in degrees, added
+//                   on top of the motion, as the 动作 panel's keys are
 //   "light:<n>"     scene light n (0-based): x y z (direction when directional), r g b, intensity
 //   "cel:<layer>"   2D cel layer: drawing number exposed (0 = blank); always held, never tweened
 //   "camera2d"      2D camera work: pan x, pan y (paper pixels), zoom, rotation (degrees)
@@ -36,12 +46,17 @@ struct Track {
   std::string name, target;
   bool hidden = false, locked = false;
   int onN = 0; // own exposure (1..4: on 1s..4s); 0 follows the timeline
+  // 2D cel layers only: how the layer is laid over the ones under it.
+  float opacity = 1; // 0..1
+  Blend blend = Blend::Normal;
   std::vector<Key> keys; // ascending frames, at most one per frame
 };
 size_t valueWidth(std::string_view target);
 std::string objectTarget(uint64_t id);
 std::optional<uint64_t> objectId(std::string_view target);
 std::optional<int> lightIndex(std::string_view target);
+std::string boneTarget(unsigned bone);
+std::optional<int> boneIndex(std::string_view target);
 bool isCel(std::string_view target);
 std::string celLayer(std::string_view target); // name after "cel:"
 

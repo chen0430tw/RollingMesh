@@ -18,6 +18,7 @@ void require(bool ok, const char *what) {
     throw std::invalid_argument(what);
 }
 const char *const easeNames[]{"hold", "linear", "in", "out", "inout", "tame", "tsume"};
+const char *const blendNames[]{"normal", "add", "screen", "multiply"};
 bool unit(float x) { return std::isfinite(x) && x >= 0 && x <= 1; }
 } // namespace
 
@@ -26,6 +27,13 @@ std::optional<Ease> easeFromName(std::string_view n) {
   for (size_t i = 0; i < easeCount; ++i)
     if (n == easeNames[i])
       return Ease(i);
+  return std::nullopt;
+}
+const char *blendName(Blend b) { return blendNames[std::min<size_t>(size_t(b), blendCount - 1)]; }
+std::optional<Blend> blendFromName(std::string_view n) {
+  for (size_t i = 0; i < blendCount; ++i)
+    if (n == blendNames[i])
+      return Blend(i);
   return std::nullopt;
 }
 float ease(Ease e, float t) {
@@ -51,6 +59,8 @@ size_t valueWidth(std::string_view target) {
     return 1;
   if (lightIndex(target))
     return 7;
+  if (boneIndex(target))
+    return 3;
   if (isCel(target))
     return 1;
   if (target == "camera2d")
@@ -59,17 +69,23 @@ size_t valueWidth(std::string_view target) {
     return 3;
   return 0;
 }
-std::optional<int> lightIndex(std::string_view target) {
-  if (!target.starts_with("light:") || target.size() == 6 || target.size() > 10)
+namespace {
+// "<prefix>:<digits>" as a number, within a sane width.
+std::optional<int> numbered(std::string_view target, std::string_view prefix, size_t digits) {
+  if (!target.starts_with(prefix) || target.size() == prefix.size() || target.size() > prefix.size() + digits)
     return std::nullopt;
   int n = 0;
-  for (char c : target.substr(6)) {
+  for (char c : target.substr(prefix.size())) {
     if (c < '0' || c > '9')
       return std::nullopt;
     n = n * 10 + (c - '0');
   }
   return n;
 }
+} // namespace
+std::optional<int> lightIndex(std::string_view target) { return numbered(target, "light:", 4); }
+std::string boneTarget(unsigned bone) { return "bone:" + std::to_string(bone); }
+std::optional<int> boneIndex(std::string_view target) { return numbered(target, "bone:", 5); }
 bool isCel(std::string_view target) { return target.starts_with("cel:") && target.size() > 4; }
 std::string celLayer(std::string_view target) { return isCel(target) ? std::string(target.substr(4)) : std::string(); }
 std::string objectTarget(uint64_t id) { return "object:" + std::to_string(id); }
@@ -261,6 +277,8 @@ void Timeline::validate() const {
     require(valueWidth(t.target) > 0, "unknown animation target");
     require(seen.insert(t.target).second, "two tracks animate the same target");
     require(t.onN >= 0 && t.onN <= 4, "track exposure must be on 1s..4s (0 = the timeline's)");
+    require(unit(t.opacity), "layer opacity must be 0..1");
+    require(size_t(t.blend) < blendCount, "unknown layer blend mode");
     for (size_t i = 0; i < t.keys.size(); ++i) {
       auto &k = t.keys[i];
       require(k.frame >= 0 && k.frame < frames, "key frame outside the timeline");
@@ -280,7 +298,7 @@ Timeline parseTimeline(const std::string &text) {
   std::istringstream f(text);
   std::string magic;
   int version = 0;
-  require(bool(f >> magic >> version) && magic == "rmetimeline" && version >= 1 && version <= 3,
+  require(bool(f >> magic >> version) && magic == "rmetimeline" && version >= 1 && version <= 4,
           "not a RollingAnime timeline");
   Timeline t;
   std::string word;
@@ -320,9 +338,16 @@ Timeline parseTimeline(const std::string &text) {
     Track track;
     int hidden = 0, locked = 0;
     size_t keys = 0;
+    std::string blend;
     require(bool(f >> std::quoted(track.name) >> std::quoted(track.target) >> hidden >> locked) &&
-                (version < 3 || bool(f >> track.onN)) && bool(f >> keys) && keys <= 100000,
+                (version < 3 || bool(f >> track.onN)) &&
+                (version < 4 || bool(f >> track.opacity >> blend)) && bool(f >> keys) && keys <= 100000,
             "track damaged");
+    if (version >= 4) {
+      auto parsed = blendFromName(blend);
+      require(bool(parsed), "unknown layer blend mode");
+      track.blend = *parsed;
+    }
     track.hidden = hidden != 0;
     track.locked = locked != 0;
     auto width = valueWidth(track.target);
@@ -346,7 +371,7 @@ Timeline parseTimeline(const std::string &text) {
 std::string timelineText(const Timeline &t) {
   t.validate();
   std::ostringstream f;
-  f << "rmetimeline 3\n"
+  f << "rmetimeline 4\n"
     << "fps " << t.fps << " frames " << t.frames << " on " << t.onN << '\n'
     << "render " << int(t.render.toon) << ' ' << int(t.render.outline) << ' ' << t.render.outlineWidth << '\n'
     << "onion " << int(t.onion.enabled) << ' ' << t.onion.before << ' ' << t.onion.after << ' ' << t.onion.spacing
@@ -365,7 +390,8 @@ std::string timelineText(const Timeline &t) {
     << "tracks " << t.tracks.size() << '\n';
   for (auto &track : t.tracks) {
     f << std::quoted(track.name) << ' ' << std::quoted(track.target) << ' ' << int(track.hidden) << ' '
-      << int(track.locked) << ' ' << track.onN << ' ' << track.keys.size() << '\n';
+      << int(track.locked) << ' ' << track.onN << ' ' << track.opacity << ' ' << blendName(track.blend) << ' '
+      << track.keys.size() << '\n';
     for (auto &k : track.keys) {
       f << ' ' << k.frame << ' ' << easeName(k.ease);
       for (float v : k.value)

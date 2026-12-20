@@ -7,15 +7,25 @@
 
 namespace rme::anime {
 namespace {
-// Straight-alpha "src over dst" for one pixel; coverage scales the source alpha.
-void blend(uint8_t *d, const uint8_t *s, float coverage = 1) {
+// Straight-alpha "src over dst" for one pixel in the given blend mode; coverage scales the
+// source alpha. The blend is the usual compositing model: the mode only acts where the
+// backdrop is there, so a cel over bare paper keeps its own colour at the edges.
+void blend(uint8_t *d, const uint8_t *s, float coverage = 1, Blend mode = Blend::Normal) {
   float sa = s[3] / 255.f * coverage;
   if (sa <= 0)
     return;
   float da = d[3] / 255.f, oa = sa + da * (1 - sa);
   for (int c = 0; c < 3; ++c) {
-    float v = (s[c] * sa + d[c] * da * (1 - sa)) / std::max(oa, 1e-6f);
-    d[c] = uint8_t(std::clamp(v + .5f, 0.f, 255.f));
+    float cs = s[c] / 255.f, cd = d[c] / 255.f, b = cs;
+    switch (mode) {
+    case Blend::Add: b = std::min(1.f, cd + cs); break;
+    case Blend::Screen: b = cd + cs - cd * cs; break;
+    case Blend::Multiply: b = cd * cs; break;
+    case Blend::Normal: break;
+    }
+    float src = cs + (b - cs) * da;
+    float v = (src * sa + cd * da * (1 - sa)) / std::max(oa, 1e-6f);
+    d[c] = uint8_t(std::clamp(v * 255 + .5f, 0.f, 255.f));
   }
   d[3] = uint8_t(std::clamp(oa * 255 + .5f, 0.f, 255.f));
 }
@@ -58,8 +68,8 @@ bool sample(const Image &img, float x, float y, float out[4]) {
   out[3] = acc[3] * 255;
   return true;
 }
-void blit(Image &out, const Image &src, const Affine &m) {
-  if (src.empty())
+void blit(Image &out, const Image &src, const Affine &m, Blend mode = Blend::Normal, float opacity = 1) {
+  if (src.empty() || !(opacity > 0))
     return;
   for (int y = 0; y < out.height; ++y)
     for (int x = 0; x < out.width; ++x) {
@@ -71,7 +81,7 @@ void blit(Image &out, const Image &src, const Affine &m) {
         continue;
       uint8_t s[4]{uint8_t(c[0] + .5f), uint8_t(c[1] + .5f), uint8_t(c[2] + .5f),
                    uint8_t(std::min(255.f, c[3] + .5f))};
-      blend(out.at(x, y), s);
+      blend(out.at(x, y), s, opacity, mode);
     }
 }
 } // namespace
@@ -283,6 +293,293 @@ size_t fill(Image &img, int sx, int sy, Color color, const FillOptions &o) {
   return count;
 }
 
+uint8_t Selection::at(int px, int py) const {
+  px -= x;
+  py -= y;
+  if (px < 0 || py < 0 || px >= width || py >= height)
+    return 0;
+  return mask.empty() ? 255 : mask[size_t(py) * width + px];
+}
+
+Selection rectSelection(const Image &img, int x, int y, int width, int height) {
+  if (width < 0) {
+    x += width;
+    width = -width;
+  }
+  if (height < 0) {
+    y += height;
+    height = -height;
+  }
+  int x0 = std::max(0, x), y0 = std::max(0, y);
+  int x1 = std::min(img.width, x + width), y1 = std::min(img.height, y + height);
+  Selection s;
+  s.x = x0;
+  s.y = y0;
+  s.width = std::max(0, x1 - x0);
+  s.height = std::max(0, y1 - y0);
+  return s;
+}
+
+Selection lassoSelection(const Image &img, const std::vector<StrokePoint> &polygon) {
+  Selection s;
+  if (polygon.size() < 3 || img.empty())
+    return s;
+  float x0 = polygon[0].x, x1 = x0, y0 = polygon[0].y, y1 = y0;
+  for (auto &p : polygon) {
+    x0 = std::min(x0, p.x);
+    x1 = std::max(x1, p.x);
+    y0 = std::min(y0, p.y);
+    y1 = std::max(y1, p.y);
+  }
+  s.x = std::max(0, int(std::floor(x0)));
+  s.y = std::max(0, int(std::floor(y0)));
+  s.width = std::min(img.width, int(std::ceil(x1)) + 1) - s.x;
+  s.height = std::min(img.height, int(std::ceil(y1)) + 1) - s.y;
+  if (s.width <= 0 || s.height <= 0) {
+    s.width = s.height = 0;
+    return s;
+  }
+  // Even-odd rule on a 2x2 grid inside each pixel, which antialiases the lasso's edge.
+  constexpr int sub = 2;
+  s.mask.assign(size_t(s.width) * s.height, 0);
+  for (int py = 0; py < s.height; ++py)
+    for (int px = 0; px < s.width; ++px) {
+      int hits = 0;
+      for (int jy = 0; jy < sub; ++jy)
+        for (int jx = 0; jx < sub; ++jx) {
+          float sx = s.x + px + (jx + .5f) / sub, sy = s.y + py + (jy + .5f) / sub;
+          bool in = false;
+          for (size_t i = 0, j = polygon.size() - 1; i < polygon.size(); j = i++) {
+            auto &p = polygon[i], &q = polygon[j];
+            if ((p.y > sy) != (q.y > sy) && sx < (q.x - p.x) * (sy - p.y) / (q.y - p.y) + p.x)
+              in = !in;
+          }
+          hits += in;
+        }
+      s.mask[size_t(py) * s.width + px] = uint8_t(hits * 255 / (sub * sub));
+    }
+  return s;
+}
+
+Selection wandSelection(const Image &img, int x, int y, const FillOptions &o) {
+  Selection s;
+  if (img.empty())
+    return s;
+  // The paint bucket decides what belongs together; painting a scratch copy marks it.
+  Image probe = img;
+  const Color marker{1, 2, 3, 255};
+  if (!fill(probe, x, y, marker, o))
+    return s;
+  int x0 = img.width, y0 = img.height, x1 = -1, y1 = -1;
+  std::vector<uint8_t> hit(size_t(img.width) * img.height, 0);
+  for (int py = 0; py < img.height; ++py)
+    for (int px = 0; px < img.width; ++px) {
+      const uint8_t *a = img.at(px, py);
+      const uint8_t *b = probe.at(px, py);
+      if (a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3])
+        continue;
+      hit[size_t(py) * img.width + px] = 255;
+      x0 = std::min(x0, px);
+      y0 = std::min(y0, py);
+      x1 = std::max(x1, px);
+      y1 = std::max(y1, py);
+    }
+  if (x1 < x0)
+    return s;
+  s.x = x0;
+  s.y = y0;
+  s.width = x1 - x0 + 1;
+  s.height = y1 - y0 + 1;
+  s.mask.assign(size_t(s.width) * s.height, 0);
+  for (int py = 0; py < s.height; ++py)
+    for (int px = 0; px < s.width; ++px)
+      s.mask[size_t(py) * s.width + px] = hit[size_t(py + y0) * img.width + (px + x0)];
+  return s;
+}
+
+Image cutSelection(Image &img, const Selection &sel, bool erase) {
+  if (sel.empty() || img.empty())
+    return {};
+  Image piece(sel.width, sel.height);
+  for (int py = 0; py < sel.height; ++py)
+    for (int px = 0; px < sel.width; ++px) {
+      int ix = sel.x + px, iy = sel.y + py;
+      if (ix < 0 || iy < 0 || ix >= img.width || iy >= img.height)
+        continue;
+      float cover = sel.at(ix, iy) / 255.f;
+      if (cover <= 0)
+        continue;
+      auto src = img.at(ix, iy);
+      auto dst = piece.at(px, py);
+      dst[0] = src[0];
+      dst[1] = src[1];
+      dst[2] = src[2];
+      dst[3] = uint8_t(std::clamp(src[3] * cover + .5f, 0.f, 255.f));
+      if (erase)
+        src[3] = uint8_t(std::clamp(src[3] * (1 - cover) + .5f, 0.f, 255.f));
+    }
+  return piece;
+}
+
+bool transformSelection(Image &img, const Selection &sel, const Transform &move) {
+  if (sel.empty() || img.empty())
+    return false;
+  if (!std::isfinite(move.dx) || !std::isfinite(move.dy) || !std::isfinite(move.rotation) ||
+      !std::isfinite(move.scale))
+    throw std::invalid_argument("transform must be finite");
+  float scale = std::clamp(move.scale, .01f, 100.f);
+  Image piece = cutSelection(img, sel, true);
+  if (piece.empty())
+    return false;
+  // Output pixel -> piece pixel: turn and scale around the centre of the selection box.
+  float cx = sel.x + sel.width * .5f + move.dx, cy = sel.y + sel.height * .5f + move.dy;
+  float r = move.rotation * 3.14159265f / 180, c = std::cos(r) / scale, s = std::sin(r) / scale;
+  Affine m;
+  m.ax = c;
+  m.bx = s;
+  m.ay = -s;
+  m.by = c;
+  m.cx = piece.width * .5f - (c * cx + s * cy);
+  m.cy = piece.height * .5f - (-s * cx + c * cy);
+  blit(img, piece, m);
+  return true;
+}
+
+namespace {
+// 8SSEDT: for every pixel, the offset to the nearest marked pixel (far away when there is none).
+struct Field {
+  int w = 0, h = 0;
+  std::vector<int> dx, dy;
+  float distance(size_t i) const { return std::hypot(float(dx[i]), float(dy[i])); }
+};
+Field nearestMarked(const std::vector<uint8_t> &mark, int w, int h) {
+  constexpr int far = 1 << 13;
+  Field f;
+  f.w = w;
+  f.h = h;
+  f.dx.assign(size_t(w) * h, far);
+  f.dy.assign(size_t(w) * h, far);
+  for (size_t i = 0; i < mark.size(); ++i)
+    if (mark[i]) {
+      f.dx[i] = 0;
+      f.dy[i] = 0;
+    }
+  auto square = [](int a, int b) { return double(a) * a + double(b) * b; };
+  auto compare = [&](int x, int y, int ox, int oy) {
+    int nx = x + ox, ny = y + oy;
+    if (nx < 0 || ny < 0 || nx >= w || ny >= h)
+      return;
+    size_t i = size_t(y) * w + x, j = size_t(ny) * w + nx;
+    int cdx = f.dx[j] + ox, cdy = f.dy[j] + oy;
+    if (square(cdx, cdy) < square(f.dx[i], f.dy[i])) {
+      f.dx[i] = cdx;
+      f.dy[i] = cdy;
+    }
+  };
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      compare(x, y, -1, 0);
+      compare(x, y, 0, -1);
+      compare(x, y, -1, -1);
+      compare(x, y, 1, -1);
+    }
+    for (int x = w - 1; x >= 0; --x)
+      compare(x, y, 1, 0);
+  }
+  for (int y = h - 1; y >= 0; --y) {
+    for (int x = w - 1; x >= 0; --x) {
+      compare(x, y, 1, 0);
+      compare(x, y, 0, 1);
+      compare(x, y, 1, 1);
+      compare(x, y, -1, 1);
+    }
+    for (int x = 0; x < w; ++x)
+      compare(x, y, -1, 0);
+  }
+  return f;
+}
+// The drawn pixels of a drawing as a signed distance field: negative inside, positive outside,
+// plus the offset to the nearest drawn pixel so its colour can be carried along.
+struct Shape {
+  Field in;
+  std::vector<float> signedDistance;
+  float cx = 0, cy = 0; // centroid of the drawn pixels
+  bool any = false;
+};
+Shape shapeOf(const Image &img) {
+  const size_t n = size_t(img.width) * img.height;
+  std::vector<uint8_t> drawn(n), blank(n);
+  double sx = 0, sy = 0, count = 0;
+  for (size_t i = 0; i < n; ++i) {
+    drawn[i] = img.rgba[i * 4 + 3] >= 128;
+    blank[i] = !drawn[i];
+    if (drawn[i]) {
+      sx += double(i % size_t(img.width));
+      sy += double(i / size_t(img.width));
+      ++count;
+    }
+  }
+  Shape s;
+  s.any = count > 0;
+  s.cx = count > 0 ? float(sx / count) : img.width * .5f;
+  s.cy = count > 0 ? float(sy / count) : img.height * .5f;
+  s.in = nearestMarked(drawn, img.width, img.height);
+  auto out = nearestMarked(blank, img.width, img.height);
+  s.signedDistance.resize(n);
+  for (size_t i = 0; i < n; ++i)
+    s.signedDistance[i] = drawn[i] ? -out.distance(i) : s.in.distance(i);
+  return s;
+}
+} // namespace
+
+Image inbetween(const Image &a, const Image &b, float t) {
+  if (a.empty() || b.empty() || a.width != b.width || a.height != b.height)
+    throw std::invalid_argument("inbetween: the two drawings must be the same size");
+  t = std::clamp(t, 0.f, 1.f);
+  auto sa = shapeOf(a), sb = shapeOf(b);
+  if (!sa.any || !sb.any) {
+    // Nothing to morph towards: hold the drawing that has something on it.
+    if (sa.any && t < .5f)
+      return a;
+    if (sb.any && t >= .5f)
+      return b;
+    return Image(a.width, a.height);
+  }
+  // Register the two drawings on their centroids first: mixing the fields where they lie turns
+  // one shape into the other, while the centroid itself travels from a to b. Mixing them where
+  // they were drawn would make a far-away shape fade out and the other fade in, not move.
+  float mx = sa.cx + (sb.cx - sa.cx) * t, my = sa.cy + (sb.cy - sa.cy) * t;
+  // Distance field of a shape read at the point matching (x, y), with the colour carried along.
+  auto readShape = [](const Image &img, const Shape &s, float fx, float fy, float *rgb) {
+    int x = int(std::lround(fx)), y = int(std::lround(fy));
+    int cx = std::clamp(x, 0, img.width - 1), cy = std::clamp(y, 0, img.height - 1);
+    size_t i = size_t(cy) * img.width + cx;
+    int nx = std::clamp(cx + s.in.dx[i], 0, img.width - 1), ny = std::clamp(cy + s.in.dy[i], 0, img.height - 1);
+    auto p = img.at(nx, ny);
+    rgb[0] = p[0];
+    rgb[1] = p[1];
+    rgb[2] = p[2];
+    // Off the paper the shape is not there: keep moving away from its edge.
+    float outside = float(std::abs(x - cx) + std::abs(y - cy));
+    return s.signedDistance[i] + outside;
+  };
+  Image out(a.width, a.height);
+  for (int y = 0; y < out.height; ++y)
+    for (int x = 0; x < out.width; ++x) {
+      float ca[3], cb[3];
+      float da = readShape(a, sa, x - mx + sa.cx, y - my + sa.cy, ca);
+      float db = readShape(b, sb, x - mx + sb.cx, y - my + sb.cy, cb);
+      float cover = std::clamp(.5f - (da * (1 - t) + db * t), 0.f, 1.f);
+      if (cover <= 0)
+        continue;
+      auto p = out.at(x, y);
+      for (int k = 0; k < 3; ++k)
+        p[k] = uint8_t(std::clamp(ca[k] + (cb[k] - ca[k]) * t + .5f, 0.f, 255.f));
+      p[3] = uint8_t(std::clamp(cover * 255 + .5f, 0.f, 255.f));
+    }
+  return out;
+}
+
 Camera2D camera2d(const Timeline &t, double frame) {
   Camera2D c;
   if (int i = t.find("camera2d"); i >= 0 && !t.tracks[size_t(i)].hidden)
@@ -331,16 +628,21 @@ Image tinted(const Image &src, Color tint, float opacity) {
   }
   return out;
 }
-void over(Image &dst, const Image &src) {
+void over(Image &dst, const Image &src) { overBlend(dst, src, Blend::Normal, 1); }
+void overBlend(Image &dst, const Image &src, Blend mode, float opacity) {
   if (dst.width != src.width || dst.height != src.height)
     throw std::invalid_argument("over: sizes differ");
+  opacity = std::clamp(opacity, 0.f, 1.f);
+  if (opacity <= 0)
+    return;
   for (size_t i = 0; i < dst.rgba.size(); i += 4)
-    blend(dst.rgba.data() + i, src.rgba.data() + i);
+    blend(dst.rgba.data() + i, src.rgba.data() + i, opacity, mode);
 }
 
-Image compose(const Timeline &t, double frame, const Drawings &drawings, int width, int height, Color paper) {
+Image compose(const Timeline &t, double frame, const Drawings &drawings, int width, int height, Color paper,
+              bool camera, const std::string *skipLayer) {
   Image out(width, height, paper);
-  auto cam = camera2d(t, frame);
+  auto cam = camera ? camera2d(t, frame) : Camera2D{};
   const float W = float(t.paperWidth), H = float(t.paperHeight);
   // Output pixel -> paper: the camera frame at zoom 1 shows the whole paper width.
   float scale = W / float(width) / cam.zoom;
@@ -350,10 +652,13 @@ Image compose(const Timeline &t, double frame, const Drawings &drawings, int wid
     auto &track = t.tracks[k];
     if (!isCel(track.target) || track.hidden)
       continue;
-    int number = exposedDrawing(t, celLayer(track.target), frame);
+    auto name = celLayer(track.target);
+    if (skipLayer && *skipLayer == name)
+      continue;
+    int number = exposedDrawing(t, name, frame);
     if (number <= 0)
       continue;
-    const Image *img = drawings(celLayer(track.target), number);
+    const Image *img = drawings(name, number);
     if (!img || img->empty())
       continue;
     // Drawings are made on the paper; an image of another size is stretched to it.
@@ -365,7 +670,7 @@ Image compose(const Timeline &t, double frame, const Drawings &drawings, int wid
     m.ay = s * scale * syImg;
     m.by = c * scale * syImg;
     m.cy = (cy - (s * width * .5f + c * height * .5f) * scale) * syImg;
-    blit(out, *img, m);
+    blit(out, *img, m, track.blend, std::clamp(track.opacity, 0.f, 1.f));
   }
   return out;
 }

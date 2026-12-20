@@ -117,6 +117,10 @@ def main():
             wait(p, lambda: '[editor-placement] position=4' in read(), 'moved')
             cmd(2258); wait(p, lambda: '[anime] key objects=1 frame=49 ' in read(), 'key at frame 49')
             cmd(2274); wait(p, lambda: '[anime] key camera frame=49' in read(), 'camera key')
+            # 色指定 of this object alone: the tower takes the toolbar's 影色 / 線色 (one ink slot),
+            # then goes back to the project's (no slot).
+            cmd(2327); wait(p, lambda: '[anime-material] apply objects=1 palette=1' in read(), 'object colours')
+            cmd(2328); wait(p, lambda: '[anime-material] clear objects=1 palette=0' in read(), 'object colours cleared')
             save()
             tower_keys = keys(workspace, 'tower.obj')
             assert [k[0] for k in tower_keys] == ['0', '48'], tower_keys
@@ -200,6 +204,17 @@ def main():
                 u.SendMessageW(box, CB_SETCURSEL, 0, 0); u.SendMessageW(item(shell, 2270), TBM_SETPOS, 1, 80)
                 cmd(2252); cmd(2271); wait(p, lambda: '[anime] key morph:' in read(), 'morph key')
                 morph = [l for l in read().splitlines() if '[anime] key morph:' in l][-1]
+                # One bone on its own timeline track, keyed from the 动作 panel.
+                motion = panels['motion']; click(gui, 106)
+                bones = item(motion, 807)
+                wait(p, lambda: u.SendMessageW(bones, 0x146, 0, 0) > 0, 'bone list')
+                u.SendMessageW(bones, CB_SETCURSEL, 0, 0)
+                write(motion, 808, 15); write(motion, 809, 0); write(motion, 810, 0)
+                click(motion, 2329); wait(p, lambda: '[anime] key bone:0' in read(), 'bone key')
+                save()
+                tl = timeline_file(workspace).read_text(encoding='utf-8').splitlines()
+                at = next(i for i, l in enumerate(tl) if l.startswith('"骨骼') and '"bone:0"' in l)
+                assert [float(v) for v in tl[at + 1].split()[2:]] == [15, 0, 0], tl[at:at + 2]
 
             # Timesheet and frames.
             cmd(2273); wait(p, lambda: '[anime-export] timesheet=' in read(), 'timesheet')
@@ -222,7 +237,7 @@ def main():
 
             save()
             text = timeline_file(workspace).read_text(encoding='utf-8')
-            assert text.startswith('rmetimeline 3\nfps 24 frames 49 on 2\nrender 1 1 '), text[:80]
+            assert text.startswith('rmetimeline 4\nfps 24 frames 49 on 2\nrender 1 1 '), text[:80]
             assert ' 0 in ' in text, 'ease kept'
             errors = [l for l in read().splitlines() if 'VUID' in l or 'D3D12 ERROR' in l or '[gui-error]' in l]
             assert not errors, errors[:5]

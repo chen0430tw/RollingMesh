@@ -77,6 +77,14 @@ void Material::validate() const {
           "金属度必须为 0..1");
   require(std::isfinite(roughness) && roughness >= .04f && roughness <= 1,
           "粗糙度必须为 0.04..1");
+  for (float x : shadow)
+    require(std::isfinite(x) && x >= 0 && x <= 1, "影色必须为 0..1");
+  for (float x : ink)
+    require(std::isfinite(x) && x >= 0 && x <= 1, "线色必须为 0..1");
+  require(std::isfinite(threshold) && threshold >= -1 && threshold <= 1,
+          "明暗交界必须为 -1..1");
+  require(std::isfinite(highlight) && highlight >= 0 && highlight <= 1,
+          "高光必须为 0..1");
 }
 Material readMaterial(const std::string &p) {
   auto f = input(p);
@@ -105,6 +113,15 @@ Material readMaterial(const std::string &p) {
     } else if (k == "Pr" || k == "roughness") {
       require(bool(s >> m.roughness), "无效粗糙度");
       recognized = true;
+    } else if (k == "shade") { // RollingAnime 色指定 of this material
+      require(bool(s >> m.shadow[0] >> m.shadow[1] >> m.shadow[2] >> m.threshold >> m.highlight),
+              "无效影色");
+      m.toon = true;
+      recognized = true;
+    } else if (k == "ink") {
+      require(bool(s >> m.ink[0] >> m.ink[1] >> m.ink[2]), "无效线色");
+      m.inked = true;
+      recognized = true;
     } else if (k == "map_Kd" || k == "texture") {
       std::string t;
       s >> std::quoted(t);
@@ -124,6 +141,11 @@ void saveMaterial(const std::string &p, const Material &m) {
   s << "# RME material 1\ncolor " << m.color[0] << ' ' << m.color[1] << ' '
     << m.color[2] << "\nmetallic " << m.metallic << "\nroughness "
     << m.roughness << "\ntexture " << std::quoted(m.texture) << '\n';
+  if (m.toon)
+    s << "shade " << m.shadow[0] << ' ' << m.shadow[1] << ' ' << m.shadow[2] << ' ' << m.threshold << ' '
+      << m.highlight << '\n';
+  if (m.inked)
+    s << "ink " << m.ink[0] << ' ' << m.ink[1] << ' ' << m.ink[2] << '\n';
   write(p, s.str());
 }
 void Clip::validate() const {

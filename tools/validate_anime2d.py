@@ -25,10 +25,12 @@ u.SendMessageW.restype = C.c_ssize_t
 BM_CLICK, CB_SETCURSEL, CB_FINDSTRINGEXACT, CBN_SELCHANGE = 0xF5, 0x14E, 0x158, 1
 WM_APP = 0x8000
 # Canvas controls (CelCanvas.hpp)
-PEN, ERASER, FILL, PICKER, COLOR = 100, 101, 102, 103, 104
-SIZE, STAB, TAPER, GAP, LAYER = 106, 107, 108, 109, 110
-NEWDRAW, BLANK, CAMX, CAMY, CAMZOOM, CAMROT, CAMKEY = 112, 113, 116, 117, 118, 119, 120
-NUMBER, EXPOSE = 123, 124
+PEN, ERASER, FILL, PICKER = 100, 101, 102, 103
+SELECT, LASSO, WAND, COLOR = 104, 105, 106, 107
+SIZE, STAB, TAPER, GAP, LAYER = 109, 110, 111, 112, 113
+NEWDRAW, BLANK, CAMX, CAMY, CAMZOOM, CAMROT, CAMKEY = 115, 116, 119, 120, 121, 122, 123
+NUMBER, EXPOSE, INFO = 126, 127, 125
+MOVEX, MOVEY, SCALE, ROTATE, TRANSFORM, DESELECT, INBETWEEN = 128, 129, 130, 131, 132, 133, 134
 # Palette rows
 INK, SHADE_LINE, HIGHLIGHT_LINE, SKIN, SKIN_SHADE, BLUSH = 0, 1, 2, 3, 4, 5
 HAIR, HAIR_SHADE, HAIR_LIGHT, EYE_WHITE, IRIS, IRIS_SHADE, PUPIL, MOUTH = 6, 7, 8, 9, 10, 11, 12, 13
@@ -83,6 +85,8 @@ class Desk:
         assert i >= 0, f'no layer {name}'
         u.SendMessageW(box, CB_SETCURSEL, i, 0)
         u.SendMessageW(self.h, 0x111, (CBN_SELCHANGE << 16) | LAYER, box)
+        info = C.create_unicode_buffer(200); u.GetWindowTextW(u.GetDlgItem(self.h, INFO), info, 200)
+        assert info.value.startswith(f'层 {name} '), (name, info.value)   # the desk really switched
 
     def line(self, points, size=4, color=INK):
         self.tool(PEN); self.color(color); self.field(SIZE, size)
@@ -114,8 +118,10 @@ class Desk:
         else:
             if optional:   # already painted through a connected area
                 return
-            grid = [[hex(self.probe(x + dx, y + dy) & 0xFFFFFF) for dx in range(-24, 25, 6)] for dy in range(-24, 25, 6)]
-            raise AssertionError(f'no {"line" if line else "open paper"} near {x:.0f},{y:.0f}: alpha grid {grid}')
+            grid = [[hex(self.probe(x + dx, y + dy) >> 24) for dx in range(-24, 25, 6)] for dy in range(-24, 25, 6)]
+            info = C.create_unicode_buffer(200); u.GetWindowTextW(u.GetDlgItem(self.h, INFO), info, 200)
+            raise AssertionError(f'no {"line" if line else "open paper"} near {x:.0f},{y:.0f} on {self.current} '
+                                 f'({info.value[:40]}): alpha grid {grid}')
         self.tool(FILL); self.color(color)
         cx, cy = self.map(x, y)
         message(self.h, 0x201, cx, cy, 1); message(self.h, 0x202, cx, cy)
@@ -337,6 +343,22 @@ def main():
         assert len(cels) == 6, cels   # BG1, B1, A1..A4
         text = (workspace / 'Anime' / 'timeline.rmetl').read_text(encoding='utf-8')
         assert 'paper 1920 1080 1' in text and '"cel:A"' in text, text[:200]
+        # 自動中割 between A1 (frame 21) and A4 (frame 27), then 選択範囲 and 変形 on what it made.
+        d.layer('A'); seek(22)
+        made = drawn(); d.press(INBETWEEN); settle('in-between', lambda: drawn() > made)
+        d.tool(SELECT)
+        a, b = d.map(760, 460), d.map(1160, 700)
+        message(canvas, 0x201, *a, 1); message(canvas, 0x200, *b, 1); message(canvas, 0x202, *b)
+        d.field(MOVEX, 40); d.field(MOVEY, 0); d.field(SCALE, 1); d.field(ROTATE, 0)
+        moved = drawn(); d.press(TRANSFORM); settle('selection transform', lambda: drawn() > moved)
+        d.press(DESELECT)
+        save_before = count('[project] saved=')
+        u.PostMessageW(shell, 0x111, 1300, 0); wait(p, lambda: count('[project] saved=') > save_before, 'save the in-between')
+        cels_after = sorted(str(c.relative_to(workspace)) for c in (workspace / 'Anime' / 'cels').rglob('*.png'))
+        assert len(cels_after) == 7, cels_after   # the in-between is a new drawing of its own
+        tween = (workspace / 'Anime' / 'cels' / 'A' / '5.png')
+        around = [(workspace / 'Anime' / 'cels' / 'A' / f'{n}.png').read_bytes() for n in (1, 4)]
+        assert tween.exists() and tween.read_bytes() not in around, 'the in-between is neither of its neighbours'
         # Preview: GIF at 24 fps (each drawing held for 2 frames) and a contact sheet.
         small = [im.resize((640, 360), Image.LANCZOS) for im in images]
         small[0].save(OUT / 'clip.gif', save_all=True, append_images=small[1:], duration=42, loop=0)

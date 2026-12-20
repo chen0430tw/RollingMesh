@@ -1,4 +1,6 @@
-struct Constants {float4x4 mvp;float4 tint;float4 eye;float4 material;};
+// anime: the material's own RollingAnime 色指定 — packed shadow colour, packed border and
+// highlight (0 = the project's), and its ink palette slot (0 = the project's line colour).
+struct Constants {float4x4 mvp;float4 tint;float4 eye;float4 material;float4 anime;};
 #ifdef RME_VULKAN
 [[vk::push_constant]] ConstantBuffer<Constants> pc;
 #else

@@ -2,6 +2,7 @@
 #include <cmath>
 #include <iostream>
 #include <map>
+#include <stdexcept>
 
 using namespace rme::anime;
 namespace {
@@ -11,6 +12,14 @@ void check(bool ok, const char *what) {
     std::cerr << "FAIL: " << what << '\n';
     ++failures;
   }
+}
+template <class F> bool throws(F &&f) {
+  try {
+    f();
+  } catch (const std::exception &) {
+    return true;
+  }
+  return false;
 }
 // Closed square outline with a 3 px gap in its top edge.
 Image square(bool gap) {
@@ -160,8 +169,91 @@ int main() {
   t.tracks[cam].keys[0].value = {0, 0, 1, 180};
   auto turned = compose(t, 0, look, 32, 32);
   check(turned.at(4, 16)[0] == 255 && turned.at(28, 16)[2] == 255, "camera rotation 180 swaps sides");
+  // Layer opacity and the 撮影 blend modes: A (red) over BG (blue).
+  t.tracks[cam].keys.clear();
+  t.tracks[a].opacity = .5f;
+  auto half = compose(t, 0, look, 32, 32);
+  check(half.at(16, 16)[0] == 128 && half.at(16, 16)[2] == 128, "half opacity mixes the layers");
+  t.tracks[a].opacity = 1;
+  t.tracks[a].blend = Blend::Add;
+  auto added = compose(t, 0, look, 32, 32);
+  check(added.at(16, 16)[0] == 255 && added.at(16, 16)[2] == 255, "add brightens (透過光)");
+  t.tracks[a].blend = Blend::Multiply;
+  auto multiplied = compose(t, 0, look, 32, 32);
+  check(multiplied.at(16, 16)[0] == 0 && multiplied.at(16, 16)[2] == 0, "multiply darkens red over blue to black");
+  t.tracks[a].blend = Blend::Screen;
+  auto screened = compose(t, 0, look, 32, 32);
+  check(screened.at(16, 16)[0] == 255 && screened.at(16, 16)[2] == 255, "screen lightens");
+  // The blend only acts where the backdrop is: the lowest layer keeps its own colour over
+  // bare paper instead of being multiplied down to black.
+  t.tracks[a].blend = Blend::Normal;
+  t.tracks[bg].blend = Blend::Multiply;
+  auto bottom = compose(t, 0, look, 32, 32, Color{0, 0, 0, 0});
+  check(bottom.at(4, 16)[2] == 255, "the lowest layer is not darkened by bare paper");
+  t.tracks[bg].blend = Blend::Normal;
+  t.tracks[a].opacity = .4f;
+  auto roundTrip = parseTimeline(timelineText(t));
+  check(std::abs(roundTrip.tracks[a].opacity - .4f) < 1e-6f && roundTrip.tracks[bg].blend == Blend::Normal,
+        "opacity and blend survive the timeline file");
+  t.tracks[a].opacity = 1;
+  // The drawing desk composes the paper itself, without the 2D camera: A1 covers the right
+  // half of the paper, so the left half stays background even at zoom 2.
+  t.put(cam, {0, Ease::Linear, {16, 0, 2, 0}});
+  auto desk = compose(t, 0, look, 64, 64, Color{255, 255, 255, 255}, false);
+  check(desk.at(56, 32)[0] == 255 && desk.at(8, 32)[2] == 255, "no camera: the whole paper");
+  std::string skip = "A";
+  auto without = compose(t, 0, look, 64, 64, Color{255, 255, 255, 255}, false, &skip);
+  check(without.at(56, 32)[2] == 255 && without.at(56, 32)[0] == 0, "a skipped layer is left out");
+  t.tracks[cam].keys.clear();
+
   auto ghost = tinted(store[{"A", 1}], Color{60, 120, 255, 255}, .3f);
   check(ghost.at(40, 10)[2] == 255 && ghost.at(40, 10)[3] == 76 && ghost.at(10, 10)[3] == 0, "onion tint");
+
+  // Selection, transform (選択範囲の変形) and auto in-between (自動中割).
+  {
+    Image sheet(64, 64);
+    for (int y = 10; y < 20; ++y)
+      for (int x = 10; x < 20; ++x)
+        std::copy_n(Color{255, 0, 0, 255}.data(), 4, sheet.at(x, y));
+    auto box = rectSelection(sheet, -5, 10, 20, 10);
+    check(box.x == 0 && box.width == 15 && box.height == 10, "rectangle selection is clipped to the paper");
+    auto piece = cutSelection(sheet, rectSelection(sheet, 10, 10, 10, 10), false);
+    check(piece.width == 10 && piece.at(5, 5)[0] == 255 && sheet.at(15, 15)[3] == 255, "a copy leaves the drawing");
+    check(transformSelection(sheet, rectSelection(sheet, 10, 10, 10, 10), {20, 0, 1, 0}), "transform applied");
+    check(sheet.at(35, 15)[0] == 255 && sheet.at(15, 15)[3] == 0, "the block moved and left paper behind");
+    // Turning a quarter turn keeps the block, now around the same centre.
+    Image tall(64, 64);
+    for (int y = 8; y < 12; ++y)
+      for (int x = 4; x < 28; ++x)
+        std::copy_n(Color{0, 0, 0, 255}.data(), 4, tall.at(x, y));
+    transformSelection(tall, rectSelection(tall, 4, 8, 24, 4), {0, 0, 1, 90});
+    check(tall.at(16, 16)[3] > 200 && tall.at(16, 4)[3] > 200 && tall.at(4, 10)[3] == 0, "90 degrees stands it up");
+    // Lasso: a triangle over the left half.
+    auto lasso = lassoSelection(sheet, {{0, 0}, {32, 0}, {0, 32}});
+    check(lasso.at(4, 4) == 255 && lasso.at(30, 30) == 0, "lasso fills its polygon");
+    // Wand: the inside of a closed square outline, lines included as its edge.
+    auto outline = square(false);
+    auto wand = wandSelection(outline, 32, 32);
+    check(wand.at(32, 32) == 255 && wand.at(2, 2) == 0, "wand takes the area it is clicked in");
+  }
+  {
+    auto disc = [](int cx, Color c) {
+      Image img(64, 64);
+      for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x)
+          if (std::hypot(x + .5 - cx, y + .5 - 32) <= 8)
+            std::copy_n(c.data(), 4, img.at(x, y));
+      return img;
+    };
+    auto left = disc(16, Color{255, 0, 0, 255}), right = disc(48, Color{0, 0, 255, 255});
+    auto mid = inbetween(left, right, .5f);
+    check(mid.at(32, 32)[3] > 200, "the in-between drawing sits between the two");
+    check(mid.at(16, 32)[3] < 60 && mid.at(48, 32)[3] < 60, "it left both originals");
+    check(mid.at(32, 32)[0] > 100 && mid.at(32, 32)[2] > 100, "it takes the colour of both");
+    auto atStart = inbetween(left, right, 0);
+    check(atStart.at(16, 32)[3] > 200 && atStart.at(48, 32)[3] < 60, "t = 0 is the first drawing");
+    check(throws([&] { inbetween(left, Image(32, 32), .5f); }), "sizes must match");
+  }
 
   // Timesheet shows drawing numbers and blank cels.
   auto sheet = timesheetCsv(t);
