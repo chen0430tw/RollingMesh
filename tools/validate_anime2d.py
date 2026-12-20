@@ -380,7 +380,7 @@ def main():
         save_before = count('[project] saved=')
         u.PostMessageW(shell, 0x111, 1300, 0); wait(p, lambda: count('[project] saved=') > save_before, 'save the 色指定')
         text = (workspace / 'Anime' / 'timeline.rmetl').read_text(encoding='utf-8')
-        assert text.startswith('rmetimeline 5\n'), text[:40]
+        assert text.startswith('rmetimeline 6\n'), text[:40]
         assert '"pegbar:A"' in text and 'palette 21' in text, text[:400]
         assert '"肤 影" 64 128 192 255' in text, [l for l in text.splitlines() if '肤 影' in l]
         records = sorted(str(c.relative_to(workspace)) for c in (workspace / 'Anime' / 'cels').rglob('*.rmecm'))

@@ -392,7 +392,7 @@ Timeline parseTimeline(const std::string &text) {
   std::istringstream f(text);
   std::string magic;
   int version = 0;
-  require(bool(f >> magic >> version) && magic == "rmetimeline" && version >= 1 && version <= 5,
+  require(bool(f >> magic >> version) && magic == "rmetimeline" && version >= 1 && version <= 6,
           "not a RollingAnime timeline");
   Timeline t;
   std::string word;
@@ -426,6 +426,11 @@ Timeline parseTimeline(const std::string &text) {
     require(bool(f >> word >> layers >> over) && word == "layers", "layer settings damaged");
     t.exportLayers = layers != 0;
     t.celsOver3d = over != 0;
+    if (version >= 6) { // 赛璐璐吃撮影 joined the line in the sixth version
+      int inPhoto = 0;
+      require(bool(f >> inPhoto), "layer settings damaged");
+      t.celsInPhoto = inPhoto != 0;
+    }
   }
   if (version >= 5) {
     size_t styles = 0;
@@ -480,7 +485,7 @@ Timeline parseTimeline(const std::string &text) {
 std::string timelineText(const Timeline &t) {
   t.validate();
   std::ostringstream f;
-  f << "rmetimeline 5\n"
+  f << "rmetimeline 6\n"
     << "fps " << t.fps << " frames " << t.frames << " on " << t.onN << '\n'
     << "render " << int(t.render.toon) << ' ' << int(t.render.outline) << ' ' << t.render.outlineWidth << '\n'
     << "onion " << int(t.onion.enabled) << ' ' << t.onion.before << ' ' << t.onion.after << ' ' << t.onion.spacing
@@ -495,7 +500,7 @@ std::string timelineText(const Timeline &t) {
     << '\n'
     << "photo " << r.glow << ' ' << r.diffusion << ' ' << r.para << ' ' << r.paraColor[0] << ' ' << r.paraColor[1] << ' '
     << r.paraColor[2] << ' ' << r.paraAngle << '\n'
-    << "layers " << int(t.exportLayers) << ' ' << int(t.celsOver3d) << '\n'
+    << "layers " << int(t.exportLayers) << ' ' << int(t.celsOver3d) << ' ' << int(t.celsInPhoto) << '\n'
     << "palette " << t.palette.size() << '\n';
   for (auto &s : t.palette)
     f << std::quoted(s.name) << ' ' << int(s.color[0]) << ' ' << int(s.color[1]) << ' ' << int(s.color[2]) << ' '

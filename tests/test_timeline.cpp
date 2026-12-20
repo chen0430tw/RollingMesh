@@ -65,6 +65,20 @@ int main() {
   check(throws([&] { t.put(box, {1, Ease::Linear, {1, 2}}); }), "wrong value width rejected");
   check(throws([&] { t.ensure("sun:1", ""); }), "unknown target rejected");
 
+  { // 赛璐璐吃撮影: saved on the layers line, and off in a file written before it existed.
+    check(!t.celsInPhoto, "a cut starts with the cels laid on the finished frame");
+    t.celsOver3d = t.celsInPhoto = true;
+    auto text = timelineText(t);
+    check(text.find("\nlayers 0 1 1\n") != std::string::npos, "the flag is the third number of layers");
+    check(parseTimeline(text).celsInPhoto, "it round trips");
+    auto older = text; // the same cut as the fifth version wrote it
+    older.replace(older.find("rmetimeline 6"), 13, "rmetimeline 5");
+    older.erase(older.find("layers 0 1") + 10, 2);
+    check(!parseTimeline(older).celsInPhoto && parseTimeline(older).celsOver3d,
+          "a version 5 file keeps 2D over 3D and leaves the cels out of 撮影");
+    t.celsOver3d = t.celsInPhoto = false;
+  }
+
   { // 画风预设: three ready-made looks, and 自定义 once one of them is changed by hand.
     check(std::string(stylePresetName(1)) == "アニメ風", "the middle preset is the TV look");
     check(stylePreset(1) == RenderStyle{}, "アニメ風 is what a new cut already looks like");
@@ -94,10 +108,11 @@ int main() {
     t.palette.push_back({"自己加的色", {9, 9, 9, 255}});
     auto back = parseTimeline(timelineText(t));
     check(back.palette == t.palette, "the 色指定表 round trips");
-    check(timelineText(t).find("rmetimeline 5") == 0, "the format says 5");
+    check(timelineText(t).find("rmetimeline 6") == 0, "the format says 6");
     auto older = timelineText(t); // the same cut as RollingAnime wrote it before the 色指定表
     older.erase(older.find("palette "), older.find("tracks ") - older.find("palette "));
-    older.replace(older.find("rmetimeline 5"), 13, "rmetimeline 4");
+    older.replace(older.find("rmetimeline 6"), 13, "rmetimeline 4");
+    older.erase(older.find("layers 0 0") + 10, 2); // the third number came with the sixth version
     auto plain = parseTimeline(older);
     check(plain.palette == defaultPalette(), "a version 4 file is read with the standard 色指定表");
     auto broken = t;

@@ -874,6 +874,9 @@ int wmain(int argc, wchar_t **argv)
         // AVG layer: blended over the finished frame, redrawn only when the story view changes.
         PipelineDesc avgDesc;avgDesc.vertex=shader("avg","vs",backend);avgDesc.pixel=shader("avg","ps",backend);avgDesc.colors={Format::RGBA8};avgDesc.depthWrite=avgDesc.depthTest=false;avgDesc.blend=true;
         avgDesc.bindings={{0,BindingType::Texture},{8,BindingType::Sampler,{Filter::Linear,Address::Clamp}}};auto avgPipeline=d->createPipeline(avgDesc);
+        // 赛璐璐吃撮影: the same image, blended into the scene's HDR colour before the 撮影 pass.
+        PipelineDesc celDesc=avgDesc;celDesc.pixel=shader("cel_hdr","ps",backend);celDesc.colors={Format::RGBA16Float};
+        auto celHdrPipeline=d->createPipeline(celDesc);
         std::unique_ptr<rme::avg::Runner> story;rme::avg::Canvas avgCanvas;Texture avgTexture{};BindingGroup avgGroup{};
         uint64_t avgDrawn=0;uint32_t avgW=0,avgH=0;int avgHover=-1,avgDrawnHover=-2;std::vector<std::array<int,4>> avgChoices;
         // Menus: 0 none, 1 title screen, 2 Esc menu. menuPreview shows a screen in the editor (2D mode).
@@ -1608,13 +1611,13 @@ int wmain(int argc, wchar_t **argv)
                 next.validate();timeline=std::move(next);
                 edited("options onion="+std::to_string(timeline.onion.enabled)+" export="+std::to_string(timeline.exportWidth)+"x"+std::to_string(timeline.exportHeight)+" paper="+std::to_string(timeline.paperWidth)+"x"+std::to_string(timeline.paperHeight));break;}
             case A::AnimeLook:{
-                auto v=action.values;if(v.size()!=20)throw std::invalid_argument("动漫风格设置不完整");for(double x:v)if(!std::isfinite(x))throw std::invalid_argument("动漫风格需要数字");
+                auto v=action.values;if(v.size()!=20&&v.size()!=21)throw std::invalid_argument("动漫风格设置不完整");for(double x:v)if(!std::isfinite(x))throw std::invalid_argument("动漫风格需要数字");
                 auto next=timeline;auto&r=next.render;auto f=[&](size_t k){return float(v[k]);};
                 r.shadow={f(0),f(1),f(2)};r.threshold=f(3);r.highlight=f(4);r.ink={f(5),f(6),f(7)};r.trace=f(8);r.taper=f(9);r.inner=f(10);
-                r.glow=f(11);r.diffusion=f(12);r.para=f(13);r.paraColor={f(14),f(15),f(16)};r.paraAngle=f(17);next.exportLayers=v[18]!=0;next.celsOver3d=v[19]!=0;
+                r.glow=f(11);r.diffusion=f(12);r.para=f(13);r.paraColor={f(14),f(15),f(16)};r.paraAngle=f(17);next.exportLayers=v[18]!=0;next.celsOver3d=v[19]!=0;next.celsInPhoto=v.size()>20&&v[20]!=0;
                 try{next.validate();}catch(const std::exception&e){throw std::invalid_argument(std::string("动漫风格数值超出范围：")+e.what());}
                 timeline=std::move(next);applyAnimeStyle();
-                edited("look glow="+std::to_string(timeline.render.glow)+" layers="+std::to_string(timeline.exportLayers)+" over3d="+std::to_string(timeline.celsOver3d));break;}
+                edited("look glow="+std::to_string(timeline.render.glow)+" layers="+std::to_string(timeline.exportLayers)+" over3d="+std::to_string(timeline.celsOver3d)+" inphoto="+std::to_string(timeline.celsInPhoto));break;}
             case A::AnimeMaterial:{
                 if(world.placements.selected().empty())throw std::runtime_error("请先在场景里选择要设色指定的物件");
                 bool clear=action.extra=="clear";
@@ -2799,6 +2802,26 @@ int wmain(int argc, wchar_t **argv)
             if(character)character->addPasses(graph,sceneColor,hdr,z,depth,vp,eye,shadow);
             if(animeMode){animeLook.line[1]=std::max(.5f,orbit.state().distance);scenePost->look(animeLook);
                 scenePost->layer(animeExport.active&&!animeExport.cpu2d&&timeline.exportLayers?animeExport.layer:0);}
+            // RollingAnime 3D + 2D: the exposed cel drawings over the 3D picture (not in the colour /
+            // line layer passes of a layer export). 赛璐璐吃撮影 lays them into the scene colour here,
+            // before the 撮影 pass; otherwise they go on the finished frame further down.
+            bool celsOver3dNow=animeMode&&!timeline.mode2d&&timeline.celsOver3d&&!playing&&w&&h&&!(animeExport.active&&timeline.exportLayers&&animeExport.layer>0)&&hasCels();
+            auto updateCelOverlay=[&](bool hdrSpace){
+                auto cam=rme::anime::camera2d(timeline,animeFrame);
+                std::string key=std::to_string(w)+'x'+std::to_string(h)+'/'+std::to_string(cels.revision())+'/'+(hdrSpace?"hdr/":"ldr/")+std::to_string(cam.x)+','+std::to_string(cam.y)+','+std::to_string(cam.zoom)+','+std::to_string(cam.rotation);
+                for(auto&t:timeline.tracks)if(rme::anime::isCel(t.target)&&!t.hidden)key+='/'+t.target+'='+std::to_string(rme::anime::exposedDrawing(timeline,rme::anime::celLayer(t.target),animeFrame))+'*'+std::to_string(t.opacity)+rme::anime::blendName(t.blend);
+                for(auto&t:timeline.tracks)if(rme::anime::isPegbar(t.target)&&!t.hidden){auto p=rme::anime::pegbar(timeline,rme::anime::pegbarLayer(t.target),animeFrame);key+='/'+t.target+'='+std::to_string(p.x)+','+std::to_string(p.y)+','+std::to_string(p.zoom)+','+std::to_string(p.rotation);}
+                if(key==celOverlayKey)return;
+                auto image=rme::anime::compose(timeline,animeFrame,cels.lookup(),int(w),int(h),{0,0,0,0});
+                auto texture=d->createTexture({w,h,1,1,Format::RGBA8,TextureUsage::Sampled,"cel layer over 3D"},std::as_bytes(std::span(image.rgba)));
+                if(celOverlayGroup)d->destroy(celOverlayGroup);if(celOverlay)d->destroy(celOverlay);
+                celOverlay=texture;Binding binding{0,celOverlay};
+                celOverlayGroup=d->createBindings(hdrSpace?celHdrPipeline:avgPipeline,std::span(&binding,1));celOverlayKey=key;
+            };
+            if(celsOver3dNow&&timeline.celsInPhoto){
+                updateCelOverlay(true);
+                graph.addPass("cels into 撮影",{rme::FrameGraph::write(sceneColor)},[&](CommandList&){c.transition(celOverlay,ResourceState::ShaderRead);Rendering r;r.colors={{hdr,{0,0,0,1},false}};c.beginRendering(r);c.setPipeline(celHdrPipeline);c.setBindings(celOverlayGroup);c.draw(3);c.endRendering();});
+            }
             auto toneSource=aoEnabled?scenePost->addAo(graph,sceneColor,z,camera):sceneColor;
 #ifdef RME_HAS_PARTICLES
             if(sparks)sparks->addPasses(graph,toneSource,aoEnabled?scenePost->output():hdr,z,depth,vp,eye,{0,.7f,0});
@@ -2836,19 +2859,10 @@ int wmain(int argc, wchar_t **argv)
                 graph.addPass("Rendering Spectrum",{rme::FrameGraph::read(shown),rme::FrameGraph::write(graded)},[&](CommandList&){Rendering r;r.colors={{spectrumTexture}};c.beginRendering(r);c.setPipeline(spectrumPipeline);c.setBindings(spectrumGroup);auto constants=spectrumState.constants();c.setConstants(bytes(constants));c.draw(3);c.endRendering();});
                 shown=graded;shownTexture=spectrumTexture;
             }
-            // RollingAnime 3D + 2D: the exposed cel drawings over the 3D picture (not in the
-            // colour / line layer passes of a layer export).
-            if(animeMode&&!timeline.mode2d&&timeline.celsOver3d&&!playing&&w&&h&&!(animeExport.active&&timeline.exportLayers&&animeExport.layer>0)&&hasCels()){
-                auto cam=rme::anime::camera2d(timeline,animeFrame);
-                std::string key=std::to_string(w)+'x'+std::to_string(h)+'/'+std::to_string(cels.revision())+'/'+std::to_string(cam.x)+','+std::to_string(cam.y)+','+std::to_string(cam.zoom)+','+std::to_string(cam.rotation);
-                for(auto&t:timeline.tracks)if(rme::anime::isCel(t.target)&&!t.hidden)key+='/'+t.target+'='+std::to_string(rme::anime::exposedDrawing(timeline,rme::anime::celLayer(t.target),animeFrame))+'*'+std::to_string(t.opacity)+rme::anime::blendName(t.blend);
-                for(auto&t:timeline.tracks)if(rme::anime::isPegbar(t.target)&&!t.hidden){auto p=rme::anime::pegbar(timeline,rme::anime::pegbarLayer(t.target),animeFrame);key+='/'+t.target+'='+std::to_string(p.x)+','+std::to_string(p.y)+','+std::to_string(p.zoom)+','+std::to_string(p.rotation);}
-                if(key!=celOverlayKey){
-                    auto image=rme::anime::compose(timeline,animeFrame,cels.lookup(),int(w),int(h),{0,0,0,0});
-                    auto texture=d->createTexture({w,h,1,1,Format::RGBA8,TextureUsage::Sampled,"cel layer over 3D"},std::as_bytes(std::span(image.rgba)));
-                    if(celOverlayGroup)d->destroy(celOverlayGroup);if(celOverlay)d->destroy(celOverlay);
-                    celOverlay=texture;Binding binding{0,celOverlay};celOverlayGroup=d->createBindings(avgPipeline,std::span(&binding,1));celOverlayKey=key;
-                }
+            // RollingAnime 3D + 2D: the exposed cel drawings over the finished 3D picture, unless
+            // 赛璐璐吃撮影 put them in before the 撮影 pass already (see celsIntoPhoto above).
+            if(celsOver3dNow&&!timeline.celsInPhoto){
+                updateCelOverlay(false);
                 graph.addPass("cels over 3D",{rme::FrameGraph::write(shown)},[&](CommandList&){c.transition(celOverlay,ResourceState::ShaderRead);Rendering r;r.colors={{shownTexture,{0,0,0,1},false}};c.beginRendering(r);c.setPipeline(avgPipeline);c.setBindings(celOverlayGroup);c.draw(3);c.endRendering();});
             }
             const rme::avg::MenuScreen*screen=menuMode==1?&menus.title:menuMode==2?&menus.pause:!playing&&menuPreview>=0?(menuPreview?&menus.pause:&menus.title):nullptr;

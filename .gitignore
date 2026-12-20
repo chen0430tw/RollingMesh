@@ -86,3 +86,6 @@ out/build_runtime/
 out/game/
 out/exports/
 out/*.rmegame
+
+# Newton apple-drop demo project (imported frames, not engine source)
+out/newton/

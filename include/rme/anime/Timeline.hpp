@@ -120,6 +120,9 @@ struct Timeline {
   int paperWidth = 1920, paperHeight = 1080;  // 2D drawing paper
   bool exportLayers = false;                  // also export colour / line / cel layers as transparent PNGs
   bool celsOver3d = false;                    // 3D mode: cel layers composited over the 3D picture
+  // 赛璐璐吃撮影: lay those drawings in before the 撮影 pass instead of on the finished frame,
+  // so glow, diffusion and the gradient reach them too (and so do the AO and the 3D ink lines).
+  bool celsInPhoto = false;
   std::vector<PaletteStyle> palette = defaultPalette(); // 色指定表, styles numbered from 1
 
   int find(std::string_view target) const;

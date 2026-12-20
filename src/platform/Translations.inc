@@ -444,6 +444,7 @@
 {L"层关键帧", L"Layer key", L"層キー"},
 {L"改色…", L"Restyle…", L"色変え…"},
 {L"画风", L"Look", L"画風"},
+{L"赛璐璐吃撮影", L"Cels in 撮影", L"セルも撮影に入れる"},
 {L"低画质", L"Limited", L"リミテッド"},
 {L"アニメ風", L"TV anime", L"アニメ風"},
 {L"高画质", L"Theatrical", L"劇場版"},

@@ -155,6 +155,32 @@ def main():
             cmd(2214); wait(p, lambda: '[edit-history] undo=动漫风格 / 撮影' in read(), 'undo look')
             cmd(2215); wait(p, lambda: '[edit-history] redo=动漫风格 / 撮影' in read(), 'redo look')
 
+            # 赛璐璐吃撮影: the drawing goes into the scene before the 撮影 pass instead of onto the
+            # finished frame. With 撮影 on that must show on the drawing; with 撮影 off it must not
+            # change it at all (the cel is put back into the scene's HDR space first).
+            def cel_mean(path):
+                im = Image.open(path).convert('RGB').crop(corner)
+                return sum(sum(px) for px in im.getdata()) / (im.width * im.height)
+            def gap(x, y):
+                a, b = Image.open(x).convert('RGB').crop(corner), Image.open(y).convert('RGB').crop(corner)
+                d = ImageChops.difference(a, b)
+                return sum(sum(px) for px in d.getdata()) / (d.width * d.height)
+            late_on = shot('cels_late_photo')
+            cmd(2332); look('cels into 撮影')                    # the switch, applied with the look
+            assert ' inphoto=1' in read(), [l for l in read().splitlines() if 'look glow' in l][-1]
+            early_on = shot('cels_early_photo')
+            assert gap(late_on, early_on) > 2, ('撮影 reaches the drawing', gap(late_on, early_on))
+            assert cel_mean(early_on) > cel_mean(late_on), 'the glow brightens the cel corner'
+            write(shell, 2309, 0); write(shell, 2311, 0); write(shell, 2313, 0); look('photo off')
+            early_off = shot('cels_early_nophoto')
+            cmd(2332); look('cels back on top')                  # same picture, 撮影 off either way
+            late_off = shot('cels_late_nophoto')
+            assert gap(early_off, late_off) < 1.5, ('without 撮影 the switch changes nothing',
+                                                    gap(early_off, late_off))
+            cmd(2332); look('switch on for the save below')
+            time.sleep(.6)   # let the look row be filled in before typing the 撮影 values back
+            write(shell, 2309, 2); write(shell, 2311, 0.6); write(shell, 2313, 0.8); look('photo look back')
+
             # 撮影 keys: no glow on frame 1, the glow above on frame 12.
             cmd(2252)
             write(shell, 2309, 0); cmd(2318); wait(p, lambda: '[anime] key photo frame=1' in read(), 'photo key 1')
@@ -181,8 +207,8 @@ def main():
 
             save()
             text = (workspace / 'Anime' / 'timeline.rmetl').read_text(encoding='utf-8')
-            assert text.startswith('rmetimeline 5\n'), text[:40]   # the version 3 file above still reads
-            assert '\nlayers 1 1\n' in text and '\nphoto 3 0.6' in text, text
+            assert text.startswith('rmetimeline 6\n'), text[:40]   # the version 3 file above still reads
+            assert '\nlayers 1 1 1\n' in text and '\nphoto 3 0.6' in text, text
             assert '"photo" 0 0 0 1 normal 2\n' in text, text      # opacity and blend follow the exposure
             errors = [l for l in read().splitlines() if 'VUID' in l or 'D3D12 ERROR' in l or '[gui-error]' in l]
             assert not errors, errors[:5]

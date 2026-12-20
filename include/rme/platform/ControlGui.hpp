@@ -583,7 +583,8 @@ enum Control : unsigned {
   TlMaterialClear = 2328,
   BoneTimelineKey = 2329,    // 动作面板 → 把这根骨骼写进时间轴的 bone 轨道
   TlPresetLabel = 2330,      // 画风：低画质 / アニメ風 / 高画质 / 自定义
-  TlPreset = 2331
+  TlPreset = 2331,
+  TlCelsPhoto = 2332        // 赛璐璐吃撮影: the cels go in before the 撮影 pass, not on top of it
 };
 // RME Studio registers .rmeproj; RollingAnime (anime = true) registers .raeproj.
 void registerProjectFiles(bool anime = false);
