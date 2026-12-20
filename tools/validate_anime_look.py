@@ -175,8 +175,22 @@ def main():
             early_off = shot('cels_early_nophoto')
             cmd(2332); look('cels back on top')                  # same picture, 撮影 off either way
             late_off = shot('cels_late_nophoto')
-            assert gap(early_off, late_off) < 1.5, ('without 撮影 the switch changes nothing',
-                                                    gap(early_off, late_off))
+            # 赛璐璐挡住 3D: with 撮影 off the paint itself must come back exactly as painted — the
+            # HDR round trip loses nothing. What does change is the drawing's rim: in the 撮影 pass
+            # the opaque paint now owns the depth, so the AO and ink lines treat it as something
+            # standing in the picture instead of stroking the scene's edges over it.
+            on, off = Image.open(early_off).convert('RGB'), Image.open(late_off).convert('RGB')
+            painted = Image.new('L', on.size, 0)
+            painted.putdata([255 if r > 190 and g < 90 and b < 90 else 0 for r, g, b in on.get_flattened_data()])
+            box = painted.getbbox()
+            assert box and box[2] - box[0] > 80 and box[3] - box[1] > 80, ('the drawing is on screen', box)
+            changed = ImageChops.difference(on, off).convert('L')
+            inside = changed.crop((box[0] + 6, box[1] + 6, box[2] - 6, box[3] - 6))
+            moved = sum(1 for v in inside.get_flattened_data() if v > 2)
+            assert moved < 20, ('without 撮影 the paint is untouched', moved)
+            rim = changed.crop((max(0, box[0] - 3), box[1], min(on.width, box[2] + 3), min(on.height, box[3] + 3)))
+            edge = sum(1 for v in rim.get_flattened_data() if v > 16)
+            assert edge > 500, ('the paint takes over the depth at its edge', edge)
             cmd(2332); look('switch on for the save below')
             time.sleep(.6)   # let the look row be filled in before typing the 撮影 values back
             write(shell, 2309, 2); write(shell, 2311, 0.6); write(shell, 2313, 0.8); look('photo look back')

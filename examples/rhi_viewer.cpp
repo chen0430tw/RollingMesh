@@ -877,6 +877,10 @@ int wmain(int argc, wchar_t **argv)
         // 赛璐璐吃撮影: the same image, blended into the scene's HDR colour before the 撮影 pass.
         PipelineDesc celDesc=avgDesc;celDesc.pixel=shader("cel_hdr","ps",backend);celDesc.colors={Format::RGBA16Float};
         auto celHdrPipeline=d->createPipeline(celDesc);
+        // 赛璐璐挡住 3D: depth only, so the opaque paint hides the scene from the AO and ink lines.
+        PipelineDesc celDepthDesc=avgDesc;celDepthDesc.pixel=shader("cel_depth","ps",backend);celDepthDesc.colors.clear();
+        celDepthDesc.depth=Format::Depth32;celDepthDesc.depthWrite=celDepthDesc.depthTest=true;celDepthDesc.blend=false;
+        auto celDepthPipeline=d->createPipeline(celDepthDesc);
         std::unique_ptr<rme::avg::Runner> story;rme::avg::Canvas avgCanvas;Texture avgTexture{};BindingGroup avgGroup{};
         uint64_t avgDrawn=0;uint32_t avgW=0,avgH=0;int avgHover=-1,avgDrawnHover=-2;std::vector<std::array<int,4>> avgChoices;
         // Menus: 0 none, 1 title screen, 2 Esc menu. menuPreview shows a screen in the editor (2D mode).
@@ -1286,7 +1290,7 @@ int wmain(int argc, wchar_t **argv)
         std::chrono::steady_clock::time_point animeLast=std::chrono::steady_clock::now();const void*animeMorphSource=nullptr;
         struct {bool active=false,cpu2d=false;int next=0,layer=0;std::filesystem::path folder,video;} animeExport;
         rme::ScenePostProcess::Look animeLook;                       // lines and 撮影 of the current frame
-        Texture celOverlay{};BindingGroup celOverlayGroup{};std::string celOverlayKey; // 2D cels over 3D
+        Texture celOverlay{};BindingGroup celOverlayGroup{},celDepthGroup{};std::string celOverlayKey; // 2D cels over 3D
         HANDLE animeEncoder=nullptr;std::filesystem::path animeEncoderOutput;
         rme::anime::CelStore cels;gui->cels(&cels);
         auto timelineFile=[&]{return std::filesystem::u8path(project().root())/L"Anime"/L"timeline.rmetl";};
@@ -2814,13 +2818,17 @@ int wmain(int argc, wchar_t **argv)
                 if(key==celOverlayKey)return;
                 auto image=rme::anime::compose(timeline,animeFrame,cels.lookup(),int(w),int(h),{0,0,0,0});
                 auto texture=d->createTexture({w,h,1,1,Format::RGBA8,TextureUsage::Sampled,"cel layer over 3D"},std::as_bytes(std::span(image.rgba)));
-                if(celOverlayGroup)d->destroy(celOverlayGroup);if(celOverlay)d->destroy(celOverlay);
+                if(celOverlayGroup)d->destroy(celOverlayGroup);if(celDepthGroup){d->destroy(celDepthGroup);celDepthGroup={};}if(celOverlay)d->destroy(celOverlay);
                 celOverlay=texture;Binding binding{0,celOverlay};
                 celOverlayGroup=d->createBindings(hdrSpace?celHdrPipeline:avgPipeline,std::span(&binding,1));celOverlayKey=key;
+                if(hdrSpace)celDepthGroup=d->createBindings(celDepthPipeline,std::span(&binding,1));
             };
             if(celsOver3dNow&&timeline.celsInPhoto){
                 updateCelOverlay(true);
                 graph.addPass("cels into 撮影",{rme::FrameGraph::write(sceneColor)},[&](CommandList&){c.transition(celOverlay,ResourceState::ShaderRead);Rendering r;r.colors={{hdr,{0,0,0,1},false}};c.beginRendering(r);c.setPipeline(celHdrPipeline);c.setBindings(celOverlayGroup);c.draw(3);c.endRendering();});
+                // and the opaque paint takes over the depth, so the pass below draws neither AO nor
+                // ink lines for the 3D it covers. Half-transparent paint leaves the depth alone.
+                graph.addPass("cels occlude 3D",{rme::FrameGraph::write(z,ResourceState::DepthWrite)},[&](CommandList&){Rendering r;r.depth=depth;r.clearDepthEnabled=false;c.beginRendering(r);c.setPipeline(celDepthPipeline);c.setBindings(celDepthGroup);c.draw(3);c.endRendering();});
             }
             auto toneSource=aoEnabled?scenePost->addAo(graph,sceneColor,z,camera):sceneColor;
 #ifdef RME_HAS_PARTICLES
