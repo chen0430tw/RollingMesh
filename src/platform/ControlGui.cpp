@@ -1257,6 +1257,17 @@ struct Window::Impl {
     add(L"EDIT", L"0", TlExportWidth, ES_NUMBER);
     add(L"EDIT", L"0", TlExportHeight, ES_NUMBER);
     add(L"BUTTON", L"2D 作画", TlMode2D, BS_AUTOCHECKBOX);
+    add(L"STATIC", L"画风", TlPresetLabel, SS_RIGHT);
+    {
+      auto presets = add(L"COMBOBOX", L"", TlPreset, CBS_DROPDOWNLIST | WS_VSCROLL);
+      for (size_t i = 0; i < rme::anime::stylePresetCount; ++i) {
+        auto name = wide(rme::anime::stylePresetName(i));
+        SendMessageW(presets, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(tr(name).c_str()));
+      }
+      std::wstring own = tr(L"自定义");
+      SendMessageW(presets, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(own.c_str()));
+      SendMessageW(presets, CB_SETCURSEL, 1, 0);
+    }
     add(L"BUTTON", L"影色…", TlShadeColor);
     add(L"STATIC", L"", TlShadeSwatch, SS_NOPREFIX);
     add(L"STATIC", L"明暗交界", TlThresholdLabel, SS_RIGHT);
@@ -1350,6 +1361,8 @@ struct Window::Impl {
     put(TlMode2D, 80);
     x = px(8);
     y = bt + px(93);
+    put(TlPresetLabel, 30, 4, 5, 20);
+    put(TlPreset, 86, 12, 0, 300);
     put(TlShadeColor, 56, 2);
     put(TlShadeSwatch, 58, 8, 5, 20);
     put(TlThresholdLabel, 56, 4, 5, 20);
@@ -1586,6 +1599,16 @@ struct Window::Impl {
     case TlLayers:
     case TlCelsOver:
     case TlLookApply: queueLook(); return true;
+    case TlPreset: {
+      // 画风: one of the three ready-made looks, applied to the whole cut at once.
+      if (notification != CBN_SELCHANGE)
+        return true;
+      auto i = SendMessageW(suiteItem(TlPreset), CB_GETCURSEL, 0, 0);
+      if (i < 0 || size_t(i) >= rme::anime::stylePresetCount)
+        return true; // 自定义 is what the row shows after a value is changed by hand
+      queue(Action{ActionType::AnimeStylePreset, double(i)});
+      return true;
+    }
     case TlMaterialApply:
     case TlMaterialClear: {
       // 色指定表: the shadow and line colours on the toolbar become this object's own, instead
@@ -2276,7 +2299,7 @@ struct Window::Impl {
       SendMessageW(box, BM_SETCHECK, SendMessageW(box, BM_GETCHECK, 0, 0) == BST_CHECKED ? BST_UNCHECKED : BST_CHECKED, 0);
     }
     if (anime && ((id >= TlFirst && id <= TlMode2D && id != CelCanvasId) || (id >= TlShadeColor && id <= TlParaSwatch) ||
-                  id == TlMaterialApply || id == TlMaterialClear))
+                  id == TlMaterialApply || id == TlMaterialClear || id == TlPreset))
       return timelineCommand(id, notification);
     switch (id) {
     case HierarchyList:
@@ -4413,6 +4436,11 @@ void Window::timeline(const anime::Timeline &t, double frame, bool playing, cons
   put(TlDiffusion, decimal(r.diffusion));
   put(TlPara, decimal(r.para));
   put(TlAngle, decimal(r.paraAngle));
+  // 画风: which ready-made look this is, or 自定义 once a value has been changed by hand.
+  if (auto preset = rme::anime::matchStylePreset(r))
+    SendMessageW(i.suiteItem(TlPreset), CB_SETCURSEL, WPARAM(*preset), 0);
+  else
+    SendMessageW(i.suiteItem(TlPreset), CB_SETCURSEL, WPARAM(rme::anime::stylePresetCount), 0);
   SetWindowTextW(i.suiteItem(TlShadeSwatch), hex(r.shadow).c_str());
   SetWindowTextW(i.suiteItem(TlInkSwatch), hex(r.ink).c_str());
   SetWindowTextW(i.suiteItem(TlParaSwatch), hex(r.paraColor).c_str());

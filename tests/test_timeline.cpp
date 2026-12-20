@@ -65,6 +65,29 @@ int main() {
   check(throws([&] { t.put(box, {1, Ease::Linear, {1, 2}}); }), "wrong value width rejected");
   check(throws([&] { t.ensure("sun:1", ""); }), "unknown target rejected");
 
+  { // 画风预设: three ready-made looks, and 自定义 once one of them is changed by hand.
+    check(std::string(stylePresetName(1)) == "アニメ風", "the middle preset is the TV look");
+    check(stylePreset(1) == RenderStyle{}, "アニメ風 is what a new cut already looks like");
+    auto limited = stylePreset(0), theatre = stylePreset(2);
+    check(limited.inner == 0 && limited.taper == 0 && limited.trace == 0 && limited.glow == 0,
+          "低画质 has no 色トレス, no taper, no inner lines and no 撮影");
+    check(theatre.glow > 0 && theatre.diffusion > 0 && theatre.highlight > 0 && theatre.taper > limited.taper,
+          "高画质 turns 撮影 on and shades more softly");
+    bool known = true;
+    for (size_t i = 0; i < stylePresetCount; ++i)
+      known = known && matchStylePreset(stylePreset(i)) == i;
+    check(known, "each preset is recognised from its own values");
+    auto tweaked = theatre;
+    tweaked.glow += .5f;
+    check(!matchStylePreset(tweaked), "a look changed by hand is 自定义");
+    auto rounded = theatre; // the look row shows three digits, so a round trip stays the preset
+    rounded.threshold = .0200001f;
+    check(matchStylePreset(rounded) == 2, "a rounded value is still the same preset");
+    t.render = theatre;
+    check(parseTimeline(timelineText(t)).render == theatre, "the look round trips whole");
+    t.render = RenderStyle{};
+  }
+
   { // 色指定表: saved with the cut, and an older file simply gets the standard one.
     check(t.palette.size() == defaultPalette().size() && !t.palette.empty(), "a cut starts with the 色指定表");
     t.palette[3].color = {1, 2, 3, 255};

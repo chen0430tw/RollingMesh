@@ -115,6 +115,7 @@ enum class ActionType {
                     //          glow, diffusion, gradient, gradient rgb, gradient angle, export layers, cels over 3D
   AnimePalette,     // 色指定表: value = style index (0-based), values = r g b a (0..255), text = its
                     // name. Every drawing painted with that style is repainted.
+  AnimeStylePreset, // 画风预设: value = anime::stylePreset index. Sets the whole look at once.
   AnimeMaterial     // 色指定 of the selected objects' own materials. extra = "apply" | "clear";
                     // values (apply only) = shadow rgb, border, highlight, line rgb
 };
@@ -580,7 +581,9 @@ enum Control : unsigned {
   MenuFloorImage = 2326,      // … → 地板图片…
   TlMaterialApply = 2327,     // 色指定 → 所选物件（本材质自己的影色和线色）
   TlMaterialClear = 2328,
-  BoneTimelineKey = 2329     // 动作面板 → 把这根骨骼写进时间轴的 bone 轨道
+  BoneTimelineKey = 2329,    // 动作面板 → 把这根骨骼写进时间轴的 bone 轨道
+  TlPresetLabel = 2330,      // 画风：低画质 / アニメ風 / 高画质 / 自定义
+  TlPreset = 2331
 };
 // RME Studio registers .rmeproj; RollingAnime (anime = true) registers .raeproj.
 void registerProjectFiles(bool anime = false);

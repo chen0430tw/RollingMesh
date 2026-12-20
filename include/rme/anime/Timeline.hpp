@@ -81,7 +81,17 @@ struct RenderStyle {
   float glow = 0, diffusion = 0, para = 0;
   std::array<float, 3> paraColor{1, .72f, .5f};
   float paraAngle = 0;
+  bool operator==(const RenderStyle &) const = default;
 };
+// 画风预设: the three looks a cut can be shot in, from the same drawings and the same scene.
+//   0 低画质   リミテッド: flat colour, plain lines, no 撮影 — a cheap TV episode.
+//   1 アニメ風 TV 正片: the standard look — 色トレス lines, lilac shadow, no bloom.
+//   2 高画质   劇場版: thin tapered lines, soft 明暗交界 with a highlight, 撮影 on.
+constexpr size_t stylePresetCount = 3;
+const char *stylePresetName(size_t preset);  // 低画质 / アニメ風 / 高画质
+RenderStyle stylePreset(size_t preset);      // what that preset sets the whole look to
+// Which preset a look is, or nothing when it has been changed by hand (自定义).
+std::optional<size_t> matchStylePreset(const RenderStyle &);
 // 色指定表: one colour of the palette the cut is painted with. A drawing records which style
 // painted each of its pixels, so changing a colour here repaints every drawing that used it,
 // the way Toonz keeps the painting and the palette apart.

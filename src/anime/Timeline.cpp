@@ -88,6 +88,55 @@ std::string boneTarget(unsigned bone) { return "bone:" + std::to_string(bone); }
 std::optional<int> boneIndex(std::string_view target) { return numbered(target, "bone:", 5); }
 bool isCel(std::string_view target) { return target.starts_with("cel:") && target.size() > 4; }
 std::string celLayer(std::string_view target) { return isCel(target) ? std::string(target.substr(4)) : std::string(); }
+const char *stylePresetName(size_t preset) {
+  static const char *names[stylePresetCount]{"低画质", "アニメ風", "高画质"};
+  return preset < stylePresetCount ? names[preset] : "";
+}
+RenderStyle stylePreset(size_t preset) {
+  RenderStyle r; // the default is アニメ風, the standard TV 正片 look
+  if (preset == 0) {
+    // リミテッド: one flat shadow, a plain line of even weight, nothing in 撮影.
+    r.outlineWidth = 1;
+    r.shadow = {.66f, .64f, .7f};
+    r.threshold = 0;
+    r.highlight = 0;
+    r.trace = 0;
+    r.taper = 0;
+    r.inner = 0;
+  } else if (preset == 2) {
+    // 劇場版: finer lines that thin with distance, a soft 明暗交界 with a hard highlight, and
+    // 撮影 doing the rest — glow on the bright parts, a little diffusion and a warm パラ.
+    r.outlineWidth = 1.2f;
+    r.shadow = {.58f, .55f, .76f};
+    r.threshold = .02f;
+    r.highlight = .35f;
+    r.trace = .45f;
+    r.taper = .8f;
+    r.inner = 1.4f;
+    r.glow = 1.2f;
+    r.diffusion = .25f;
+    r.para = .2f;
+    r.paraColor = {1, .72f, .5f};
+    r.paraAngle = 0;
+  }
+  return r;
+}
+std::optional<size_t> matchStylePreset(const RenderStyle &look) {
+  auto near = [](float a, float b) { return std::fabs(a - b) <= 1e-3f; };
+  for (size_t i = 0; i < stylePresetCount; ++i) {
+    auto p = stylePreset(i);
+    bool same = p.toon == look.toon && p.outline == look.outline && near(p.outlineWidth, look.outlineWidth) &&
+                near(p.threshold, look.threshold) && near(p.highlight, look.highlight) && near(p.trace, look.trace) &&
+                near(p.taper, look.taper) && near(p.inner, look.inner) && near(p.glow, look.glow) &&
+                near(p.diffusion, look.diffusion) && near(p.para, look.para) && near(p.paraAngle, look.paraAngle);
+    for (size_t c = 0; c < 3; ++c)
+      same = same && near(p.shadow[c], look.shadow[c]) && near(p.ink[c], look.ink[c]) &&
+             (p.para == 0 || near(p.paraColor[c], look.paraColor[c]));
+    if (same)
+      return i;
+  }
+  return std::nullopt;
+}
 const std::vector<PaletteStyle> &defaultPalette() {
   static const std::vector<PaletteStyle> table{
       {"主线 黑", {30, 30, 36, 255}},     {"色线 影（红）", {214, 52, 60, 255}},

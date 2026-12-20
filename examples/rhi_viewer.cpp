@@ -1550,6 +1550,7 @@ int wmain(int argc, wchar_t **argv)
             case A::AnimeTrack:return "动画轨道";case A::AnimeSettings:return "时间轴设置";case A::AnimeStyle:return "动漫渲染";case A::AnimeOptions:return "动画选项";
             case A::AnimeMode2D:return "2D 作画模式";case A::AnimeLook:return "动漫风格 / 撮影";case A::AnimeExpose:return "律表曝光";case A::AnimeLayer:return "新建赛璐璐层";
             case A::AnimeMaterial:return a.extra=="clear"?"清除物件色指定":"物件色指定";case A::AnimePalette:return "色指定表改色";
+            case A::AnimeStylePreset:return "画风预设";
             case A::AnimeMorph:return a.second!=0?"表情关键帧":nullptr;default:return nullptr;}};
         auto animeAction=[&](const rme::gui::Action&action)->bool{
             using A=rme::gui::ActionType;
@@ -1660,6 +1661,15 @@ int wmain(int argc, wchar_t **argv)
                 if(number<0){if(!timeline.erase(i,frame))throw std::invalid_argument("这一帧没有曝光");}
                 else timeline.put(i,{frame,rme::anime::Ease::Hold,{float(number)}});
                 edited("expose "+action.text+" drawing="+std::to_string(number));break;}
+            case A::AnimeStylePreset:{
+                // 画风: 低画质 / アニメ風 / 高画质 — one look for the whole cut, 撮影 included.
+                auto i=size_t(std::max(0.0,action.value));
+                if(i>=rme::anime::stylePresetCount)throw std::invalid_argument("没有这个画风预设");
+                timeline.render=rme::anime::stylePreset(i);
+                applyAnimeStyle();projectDirty=true;
+                edited(std::string("preset ")+rme::anime::stylePresetName(i));
+                gui->feedback(std::string("画风：")+rme::anime::stylePresetName(i));
+                publishTimeline();break;}
             case A::AnimePalette:{
                 // 色指定表: the palette and the drawings are apart, so a colour can change after
                 // the fact and every drawing painted with it follows.

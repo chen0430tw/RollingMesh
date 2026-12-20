@@ -15,7 +15,7 @@ from pathlib import Path
 import ctypes as C
 import os, subprocess, tempfile, time
 from PIL import Image, ImageChops
-from validate_suite import fresh_settings, u, item, write, click, wait, find, pages, place_fields, ROOT
+from validate_suite import fresh_settings, u, item, text as control_text, write, click, wait, find, pages, place_fields, ROOT
 from validate_language import screenshot
 from validate_stack import tower
 
@@ -115,6 +115,32 @@ def main():
             shade_diff = ImageChops.difference(Image.open(base).convert('RGB'), Image.open(shaded).convert('RGB')).getbbox()
             assert shade_diff, 'the shadow border changes the shading'
             write(shell, 2296, 0.05); look('border back')
+
+            # 画风预设: 低画质 flattens the look, 高画质 turns 撮影 on, both in one go.
+            def field_text(control):
+                return control_text(item(shell, control))  # WM_GETTEXT: it is another process's control
+            def preset(index, name):
+                box = item(shell, 2331)
+                before = count('[anime] preset ')
+                u.SendMessageW(box, 0x14E, index, 0)                       # CB_SETCURSEL
+                u.SendMessageW(shell, 0x111, (1 << 16) | 2331, box)        # CBN_SELCHANGE
+                wait(p, lambda: count('[anime] preset ') > before, name)
+                time.sleep(.5)   # the look row is filled in on the next GUI tick
+            preset(0, '低画质')
+            assert field_text(2305) == '0' and field_text(2301) == '0', ('低画质 flattens the row',
+                                                                        field_text(2305), field_text(2301))
+            flat = shot('preset_low')
+            preset(2, '高画质')
+            assert field_text(2309) == '1.2' and field_text(2298) == '0.35', ('高画质 fills the row in',
+                                                                             field_text(2309), field_text(2298))
+            rich = shot('preset_high')
+            assert ImageChops.difference(Image.open(flat).convert('RGB'),
+                                         Image.open(rich).convert('RGB')).getbbox(), '画风预设 changes the frame'
+            cmd(2214); wait(p, lambda: '[edit-history] undo=画风预设' in read(), 'undo the preset')
+            cmd(2215); wait(p, lambda: '[edit-history] redo=画风预设' in read(), 'redo the preset')
+            preset(1, 'アニメ風')
+            assert field_text(2309) == '0' and field_text(2305) == '1', ('アニメ風 is the standard look',
+                                                                        field_text(2309), field_text(2305))
 
             # 撮影: glow, diffusion and a gradient wash from the top.
             write(shell, 2309, 2); write(shell, 2311, 0.6); write(shell, 2313, 0.8); look('photo look')
