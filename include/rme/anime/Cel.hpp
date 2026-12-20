@@ -15,9 +15,19 @@ using Color = std::array<uint8_t, 4>; // straight RGBA
 struct Image {
   int width = 0, height = 0;
   std::vector<uint8_t> rgba; // straight alpha, row major, width*height*4
+  // 色指定表の記録: for each pixel, which palette style painted it (0 = none, else the style's
+  // 1-based number) and how much of the pixel's colour is that style's (255 = all of it, less
+  // where a line is blended over it). With these, changing a palette colour repaints the
+  // drawing exactly. Empty until a tool paints with a style; both planes are width*height.
+  std::vector<uint8_t> style, share;
   Image() = default;
   Image(int w, int h, Color fill = {0, 0, 0, 0});
   bool empty() const { return width == 0 || height == 0; }
+  bool tracked() const { return style.size() == size_t(width) * height && share.size() == style.size(); }
+  void track();   // make the planes (all zero) if they are not there yet
+  void untrack(); // drop them: after pixels move, the record no longer fits the picture
+  // Records that a style painted this pixel (style 0 = a colour outside the 色指定表).
+  void painted(size_t pixel, uint8_t style, uint8_t share);
   uint8_t *at(int x, int y) { return rgba.data() + (size_t(y) * width + x) * 4; }
   const uint8_t *at(int x, int y) const { return rgba.data() + (size_t(y) * width + x) * 4; }
 };
@@ -30,6 +40,7 @@ struct Brush {
   Color color{20, 20, 28, 255};
   bool erase = false;
   bool pressureSize = true; // pen pressure thins the line (入り抜き)
+  uint8_t style = 0;        // which 色指定表 colour this is, 0 = outside the palette
 };
 // 手ブレ補正: pulls each point towards the running average; 0 = raw input, 1 = heavy.
 std::vector<StrokePoint> stabilize(const std::vector<StrokePoint> &, float strength);
@@ -40,6 +51,7 @@ struct FillOptions {
   int gap = 2;      // line gaps up to this many pixels still close the area (隙間閉じ)
   int bleed = 2;    // paint creeps this far under the line so no white halo remains
   uint8_t lineAlpha = 96; // pixels at least this opaque count as line
+  uint8_t style = 0;      // which 色指定表 colour the paint is, 0 = outside the palette
 };
 // Paint bucket (PaintMan style): fills the area around (x, y) bounded by line pixels
 // of the same image. Returns the number of pixels painted (0 when (x, y) is a line).
@@ -47,6 +59,27 @@ size_t fill(Image &, int x, int y, Color, const FillOptions & = {});
 
 // The colour under (x, y), or transparent outside.
 Color pick(const Image &, int x, int y);
+
+// 線撮り / クリンナップ of a scanned pencil drawing (what Studio Ghibli's GTS does at the
+// scanner): the paper goes away and the lines become clean ink, keeping the grey ramp
+// between the two thresholds as an antialiased edge.
+struct CleanupOptions {
+  uint8_t style = 0;        // which 色指定表 colour the lines become, 0 = outside the palette
+  uint8_t ink = 150;        // grey at or below this is a solid line
+  uint8_t paper = 225;      // grey at or above this is bare paper
+  Color color{20, 20, 28, 255}; // the line colour, unless the scan's own is kept
+  bool keepColor = false;   // keep the scan's colours (blue pencil 下書き, red 影線)
+};
+Image cleanup(const Image &, const CleanupOptions & = {});
+
+// 塗り残しチェック: the paper left inside the lines, as a mask to show over the drawing.
+// Paper that reaches the edge of the sheet is the outside, so only enclosed holes show.
+Image unpainted(const Image &, Color highlight = {255, 40, 40, 150}, const FillOptions & = {});
+
+// 色指定: every pixel the drawing records as painted with `style` goes from `from` to `to`,
+// the soft edge under a line included. Returns how many pixels changed. A drawing with no
+// record (an imported image, or one transformed since) is left alone.
+size_t recolor(Image &, uint8_t style, Color from, Color to);
 
 // A selection on a drawing (選択範囲): a box, with optional per-pixel coverage inside it for
 // a lasso or a wand. Coverage is antialiased, so a rotated cut-out keeps a soft edge.
@@ -87,6 +120,12 @@ struct Camera2D {
   float x = 0, y = 0, zoom = 1, rotation = 0; // pan in paper pixels, rotation in degrees
 };
 Camera2D camera2d(const Timeline &, double frame);
+// 動画台 of one cel layer at frame: how that layer alone is panned, zoomed and turned on the
+// paper. Without a "pegbar:<layer>" track the layer sits still.
+Camera2D pegbar(const Timeline &, const std::string &layer, double frame);
+// Lays one drawing on paper-sized dst through its 動画台 alone (no 2D camera): what the
+// drawing desk shows. A still layer is laid on pixel for pixel, with no resampling.
+void layOnPaper(Image &dst, const Image &src, const Camera2D &pegbar, Blend = Blend::Normal, float opacity = 1);
 
 // Drawing lookup: the image of drawing `number` of `layer`, or nullptr.
 using Drawings = std::function<const Image *(const std::string &layer, int number)>;

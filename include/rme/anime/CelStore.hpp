@@ -7,6 +7,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace rme::anime {
 class CelStore {
@@ -33,7 +34,12 @@ public:
   int next(const std::string &layer) const;
   bool dirty() const { return !dirty_.empty(); }
   size_t save(); // writes changed drawings, returns how many
+  // 色指定: gives every drawing of these layers painted with `style` the new colour, loading
+  // the ones not in memory yet. Returns how many drawings changed.
+  size_t recolor(const std::vector<std::string> &layers, uint8_t style, Color from, Color to);
   std::filesystem::path file(const std::string &layer, int number) const;
+  // Where the 色指定 record of that drawing lives, beside its PNG.
+  std::filesystem::path record(const std::string &layer, int number) const;
   Drawings lookup();
 };
 } // namespace rme::anime

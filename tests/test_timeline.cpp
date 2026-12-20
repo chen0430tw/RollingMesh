@@ -65,6 +65,47 @@ int main() {
   check(throws([&] { t.put(box, {1, Ease::Linear, {1, 2}}); }), "wrong value width rejected");
   check(throws([&] { t.ensure("sun:1", ""); }), "unknown target rejected");
 
+  { // 色指定表: saved with the cut, and an older file simply gets the standard one.
+    check(t.palette.size() == defaultPalette().size() && !t.palette.empty(), "a cut starts with the 色指定表");
+    t.palette[3].color = {1, 2, 3, 255};
+    t.palette.push_back({"自己加的色", {9, 9, 9, 255}});
+    auto back = parseTimeline(timelineText(t));
+    check(back.palette == t.palette, "the 色指定表 round trips");
+    check(timelineText(t).find("rmetimeline 5") == 0, "the format says 5");
+    auto older = timelineText(t); // the same cut as RollingAnime wrote it before the 色指定表
+    older.erase(older.find("palette "), older.find("tracks ") - older.find("palette "));
+    older.replace(older.find("rmetimeline 5"), 13, "rmetimeline 4");
+    auto plain = parseTimeline(older);
+    check(plain.palette == defaultPalette(), "a version 4 file is read with the standard 色指定表");
+    auto broken = t;
+    broken.palette[0].name.clear();
+    check(throws([&] { broken.validate(); }), "a 色指定 needs a name");
+    t.palette = defaultPalette();
+  }
+
+  { // 律表 cell editing: a cel layer exposed 1, 2, 3 on frames 0, 1, 2.
+    auto cel = t.ensure("cel:A", "A");
+    t.put(cel, {0, Ease::Hold, {1}});
+    t.put(cel, {1, Ease::Hold, {2}});
+    t.put(cel, {2, Ease::Hold, {3}});
+    auto on = [&](int f) {
+      for (auto &k : t.tracks[cel].keys)
+        if (k.frame == f)
+          return int(std::lround(k.value[0]));
+      return -1; // nothing starts here: the drawing before it is held
+    };
+    check(t.shift(cel, 1, 1) == 2, "inserting a cell moves the two after it");
+    check(on(0) == 1 && on(1) == -1 && on(2) == 2 && on(3) == 3, "the new cell is empty, so 1 is held over it");
+    check(t.shift(cel, 1, -1) == 2 && on(1) == 2 && on(2) == 3, "closing the gap pulls them back");
+    check(t.shift(cel, 1, -1) == 1 && t.tracks[cel].keys.size() == 2 && on(1) == 3,
+          "deleting a cell drops the drawing that was on it");
+    check(t.shift(cel, 0, 0) == 0, "no shift, nothing moves");
+    check(throws([&] { t.shift(cel, t.frames, 1); }), "a cell outside the timeline is refused");
+    t.put(cel, {t.frames - 1, Ease::Hold, {9}});
+    check(t.shift(cel, t.frames - 1, 1) == 0 && on(t.frames - 1) == -1, "a cell pushed past the end is dropped");
+    t.tracks.erase(t.tracks.begin() + std::ptrdiff_t(cel));
+  }
+
   auto cam = t.ensure("camera", "镜头");
   t.put(cam, {0, Ease::EaseInOut, {0, 1, 0, .5f, .4f, 10, 1}});
   t.put(cam, {47, Ease::Linear, {0, 1, 0, 1.5f, .4f, 6, 1}});

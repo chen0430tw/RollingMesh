@@ -113,6 +113,8 @@ enum class ActionType {
   AnimeDrawn,       // text = layer, value = drawing: the canvas changed a drawing (marks the project unsaved)
   AnimeLook,        // values = shadow rgb, border, highlight, line rgb, colour trace, taper, inner lines,
                     //          glow, diffusion, gradient, gradient rgb, gradient angle, export layers, cels over 3D
+  AnimePalette,     // 色指定表: value = style index (0-based), values = r g b a (0..255), text = its
+                    // name. Every drawing painted with that style is repainted.
   AnimeMaterial     // 色指定 of the selected objects' own materials. extra = "apply" | "clear";
                     // values (apply only) = shadow rgb, border, highlight, line rgb
 };

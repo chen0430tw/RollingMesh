@@ -1402,6 +1402,14 @@ int wmain(int argc, wchar_t **argv)
                 if(!(value[0]>=0&&value[0]<=4)||!(value[1]>=0&&value[1]<=1)||!(value[2]>=0&&value[2]<=1))throw std::invalid_argument("透过光需要 0–4，柔光与渐变需要 0–1");name="撮影";
                 timeline.render.glow=value[0];timeline.render.diffusion=value[1];timeline.render.para=value[2];} // the dock keeps showing what was keyed
             else if(target=="camera2d"){if(given.size()!=4)throw std::invalid_argument("2D 镜头需要 X、Y、缩放、旋转");for(double v:given)value.push_back(float(v));if(!(value[2]>0))throw std::invalid_argument("镜头缩放必须大于 0");name="2D 镜头";}
+            else if(rme::anime::isPegbar(target)){
+                // 動画台 of one cel layer: it pans, zooms and turns on its own, under the 2D camera.
+                auto layer=rme::anime::pegbarLayer(target);
+                if(timeline.find("cel:"+layer)<0)throw std::invalid_argument("没有这个赛璐璐层："+layer);
+                if(given.size()!=4)throw std::invalid_argument("動画台需要 X、Y、缩放、旋转");
+                for(double v:given)value.push_back(float(v));
+                if(!(value[2]>0))throw std::invalid_argument("動画台缩放必须大于 0");
+                name=layer+" 動画台";}
             else if(target.starts_with("morph:")){
 #ifdef RME_HAS_MMD
                 if(!mmdModel)throw std::runtime_error("表情关键帧需要先载入 MMD 模型");int m=mmdModel->findMorph(target.substr(6));if(m<0)throw std::runtime_error("模型没有这个表情："+target.substr(6));
@@ -1541,7 +1549,7 @@ int wmain(int argc, wchar_t **argv)
             case A::AnimeKey:return "动画关键帧";case A::AnimeDeleteKey:return "删除动画关键帧";case A::AnimeMoveKey:return "移动关键帧";case A::AnimeEase:return "补间缓动";
             case A::AnimeTrack:return "动画轨道";case A::AnimeSettings:return "时间轴设置";case A::AnimeStyle:return "动漫渲染";case A::AnimeOptions:return "动画选项";
             case A::AnimeMode2D:return "2D 作画模式";case A::AnimeLook:return "动漫风格 / 撮影";case A::AnimeExpose:return "律表曝光";case A::AnimeLayer:return "新建赛璐璐层";
-            case A::AnimeMaterial:return a.extra=="clear"?"清除物件色指定":"物件色指定";
+            case A::AnimeMaterial:return a.extra=="clear"?"清除物件色指定":"物件色指定";case A::AnimePalette:return "色指定表改色";
             case A::AnimeMorph:return a.second!=0?"表情关键帧":nullptr;default:return nullptr;}};
         auto animeAction=[&](const rme::gui::Action&action)->bool{
             using A=rme::gui::ActionType;
@@ -1575,6 +1583,11 @@ int wmain(int argc, wchar_t **argv)
                     int percent=whole(std::stod(action.extra.substr(5)),"不透明度",0,100);t.opacity=float(percent)/100;celOverlayKey.clear();}
                 else if(action.extra=="bake"){if(t.locked)throw std::runtime_error("轨道已锁定");if(rme::anime::isCel(t.target))throw std::invalid_argument("赛璐璐层本来就是定格的原画");
                     int step=std::max(2,timeline.exposure(t));auto n=timeline.bake(i,step);gui->feedback("已转为每 "+std::to_string(step)+" 帧一张的定格关键帧（含原关键帧与动作极点），共 "+std::to_string(n)+" 个");}
+                else if(action.extra=="insert"||action.extra=="remove"){
+                    // 律表: open or close one cell of this layer, the frames after it moving along.
+                    if(t.locked)throw std::runtime_error("层已锁定");
+                    auto moved=timeline.shift(i,frame,action.extra=="insert"?1:-1);
+                    gui->feedback(std::string(action.extra=="insert"?"已插入一格，后面 ":"已删掉这一格，后面 ")+std::to_string(moved)+" 格跟着移动");}
                 else throw std::invalid_argument("未知轨道操作");edited("track "+action.extra);applyTimeline(animeFrame);break;}
             case A::AnimeSettings:{
                 auto next=timeline;auto v=action.values;if(v.size()!=3)throw std::invalid_argument("时间轴设置不完整");
@@ -1647,6 +1660,24 @@ int wmain(int argc, wchar_t **argv)
                 if(number<0){if(!timeline.erase(i,frame))throw std::invalid_argument("这一帧没有曝光");}
                 else timeline.put(i,{frame,rme::anime::Ease::Hold,{float(number)}});
                 edited("expose "+action.text+" drawing="+std::to_string(number));break;}
+            case A::AnimePalette:{
+                // 色指定表: the palette and the drawings are apart, so a colour can change after
+                // the fact and every drawing painted with it follows.
+                int i=int(action.value);
+                if(i<0||size_t(i)>=timeline.palette.size())throw std::invalid_argument("色指定表里没有这一色");
+                if(action.values.size()!=4)throw std::invalid_argument("色指定需要 R、G、B、A 四个值");
+                std::array<uint8_t,4> next{};
+                for(size_t c=0;c<4;++c){int v=whole(action.values[c],"色指定",0,255);next[c]=uint8_t(v);}
+                auto&style=timeline.palette[size_t(i)];auto before=style.color;
+                if(before==next){gui->feedback("颜色没有变");break;}
+                style.color=next;
+                std::vector<std::string> layers;
+                for(auto&t:timeline.tracks)if(rme::anime::isCel(t.target))layers.push_back(rme::anime::celLayer(t.target));
+                auto drawings=cels.recolor(layers,uint8_t(i+1),before,next);
+                celOverlayKey.clear();projectDirty=true;
+                edited("palette "+std::to_string(i)+" drawings="+std::to_string(drawings));
+                gui->feedback("已改色："+style.name+"，"+std::to_string(drawings)+" 张原画跟着变");
+                publishTimeline();break;}
             case A::AnimeDrawn:projectDirty=true;std::cout<<"[anime] drawn "<<action.text<<'-'<<int(action.value)<<std::endl;break;
             case A::AnimeMorph:{
 #ifdef RME_HAS_MMD
@@ -2801,6 +2832,7 @@ int wmain(int argc, wchar_t **argv)
                 auto cam=rme::anime::camera2d(timeline,animeFrame);
                 std::string key=std::to_string(w)+'x'+std::to_string(h)+'/'+std::to_string(cels.revision())+'/'+std::to_string(cam.x)+','+std::to_string(cam.y)+','+std::to_string(cam.zoom)+','+std::to_string(cam.rotation);
                 for(auto&t:timeline.tracks)if(rme::anime::isCel(t.target)&&!t.hidden)key+='/'+t.target+'='+std::to_string(rme::anime::exposedDrawing(timeline,rme::anime::celLayer(t.target),animeFrame))+'*'+std::to_string(t.opacity)+rme::anime::blendName(t.blend);
+                for(auto&t:timeline.tracks)if(rme::anime::isPegbar(t.target)&&!t.hidden){auto p=rme::anime::pegbar(timeline,rme::anime::pegbarLayer(t.target),animeFrame);key+='/'+t.target+'='+std::to_string(p.x)+','+std::to_string(p.y)+','+std::to_string(p.zoom)+','+std::to_string(p.rotation);}
                 if(key!=celOverlayKey){
                     auto image=rme::anime::compose(timeline,animeFrame,cels.lookup(),int(w),int(h),{0,0,0,0});
                     auto texture=d->createTexture({w,h,1,1,Format::RGBA8,TextureUsage::Sampled,"cel layer over 3D"},std::as_bytes(std::span(image.rgba)));

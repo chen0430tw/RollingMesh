@@ -38,6 +38,9 @@ struct Key {
 //   "morph:<name>"  expression of the MMD model: weight 0..1
 //   "bone:<n>"      bone n of the MMD model (0-based): local rotation x y z in degrees, added
 //                   on top of the motion, as the 动作 panel's keys are
+//   "pegbar:<name>" 動画台 of one cel layer: pan x y in paper pixels, zoom, rotation in
+//                   degrees, around the middle of the paper. Each layer moves on its own,
+//                   so a BG can pan while the character layer stays put (multiplane).
 //   "light:<n>"     scene light n (0-based): x y z (direction when directional), r g b, intensity
 //   "cel:<layer>"   2D cel layer: drawing number exposed (0 = blank); always held, never tweened
 //   "camera2d"      2D camera work: pan x, pan y (paper pixels), zoom, rotation (degrees)
@@ -59,6 +62,8 @@ std::string boneTarget(unsigned bone);
 std::optional<int> boneIndex(std::string_view target);
 bool isCel(std::string_view target);
 std::string celLayer(std::string_view target); // name after "cel:"
+bool isPegbar(std::string_view target);
+std::string pegbarLayer(std::string_view target); // name after "pegbar:"
 
 struct RenderStyle {
   bool toon = true, outline = true;
@@ -77,6 +82,17 @@ struct RenderStyle {
   std::array<float, 3> paraColor{1, .72f, .5f};
   float paraAngle = 0;
 };
+// 色指定表: one colour of the palette the cut is painted with. A drawing records which style
+// painted each of its pixels, so changing a colour here repaints every drawing that used it,
+// the way Toonz keeps the painting and the palette apart.
+struct PaletteStyle {
+  std::string name;
+  std::array<uint8_t, 4> color{0, 0, 0, 255};
+  bool operator==(const PaletteStyle &) const = default;
+};
+// The 色指定表 a new cut starts from: line colours first, then the flat and shadow pairs.
+const std::vector<PaletteStyle> &defaultPalette();
+
 // Ghosts of animated objects before (blue) and after (green) the current frame.
 struct Onion {
   bool enabled = false;
@@ -94,6 +110,7 @@ struct Timeline {
   int paperWidth = 1920, paperHeight = 1080;  // 2D drawing paper
   bool exportLayers = false;                  // also export colour / line / cel layers as transparent PNGs
   bool celsOver3d = false;                    // 3D mode: cel layers composited over the 3D picture
+  std::vector<PaletteStyle> palette = defaultPalette(); // 色指定表, styles numbered from 1
 
   int find(std::string_view target) const;
   // Index of the track for target, made (with name) when missing.
@@ -101,6 +118,9 @@ struct Timeline {
   void put(size_t track, Key);
   bool erase(size_t track, int frame);
   bool move(size_t track, int from, int to);
+  // 律表 editing: every key of the track from `at` on moves `by` frames (+1 opens a gap at
+  // `at`, -1 closes it). Keys pushed off either end are dropped. Returns how many moved.
+  size_t shift(size_t track, int at, int by);
   bool setEase(size_t track, int frame, Ease);
   // Frame actually shown for frame under the 1s/2s/3s exposure.
   int exposed(int frame) const;

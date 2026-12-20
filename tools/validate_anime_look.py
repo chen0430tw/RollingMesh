@@ -155,7 +155,7 @@ def main():
 
             save()
             text = (workspace / 'Anime' / 'timeline.rmetl').read_text(encoding='utf-8')
-            assert text.startswith('rmetimeline 4\n'), text[:40]   # the version 3 file above still reads
+            assert text.startswith('rmetimeline 5\n'), text[:40]   # the version 3 file above still reads
             assert '\nlayers 1 1\n' in text and '\nphoto 3 0.6' in text, text
             assert '"photo" 0 0 0 1 normal 2\n' in text, text      # opacity and blend follow the exposure
             errors = [l for l in read().splitlines() if 'VUID' in l or 'D3D12 ERROR' in l or '[gui-error]' in l]
