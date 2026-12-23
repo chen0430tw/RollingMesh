@@ -25,5 +25,8 @@ public:
   Image draw(const View &, uint32_t width, uint32_t height, int hover = -1);
   // A title or Esc screen; its buttons come back in Image::choices.
   Image drawMenu(const MenuScreen &, uint32_t width, uint32_t height, int hover = -1);
+  // Game text from a script: a status panel in the top left corner, and a banner in the
+  // middle whose first line is large. Empty text leaves its part out.
+  Image drawHud(const std::string &status, const std::string &banner, uint32_t width, uint32_t height);
 };
 } // namespace rme::avg

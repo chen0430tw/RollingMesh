@@ -48,6 +48,14 @@ namespace Rme {
   [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.InternalCall)] public static extern int TryGetPosition(ulong id,out float x,out float y,out float z);
   [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.InternalCall)] public static extern int TrySetPosition(ulong id,float x,float y,float z);
   [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.InternalCall)] public static extern int TryDestroy(ulong id);
+  // The playable character's feet. 0 when nothing is playable.
+  [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.InternalCall)] public static extern int TryGetPlayer(out float x,out float y,out float z);
+  // Puts the character there, standing still, once this update succeeds.
+  [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.InternalCall)] public static extern int TryMovePlayer(float x,float y,float z);
+  // Text over the game, until replaced: a status panel in the top left corner and a banner
+  // in the middle whose first line is large. Null or "" hides that part. Lines end with \n.
+  [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.InternalCall)] public static extern int ShowText(string status,string banner);
+  // 0 forward, 1 back, 2 left, 3 right, 13 interact (Space: also jumps), 14 sprint; 0..1.
   [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.InternalCall)] public static extern float ActionValue(int action);
   [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.InternalCall)] public static extern int Raycast(float ax,float ay,float az,float bx,float by,float bz,out ulong id,out float fraction);
  }

@@ -20,5 +20,11 @@ struct GameplayApi {
     std::function<std::optional<Vec3>(uint64_t)> position;
     std::function<void(std::span<const SceneCommand>)> apply;
     std::function<std::optional<SceneHit>(Vec3,Vec3)> raycast;
+    // The playable character: where its feet are, and putting it somewhere else.
+    std::function<std::optional<Vec3>()> player;
+    std::function<void(Vec3)> movePlayer;
+    // Text over the game: a status panel in the top left corner and a banner in the
+    // middle (its first line is large). Stays until replaced; empty hides that part.
+    std::function<void(const std::string&,const std::string&)> showText;
 };
 }

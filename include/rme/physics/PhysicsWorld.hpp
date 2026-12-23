@@ -30,7 +30,8 @@ public:
     void clear();
     void step(float seconds);
     void moveCharacter(BodyId,Vec3 displacement);
-    void jump(BodyId,float speed=4.5f);
+    // Only from the ground, unless `airborne` (the caller allows a moment after running off an edge).
+    void jump(BodyId,float speed=4.5f,bool airborne=false);
     bool grounded(BodyId)const;
     Vec3 position(BodyId)const;
     void position(BodyId,Vec3);
