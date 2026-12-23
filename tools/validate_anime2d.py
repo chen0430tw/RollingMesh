@@ -31,6 +31,7 @@ SIZE, STAB, TAPER, GAP, LAYER = 109, 110, 111, 112, 113
 NEWDRAW, BLANK, CAMX, CAMY, CAMZOOM, CAMROT, CAMKEY = 115, 116, 119, 120, 121, 122, 123
 NUMBER, EXPOSE, INFO = 126, 127, 125
 MOVEX, MOVEY, SCALE, ROTATE, TRANSFORM, DESELECT, INBETWEEN = 128, 129, 130, 131, 132, 133, 134
+THRESHOLD, CLEANUP, FILLCHECK, PEGKEY, RESTYLE = 135, 136, 137, 138, 139
 # Palette rows
 INK, SHADE_LINE, HIGHLIGHT_LINE, SKIN, SKIN_SHADE, BLUSH = 0, 1, 2, 3, 4, 5
 HAIR, HAIR_SHADE, HAIR_LIGHT, EYE_WHITE, IRIS, IRIS_SHADE, PUPIL, MOUTH = 6, 7, 8, 9, 10, 11, 12, 13
@@ -359,6 +360,31 @@ def main():
         tween = (workspace / 'Anime' / 'cels' / 'A' / '5.png')
         around = [(workspace / 'Anime' / 'cels' / 'A' / f'{n}.png').read_bytes() for n in (1, 4)]
         assert tween.exists() and tween.read_bytes() not in around, 'the in-between is neither of its neighbours'
+        # 線のクリンナップ and 塗り残しチェック on the in-between, which has soft SDF edges.
+        cleaned = drawn(); d.field(THRESHOLD, 150); d.press(CLEANUP)
+        settle('cleanup', lambda: drawn() > cleaned)
+        d.press(FILLCHECK); time.sleep(.3); d.press(FILLCHECK)   # the overlay goes on and off
+        # 動画台 (pegbar): layer A alone slides and zooms, the other layers staying put.
+        d.layer('A'); seek(0)
+        d.field(CAMX, 0); d.field(CAMY, 0); d.field(CAMZOOM, 1); d.field(CAMROT, 0); d.press(PEGKEY)
+        seek(47); d.field(CAMX, 40); d.field(CAMY, 20); d.field(CAMZOOM, 1.1); d.field(CAMROT, 0); d.press(PEGKEY)
+        settle('pegbar keys', lambda: count('[anime] key pegbar:A') == 2)
+        # 色指定表: the palette and the picture are apart, so the skin shadow can change now and
+        # every drawing painted with it follows.
+        d.layer('B'); d.color(SKIN_SHADE)
+        before_recolor = count('[anime] palette ')
+        assert u.SendMessageW(canvas, WM_APP + 45, 0, 0x00C08040), 'restyle refused'
+        settle('restyle', lambda: count('[anime] palette ') > before_recolor)
+        line = [l for l in read().splitlines() if '[anime] palette ' in l][-1]
+        assert ' drawings=' in line and int(line.split('drawings=')[1].split()[0]) >= 1, line
+        save_before = count('[project] saved=')
+        u.PostMessageW(shell, 0x111, 1300, 0); wait(p, lambda: count('[project] saved=') > save_before, 'save the 色指定')
+        text = (workspace / 'Anime' / 'timeline.rmetl').read_text(encoding='utf-8')
+        assert text.startswith('rmetimeline 6\n'), text[:40]
+        assert '"pegbar:A"' in text and 'palette 21' in text, text[:400]
+        assert '"肤 影" 64 128 192 255' in text, [l for l in text.splitlines() if '肤 影' in l]
+        records = sorted(str(c.relative_to(workspace)) for c in (workspace / 'Anime' / 'cels').rglob('*.rmecm'))
+        assert records, 'the 色指定 record is saved beside the drawings'
         # Preview: GIF at 24 fps (each drawing held for 2 frames) and a contact sheet.
         small = [im.resize((640, 360), Image.LANCZOS) for im in images]
         small[0].save(OUT / 'clip.gif', save_all=True, append_images=small[1:], duration=42, loop=0)
@@ -369,7 +395,29 @@ def main():
         images[0].save(OUT / 'frame01.png'); images[16].save(OUT / 'frame17_blink.png'); images[26].save(OUT / 'frame27_mouth.png'); images[47].save(OUT / 'frame48.png')
         errors = [l for l in read().splitlines() if 'VUID' in l or '[gui-error]' in l]
         assert not errors, errors[:5]
-        print({'frames': len(frames), 'cels': cels, 'sheet_rows': len(sheet), 'drawn': drawn()})
+        tally = {'frames': len(frames), 'cels': cels, 'sheet_rows': len(sheet), 'drawn': drawn()}
+        # Reopen the cut: the 色指定表 and the per-pixel record come back from disk, so a colour
+        # can still be changed tomorrow.
+        u.PostMessageW(shell, 0x10, 0, 0); p.wait(30)
+        again = OUT / 'reopen.log'
+        with again.open('w', encoding='utf-8') as f2:
+            p = subprocess.Popen([str(ROOT / 'build_msvc/RollingAnime.exe'), '--backend=vulkan', f'--project={workspace}',
+                                  '--gamepad=0', '--audio-offline', '--discard-on-close', '--validation'],
+                                 stdout=f2, stderr=subprocess.STDOUT)
+        read = lambda: again.read_text(encoding='utf-8', errors='replace')
+        shell = wait(p, lambda: find(p).get('RME_EditorSuite'), 'window again')
+        u.ShowWindow(shell, 3)
+        ch = wait(p, lambda: find(p, shell) if 'RME_AnimeCanvas' in find(p, shell) else None, 'desk again')
+        canvas = ch['RME_AnimeCanvas']
+        wait(p, lambda: '[anime] timeline=' in read(), 'timeline read back')
+        d2 = Desk(p, canvas, read)
+        d2.layer('B'); d2.color(SKIN_SHADE)
+        assert u.SendMessageW(canvas, WM_APP + 45, 0, 0x00204080), 'restyle refused after reopen'
+        wait(p, lambda: '[anime] palette ' in read(), 'restyle after reopen')
+        line = [l for l in read().splitlines() if '[anime] palette ' in l][-1]
+        assert int(line.split('drawings=')[1].split()[0]) >= 1, ('the 色指定 record survived saving', line)
+        assert not [l for l in read().splitlines() if '[gui-error]' in l], read()[-400:]
+        print(tally)
         print('anime 2d validation passed')
     finally:
         if p.poll() is None:

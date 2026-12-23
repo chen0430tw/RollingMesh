@@ -13,7 +13,8 @@ class ScriptEditor
     std::unique_ptr<Impl> impl;
 
   public:
-    ScriptEditor(void *owner, mmd::Model *target, bool show = false);
+    // tools: put the editor into the owner's menu bar and on F6; off in a finished game.
+    ScriptEditor(void *owner, mmd::Model *target, bool show = false, bool tools = true);
     ~ScriptEditor();
     bool message(void *nativeMsg);
     void update(float dt);

@@ -55,7 +55,7 @@ void World::remove(BodyId id){auto i=impl_->entries.find(id);if(i==impl_->entrie
 void World::clear(){while(!impl_->entries.empty())remove(impl_->entries.begin()->first);}
 void World::step(float dt){if(!std::isfinite(dt)||dt<0||dt>.25f)throw std::invalid_argument("invalid physics timestep");if(dt>0)impl_->world.stepSimulation(dt,0);}
 void World::moveCharacter(BodyId id,Vec3 displacement){if(!finite(displacement))throw std::invalid_argument("invalid displacement");auto&e=impl_->entries.at(id);if(!e.controller)throw std::invalid_argument("not a character");e.controller->setWalkDirection(v(displacement));}
-void World::jump(BodyId id,float speed){if(!std::isfinite(speed)||speed<=0)throw std::invalid_argument("invalid jump speed");auto&e=impl_->entries.at(id);if(!e.controller)throw std::invalid_argument("not a character");if(grounded(id))e.controller->jump(btVector3{0,speed,0});}
+void World::jump(BodyId id,float speed,bool airborne){if(!std::isfinite(speed)||speed<=0)throw std::invalid_argument("invalid jump speed");auto&e=impl_->entries.at(id);if(!e.controller)throw std::invalid_argument("not a character");if(airborne||grounded(id))e.controller->jump(btVector3{0,speed,0});}
 bool World::grounded(BodyId id)const{
     auto&e=impl_->entries.at(id);if(!e.controller||e.controller->getLinearVelocity().y()>.05f)return false;
     auto from=e.object->getWorldTransform(),to=from;to.setOrigin(from.getOrigin()-btVector3{0,.05f,0});

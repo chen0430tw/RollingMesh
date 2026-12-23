@@ -52,7 +52,12 @@ enum CanvasControl : unsigned {
   CvApplyTransform,
   CvDeselect,
   CvInbetween,  // 自動中割 between the drawings around this frame
-  CvLabelFirst = 140
+  CvThreshold,  // scan cleanup: the grey at which a line is solid
+  CvCleanup,    // クリンナップ of the drawing: paper away, lines cleaned
+  CvFillCheck,  // 塗り残しチェック overlay
+  CvPegKey,     // 動画台: key the four fields on this layer instead of the camera
+  CvRestyle,    // 色指定: change the colour of the style in hand across the project
+  CvLabelFirst = 160 // keeps room for new tools above
 };
 // Messages for automated checks: paper → client mapping and the active drawing.
 constexpr UINT CanvasPaperOrigin = WM_APP + 40; // returns MAKELONG(left, top) of the paper in client pixels
@@ -60,6 +65,7 @@ constexpr UINT CanvasPaperScale = WM_APP + 41;  // returns client pixels per pap
 constexpr UINT CanvasSetColor = WM_APP + 42;    // lParam = 0x00BBGGRR (opaque)
 constexpr UINT CanvasProbe = WM_APP + 43;       // wParam, lParam = paper x, y: RGBA of the active drawing (A in the top byte)
 constexpr UINT CanvasSelection = WM_APP + 44;   // returns the selection box as MAKELONG(width, height), 0 when none
+constexpr UINT CanvasRestyle = WM_APP + 45;     // lParam = 0x00BBGGRR: 改色 of the style in hand, without the dialog
 
 class CelCanvas {
 public:
@@ -112,7 +118,11 @@ private:
   void select(anime::Selection);
   void applyTransform();
   void clearSelected();
-  void autoInbetween(); // 自動中割 from the drawings before and after this frame
+  void autoInbetween();
+  void cleanupDrawing();
+  void refreshPalette();
+  int styleIndex() const;     // 色指定表 entry in hand, -1 for 自定义
+  uint8_t paintStyle() const; // what a drawing records for it (0 = outside the table) // 自動中割 from the drawings before and after this frame
   void snapshot(const std::string &layer, int number, const wchar_t *label);
   void expose(int number);
   anime::Color color() const;
@@ -151,7 +161,9 @@ private:
   Dib stackDib_;
   std::string stackKey_;
   anime::Selection selection_;
-  Dib selectionDib_; // the edge of the selection, drawn over the paper
+  Dib selectionDib_;   // the edge of the selection, drawn over the paper
+  Dib checkDib_;       // 塗り残しチェック: the paper still left inside the lines
+  std::string checkKey_;
   bool selecting_ = false;
   float selX_ = 0, selY_ = 0;                 // where a marquee drag started, in paper pixels
   std::vector<anime::StrokePoint> lasso_;

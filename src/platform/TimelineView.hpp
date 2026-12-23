@@ -56,6 +56,7 @@ private:
   std::optional<int> key_;
   int scroll_ = 0, rowScroll_ = 0, cell_ = 10; // first visible frame, first visible row, cell width (96-dpi)
   enum class Drag { None, Scrub, Key } drag_ = Drag::None;
+  std::wstring typed_; // 律表: the drawing number being typed into the cell in hand
   int dragFrom_ = 0, dragTo_ = 0;
 };
 } // namespace rme::gui

@@ -98,12 +98,14 @@ void TimelineView::seek(int frame) {
   frame = std::clamp(frame, 0, std::max(0, timeline_.frames - 1));
   if (frame != frame_) {
     frame_ = frame;
+    typed_.clear();
     emit_({ActionType::AnimeSeek, double(frame)});
   }
   scrollToFrame();
   InvalidateRect(hwnd_, nullptr, FALSE);
 }
 void TimelineView::select(int track, std::optional<int> key) {
+  typed_.clear();
   track_ = track >= 0 && track < int(timeline_.tracks.size()) ? timeline_.tracks[size_t(track)].target : "";
   key_ = key;
   InvalidateRect(hwnd_, nullptr, FALSE);
@@ -157,6 +159,9 @@ void TimelineView::menu(POINT screen) {
     AppendMenuW(alpha, MF_STRING | (cel && now == percents[i] ? MF_CHECKED : 0), 40 + i, label);
   }
   AppendMenuW(m, MF_POPUP | (cel ? 0 : MF_GRAYED), reinterpret_cast<UINT_PTR>(alpha), rme::gui::tr(L"本层不透明度"));
+  // 律表 cell editing, as in an X-sheet: open or close one cell of this layer.
+  AppendMenuW(m, MF_STRING | (cel ? 0 : MF_GRAYED), 7, rme::gui::tr(L"插入一格（后面顺延）\tInsert"));
+  AppendMenuW(m, MF_STRING | (cel ? 0 : MF_GRAYED), 8, rme::gui::tr(L"删掉这一格（后面前移）\tShift+Delete"));
   AppendMenuW(m, MF_STRING | (has ? 0 : MF_GRAYED), 5, rme::gui::tr(L"删除轨道"));
   int chosen = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen.x, screen.y, 0, hwnd_, nullptr);
   DestroyMenu(m);
@@ -177,6 +182,10 @@ void TimelineView::menu(POINT screen) {
   } else if (chosen >= 30 && chosen < 30 + int(anime::blendCount) && cel) {
     Action a{ActionType::AnimeTrack, 0, 0, track_};
     a.extra = "blend" + std::to_string(chosen - 30);
+    emit_(std::move(a));
+  } else if ((chosen == 7 || chosen == 8) && cel) {
+    Action a{ActionType::AnimeTrack, double(frame_), 0, track_};
+    a.extra = chosen == 7 ? "insert" : "remove";
     emit_(std::move(a));
   } else if (chosen >= 40 && chosen <= 45 && cel) {
     Action a{ActionType::AnimeTrack, 0, 0, track_};
@@ -311,8 +320,35 @@ LRESULT TimelineView::handle(UINT m, WPARAM w, LPARAM l) {
     InvalidateRect(hwnd_, nullptr, FALSE);
     return 0;
   }
+  case WM_CHAR: {
+    // 律表: type a drawing number into the cell in hand, Enter puts it on the sheet.
+    if (!anime::isCel(track_))
+      return 0;
+    if (w >= L'0' && w <= L'9') {
+      if (typed_.size() < 4)
+        typed_.push_back(wchar_t(w));
+    } else if (w == VK_BACK && !typed_.empty())
+      typed_.pop_back();
+    else if (w == VK_RETURN && !typed_.empty()) {
+      int number = _wtoi(typed_.c_str());
+      typed_.clear();
+      emit_({ActionType::AnimeExpose, double(frame_), double(number), anime::celLayer(track_)});
+    } else if (w == VK_ESCAPE)
+      typed_.clear();
+    else
+      return 0;
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    return 0;
+  }
   case WM_KEYDOWN: {
     int track = timeline_.find(track_);
+    if (anime::isCel(track_) && (w == VK_INSERT || (w == VK_DELETE && GetKeyState(VK_SHIFT) < 0))) {
+      // Insert / Shift+Delete open and close a cell, the frames after it moving along.
+      Action a{ActionType::AnimeTrack, double(frame_), 0, track_};
+      a.extra = w == VK_INSERT ? "insert" : "remove";
+      emit_(std::move(a));
+      return 0;
+    }
     switch (w) {
     case VK_LEFT: seek(frame_ - 1); return 0;
     case VK_RIGHT: seek(frame_ + 1); return 0;
@@ -372,8 +408,42 @@ void TimelineView::paint(HDC dc, RECT r) {
     bool chosen = t.target == track_;
     if (chosen)
       fill(dc, {0, y, r.right, y + rowH}, selectedRow);
+    // 律表 of a cel layer: the drawing number where its exposure starts, held across the
+    // cells after it (× is a blank cel). Too narrow to write in, it falls back to dots.
+    bool sheet = anime::isCel(t.target) && cw >= px(11);
+    if (sheet) {
+      for (size_t k = 0; k < t.keys.size(); ++k) {
+        int from = t.keys[k].frame;
+        int to = (k + 1 < t.keys.size() ? t.keys[k + 1].frame : frames) - 1;
+        if (to < scroll_ || from > last)
+          continue;
+        int number = t.keys[k].value.empty() ? 0 : int(std::lround(t.keys[k].value[0]));
+        RECT run{std::max(left, xOf(from)), y + px(3), std::min(long(r.right), long(xOf(to + 1))), y + rowH - px(3)};
+        if (run.right > run.left)
+          fill(dc, run, t.hidden ? beyond : number > 0 ? hold : beyond);
+        if (to > from) { // held: a line through the cells the drawing stays on
+          int my = y + rowH / 2, x0 = std::max(left, xOf(from) + cw / 2), x1 = std::min(long(r.right), long(xOf(to) + cw / 2));
+          if (x1 > x0)
+            fill(dc, {x0, my, x1, my + 1}, t.hidden ? muted : keyColor);
+        }
+        if (from >= scroll_ && from <= last) {
+          bool hot = chosen && key_ && *key_ == from;
+          SetTextColor(dc, t.hidden ? muted : hot ? accent : keyColor);
+          RECT cell{xOf(from), y, xOf(from) + cw, y + rowH};
+          auto text = number > 0 ? std::to_wstring(number) : std::wstring(L"×");
+          DrawTextW(dc, text.c_str(), -1, &cell, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+      }
+      // What is being typed into the cell in hand, before Enter puts it on the sheet.
+      if (chosen && !typed_.empty() && frame_ >= scroll_ && frame_ <= last) {
+        RECT cell{xOf(frame_), y + px(2), xOf(frame_) + cw, y + rowH - px(2)};
+        fill(dc, cell, RGB(255, 246, 214));
+        SetTextColor(dc, RGB(176, 96, 16));
+        DrawTextW(dc, typed_.c_str(), -1, &cell, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+      }
+    }
     // Tween spans between keys.
-    for (size_t k = 0; k + 1 < t.keys.size(); ++k) {
+    for (size_t k = 0; !sheet && k + 1 < t.keys.size(); ++k) {
       auto &a = t.keys[k], &b = t.keys[k + 1];
       if (b.frame < scroll_ || a.frame > last)
         continue;
@@ -399,6 +469,8 @@ void TimelineView::paint(HDC dc, RECT r) {
     }
     // Keys: filled dots; the highlighted one in the accent colour.
     for (auto &k : t.keys) {
+      if (sheet && !(drag_ == Drag::Key && chosen && k.frame == dragFrom_))
+        continue; // the sheet shows numbers instead, but a cell being dragged keeps its dot
       int f = k.frame;
       if (drag_ == Drag::Key && chosen && f == dragFrom_)
         f = dragTo_;

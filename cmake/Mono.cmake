@@ -56,6 +56,7 @@ if(RME_ENABLE_MONO AND TARGET rme_mmd_model AND WIN32 AND EXISTS "${RME_MONO_ROO
     add_custom_target(rme_gameplay_script ALL DEPENDS "${RME_GAMEPLAY_SCRIPT}")
     add_executable(test_gameplay_mono tests/test_gameplay_mono.cpp)
     target_link_libraries(test_gameplay_mono PRIVATE rme_mono)
+    target_compile_options(test_gameplay_mono PRIVATE /utf-8)
     target_compile_definitions(test_gameplay_mono PRIVATE RME_GAMEPLAY_SCRIPT="${RME_GAMEPLAY_SCRIPT}")
     add_dependencies(test_gameplay_mono rme_gameplay_script)
     add_test(NAME test_gameplay_mono COMMAND test_gameplay_mono)

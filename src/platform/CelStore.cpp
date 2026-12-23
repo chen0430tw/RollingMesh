@@ -2,6 +2,7 @@
 #include "rme/editor/EditorAssets.hpp"
 #include "rme/stack/SpriteStack.hpp"
 #include <algorithm>
+#include <fstream>
 #include <stdexcept>
 
 namespace rme::anime {
@@ -12,6 +13,32 @@ std::filesystem::path fromUtf8(const std::string &s) {
 std::string utf8(const std::filesystem::path &p) {
   auto s = p.u8string();
   return {reinterpret_cast<const char *>(s.data()), s.size()};
+}
+// 色指定 record of a drawing: the two planes, run-length encoded, beside its PNG.
+constexpr char recordMagic[6] = {'R', 'M', 'E', 'C', 'M', '1'};
+void writePlane(std::ofstream &f, const std::vector<uint8_t> &plane) {
+  for (size_t i = 0; i < plane.size();) {
+    size_t run = 1;
+    while (run < 65535 && i + run < plane.size() && plane[i + run] == plane[i])
+      ++run;
+    uint8_t head[3]{uint8_t(run & 0xff), uint8_t(run >> 8), plane[i]};
+    f.write(reinterpret_cast<const char *>(head), 3);
+    i += run;
+  }
+}
+bool readPlane(std::ifstream &f, std::vector<uint8_t> &plane, size_t pixels) {
+  plane.clear();
+  plane.reserve(pixels);
+  while (plane.size() < pixels) {
+    uint8_t head[3]{};
+    if (!f.read(reinterpret_cast<char *>(head), 3))
+      return false;
+    size_t run = size_t(head[0]) | (size_t(head[1]) << 8);
+    if (!run || plane.size() + run > pixels)
+      return false;
+    plane.insert(plane.end(), run, head[2]);
+  }
+  return true;
 }
 std::string folderName(const std::string &layer) {
   std::string out;
@@ -31,6 +58,9 @@ void CelStore::open(const std::string &projectRoot) {
 std::filesystem::path CelStore::file(const std::string &layer, int number) const {
   return root_ / fromUtf8(folderName(layer)) / (std::to_wstring(number) + L".png");
 }
+std::filesystem::path CelStore::record(const std::string &layer, int number) const {
+  return root_ / fromUtf8(folderName(layer)) / (std::to_wstring(number) + L".rmecm");
+}
 const Image *CelStore::get(const std::string &layer, int number) {
   auto key = std::make_pair(layer, number);
   if (auto it = cache_.find(key); it != cache_.end())
@@ -48,6 +78,19 @@ const Image *CelStore::get(const std::string &layer, int number) {
   img.width = t.width;
   img.height = t.height;
   img.rgba = std::move(t.rgba);
+  // 色指定 record, when the drawing was painted with the palette.
+  std::ifstream rec(record(layer, number), std::ios::binary);
+  if (rec) {
+    char magic[6]{};
+    int32_t w = 0, h = 0;
+    if (rec.read(magic, 6) && std::equal(std::begin(magic), std::end(magic), std::begin(recordMagic)) &&
+        rec.read(reinterpret_cast<char *>(&w), 4) && rec.read(reinterpret_cast<char *>(&h), 4) && w == img.width &&
+        h == img.height) {
+      auto pixels = size_t(w) * size_t(h);
+      if (!readPlane(rec, img.style, pixels) || !readPlane(rec, img.share, pixels))
+        img.untrack(); // a damaged record is no record; the drawing itself is fine
+    }
+  }
   return &(cache_[key] = std::move(img));
 }
 Image &CelStore::edit(const std::string &layer, int number, int width, int height) {
@@ -99,10 +142,39 @@ size_t CelStore::save() {
     t.height = it->second.height;
     t.rgba = it->second.rgba;
     stack::savePng(utf8(path), t);
+    auto side = record(key.first, key.second);
+    std::error_code e;
+    if (it->second.tracked()) {
+      std::ofstream rec(side, std::ios::binary | std::ios::trunc);
+      int32_t w = it->second.width, h = it->second.height;
+      rec.write(recordMagic, 6);
+      rec.write(reinterpret_cast<const char *>(&w), 4);
+      rec.write(reinterpret_cast<const char *>(&h), 4);
+      writePlane(rec, it->second.style);
+      writePlane(rec, it->second.share);
+    } else
+      std::filesystem::remove(side, e); // the drawing no longer carries a record
     ++n;
   }
   dirty_.clear();
   return n;
+}
+size_t CelStore::recolor(const std::vector<std::string> &layers, uint8_t style, Color from, Color to) {
+  size_t changed = 0;
+  for (auto &layer : layers) {
+    int top = next(layer); // drawings are numbered 1..top-1, in memory or on disk
+    for (int n = 1; n < top; ++n) {
+      auto *img = get(layer, n);
+      if (!img || !img->tracked())
+        continue;
+      auto &edited = const_cast<Image &>(*img);
+      if (anime::recolor(edited, style, from, to)) {
+        touched(layer, n);
+        ++changed;
+      }
+    }
+  }
+  return changed;
 }
 Drawings CelStore::lookup() {
   return [this](const std::string &layer, int number) { return get(layer, number); };

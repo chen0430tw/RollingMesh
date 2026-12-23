@@ -86,16 +86,27 @@ stream::Asset loadModel(const std::string &path) {
       for (size_t i = 0; i + 2 < g.indices.size(); i += 3)
         out.model.mesh.triangles.push_back(
             {g.indices[i], g.indices[i + 1], g.indices[i + 2], 0});
-      if (!g.texRgba.empty()) {
-        TxdTexture t;
-        t.name = "baseColor";
-        t.width = g.texW;
-        t.height = g.texH;
-        t.rgba = std::move(g.texRgba);
-        out.images.push_back(std::move(t));
+      // Every primitive keeps its own material: base colour and, if it has one, its texture.
+      std::vector<std::string> names(g.materials.size());
+      for (auto &part : g.primitives) {
+        ModelSurface surface{part.first, part.count, ""};
+        if (part.material < g.materials.size()) {
+          auto &m = g.materials[part.material];
+          surface.color = {m.color[0], m.color[1], m.color[2], m.color[3]};
+          auto &name = names[part.material];
+          if (name.empty() && !m.rgba.empty()) {
+            name = "baseColor" + std::to_string(part.material);
+            TxdTexture t;
+            t.name = name;
+            t.width = m.width;
+            t.height = m.height;
+            t.rgba = std::move(m.rgba);
+            out.images.push_back(std::move(t));
+          }
+          surface.texture = name;
+        }
+        out.model.surfaces.push_back(std::move(surface));
       }
-      out.model.surfaces.push_back({0, uint32_t(g.indices.size()),
-                                    out.images.empty() ? "" : "baseColor"});
       gltfFree(g);
     } catch (...) {
       gltfFree(g);

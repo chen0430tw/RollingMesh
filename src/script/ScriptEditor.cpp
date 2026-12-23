@@ -328,6 +328,7 @@ struct ScriptEditor::Impl
         }
         return DefWindowProcW(h, message, w, l);
     }
+    bool tools = true;
     ~Impl()
     {
         recover();
@@ -349,10 +350,11 @@ struct ScriptEditor::Impl
         }
     }
 };
-ScriptEditor::ScriptEditor(void *native, mmd::Model *model, bool visible) : impl(std::make_unique<Impl>())
+ScriptEditor::ScriptEditor(void *native, mmd::Model *model, bool visible, bool tools) : impl(std::make_unique<Impl>())
 {
     auto &p = *impl;
     p.owner = static_cast<HWND>(native);
+    p.tools = tools;
     if (model)
         p.session = std::make_unique<ScriptSession>(*model);
     WNDCLASSW wc{};
@@ -422,14 +424,17 @@ ScriptEditor::ScriptEditor(void *native, mmd::Model *model, bool visible) : impl
     }
     p.layout();
     p.refresh();
-    auto menu = GetMenu(p.owner);
-    if (!menu)
+    if (tools)
     {
-        menu = CreateMenu();
-        SetMenu(p.owner, menu);
+        auto menu = GetMenu(p.owner);
+        if (!menu)
+        {
+            menu = CreateMenu();
+            SetMenu(p.owner, menu);
+        }
+        AppendMenuW(menu, MF_STRING, Menu, L"C# 脚本编辑器\tF6");
+        DrawMenuBar(p.owner);
     }
-    AppendMenuW(menu, MF_STRING, Menu, L"C# 脚本编辑器\tF6");
-    DrawMenuBar(p.owner);
     SetWindowSubclass(p.owner, Impl::ownerProc, 1, reinterpret_cast<DWORD_PTR>(&p));
     if (visible)
     {
@@ -451,7 +456,7 @@ bool ScriptEditor::message(void *native)
     }
     if (msg.message != WM_KEYDOWN)
         return false;
-    if (msg.wParam == VK_F6)
+    if (msg.wParam == VK_F6 && p.tools)
     {
         bool on = !IsWindowVisible(p.window);
         ShowWindow(p.window, on ? SW_SHOW : SW_HIDE);

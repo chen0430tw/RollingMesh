@@ -65,6 +65,85 @@ int main() {
   check(throws([&] { t.put(box, {1, Ease::Linear, {1, 2}}); }), "wrong value width rejected");
   check(throws([&] { t.ensure("sun:1", ""); }), "unknown target rejected");
 
+  { // 赛璐璐吃撮影: saved on the layers line, and off in a file written before it existed.
+    check(!t.celsInPhoto, "a cut starts with the cels laid on the finished frame");
+    t.celsOver3d = t.celsInPhoto = true;
+    auto text = timelineText(t);
+    check(text.find("\nlayers 0 1 1\n") != std::string::npos, "the flag is the third number of layers");
+    check(parseTimeline(text).celsInPhoto, "it round trips");
+    auto older = text; // the same cut as the fifth version wrote it
+    older.replace(older.find("rmetimeline 6"), 13, "rmetimeline 5");
+    older.erase(older.find("layers 0 1") + 10, 2);
+    check(!parseTimeline(older).celsInPhoto && parseTimeline(older).celsOver3d,
+          "a version 5 file keeps 2D over 3D and leaves the cels out of 撮影");
+    t.celsOver3d = t.celsInPhoto = false;
+  }
+
+  { // 画风预设: three ready-made looks, and 自定义 once one of them is changed by hand.
+    check(std::string(stylePresetName(1)) == "アニメ風", "the middle preset is the TV look");
+    check(stylePreset(1) == RenderStyle{}, "アニメ風 is what a new cut already looks like");
+    auto limited = stylePreset(0), theatre = stylePreset(2);
+    check(limited.inner == 0 && limited.taper == 0 && limited.trace == 0 && limited.glow == 0,
+          "低画质 has no 色トレス, no taper, no inner lines and no 撮影");
+    check(theatre.glow > 0 && theatre.diffusion > 0 && theatre.highlight > 0 && theatre.taper > limited.taper,
+          "高画质 turns 撮影 on and shades more softly");
+    bool known = true;
+    for (size_t i = 0; i < stylePresetCount; ++i)
+      known = known && matchStylePreset(stylePreset(i)) == i;
+    check(known, "each preset is recognised from its own values");
+    auto tweaked = theatre;
+    tweaked.glow += .5f;
+    check(!matchStylePreset(tweaked), "a look changed by hand is 自定义");
+    auto rounded = theatre; // the look row shows three digits, so a round trip stays the preset
+    rounded.threshold = .0200001f;
+    check(matchStylePreset(rounded) == 2, "a rounded value is still the same preset");
+    t.render = theatre;
+    check(parseTimeline(timelineText(t)).render == theatre, "the look round trips whole");
+    t.render = RenderStyle{};
+  }
+
+  { // 色指定表: saved with the cut, and an older file simply gets the standard one.
+    check(t.palette.size() == defaultPalette().size() && !t.palette.empty(), "a cut starts with the 色指定表");
+    t.palette[3].color = {1, 2, 3, 255};
+    t.palette.push_back({"自己加的色", {9, 9, 9, 255}});
+    auto back = parseTimeline(timelineText(t));
+    check(back.palette == t.palette, "the 色指定表 round trips");
+    check(timelineText(t).find("rmetimeline 6") == 0, "the format says 6");
+    auto older = timelineText(t); // the same cut as RollingAnime wrote it before the 色指定表
+    older.erase(older.find("palette "), older.find("tracks ") - older.find("palette "));
+    older.replace(older.find("rmetimeline 6"), 13, "rmetimeline 4");
+    older.erase(older.find("layers 0 0") + 10, 2); // the third number came with the sixth version
+    auto plain = parseTimeline(older);
+    check(plain.palette == defaultPalette(), "a version 4 file is read with the standard 色指定表");
+    auto broken = t;
+    broken.palette[0].name.clear();
+    check(throws([&] { broken.validate(); }), "a 色指定 needs a name");
+    t.palette = defaultPalette();
+  }
+
+  { // 律表 cell editing: a cel layer exposed 1, 2, 3 on frames 0, 1, 2.
+    auto cel = t.ensure("cel:A", "A");
+    t.put(cel, {0, Ease::Hold, {1}});
+    t.put(cel, {1, Ease::Hold, {2}});
+    t.put(cel, {2, Ease::Hold, {3}});
+    auto on = [&](int f) {
+      for (auto &k : t.tracks[cel].keys)
+        if (k.frame == f)
+          return int(std::lround(k.value[0]));
+      return -1; // nothing starts here: the drawing before it is held
+    };
+    check(t.shift(cel, 1, 1) == 2, "inserting a cell moves the two after it");
+    check(on(0) == 1 && on(1) == -1 && on(2) == 2 && on(3) == 3, "the new cell is empty, so 1 is held over it");
+    check(t.shift(cel, 1, -1) == 2 && on(1) == 2 && on(2) == 3, "closing the gap pulls them back");
+    check(t.shift(cel, 1, -1) == 1 && t.tracks[cel].keys.size() == 2 && on(1) == 3,
+          "deleting a cell drops the drawing that was on it");
+    check(t.shift(cel, 0, 0) == 0, "no shift, nothing moves");
+    check(throws([&] { t.shift(cel, t.frames, 1); }), "a cell outside the timeline is refused");
+    t.put(cel, {t.frames - 1, Ease::Hold, {9}});
+    check(t.shift(cel, t.frames - 1, 1) == 0 && on(t.frames - 1) == -1, "a cell pushed past the end is dropped");
+    t.tracks.erase(t.tracks.begin() + std::ptrdiff_t(cel));
+  }
+
   auto cam = t.ensure("camera", "镜头");
   t.put(cam, {0, Ease::EaseInOut, {0, 1, 0, .5f, .4f, 10, 1}});
   t.put(cam, {47, Ease::Linear, {0, 1, 0, 1.5f, .4f, 6, 1}});

@@ -430,12 +430,29 @@ RME Studio\nRollingMesh Engine\n场景、资产、动画、光照、脚本、游
 应用变形	Apply transform	変形を適用
 色指定→所选物件	Colours → selected	色指定 → 選択物
 写进时间轴	Key on timeline	タイムラインへ
+清理	Clean up	クリンナップ
+漏涂	Paint check	塗り残し
+线稿清理的阈值：越大，留下的线越多	Cleanup threshold: the higher, the more line is kept	クリンナップのしきい値：大きいほど線が残る
+插入一格（后面顺延）\tInsert	Insert a cell (the rest moves on)\tInsert	コマを挿入（以降ずれる）\tInsert
+删掉这一格（后面前移）\tShift+Delete	Delete this cell (the rest moves up)\tShift+Delete	このコマを削除（以降詰める）\tShift+Delete
+线稿清理：去掉纸底，线条留抗锯齿边，颜色用当前色指定	Cleans a scan: the paper goes, the lines keep a soft edge and take the colour in hand	線のクリンナップ：紙を抜き、線はアンチエイリアスを残し、今の色指定になる
+塗り残しチェック：线里还没上色的地方标红	Paint check: paper still enclosed by the lines turns red	塗り残しチェック：線の中の塗っていない所が赤くなる
 清除物件色指定	Clear object colours	物の色指定を解除
 取消选区	Deselect	選択を解除
 自动中割	Auto in-between	自動中割
 选区变形	Transform selection	選択範囲の変形
 清空选区	Clear what is selected	選択範囲を消去
+镜头/层 X	Camera / layer X	カメラ / 層 X
 镜头 X	Camera X	カメラ X
+层关键帧	Layer key	層キー
+改色…	Restyle…	色変え…
+画风	Look	画風
+赛璐璐吃撮影	Cels in 撮影	セルも撮影に入れる
+低画质	Limited	リミテッド
+アニメ風	TV anime	アニメ風
+高画质	Theatrical	劇場版
+改这一色：色指定表里换颜色，画过的地方全跟着变	Changes this colour in the 色指定表: every drawing painted with it follows	色指定表のこの色を変える：塗ってある所が全部ついてくる
+把这四个数记成本层的動画台关键帧（只动这一层）	Keys these four on this layer's 動画台, so only this layer moves	この四つをこの層の動画台にキー（この層だけ動く）
 旋转	Rotate	回転
 没有赛璐璐层：点「新层」开始作画	No cel layer: press "New layer" to start drawing	セルレイヤーがありません：「新規レイヤー」で描き始めます
 层 	Layer 	レイヤー

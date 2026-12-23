@@ -93,6 +93,30 @@ Image::Image(int w, int h, Color fill) : width(w), height(h) {
   for (size_t i = 0; i < rgba.size(); i += 4)
     std::copy(fill.begin(), fill.end(), rgba.begin() + std::ptrdiff_t(i));
 }
+void Image::track() {
+  if (tracked())
+    return;
+  style.assign(size_t(width) * height, 0);
+  share.assign(size_t(width) * height, 0);
+}
+void Image::untrack() {
+  style.clear();
+  share.clear();
+}
+void Image::painted(size_t pixel, uint8_t s, uint8_t amount) {
+  if (!s && !tracked())
+    return; // nothing to record and no record to spoil
+  track();
+  if (pixel >= style.size())
+    return;
+  if (!s || !amount) { // a colour outside the palette: this pixel is no longer any style's
+    style[pixel] = 0;
+    share[pixel] = 0;
+  } else {
+    style[pixel] = s;
+    share[pixel] = amount;
+  }
+}
 
 std::vector<StrokePoint> stabilize(const std::vector<StrokePoint> &in, float strength) {
   strength = std::clamp(strength, 0.f, 1.f);
@@ -157,10 +181,21 @@ void stroke(Image &img, const std::vector<StrokePoint> &points, const Brush &bru
       if (c <= 0)
         continue;
       auto p = img.at(x, y);
-      if (brush.erase)
+      size_t pixel = size_t(y) * img.width + x;
+      if (brush.erase) {
         p[3] = uint8_t(std::clamp(p[3] * (1 - c) + .5f, 0.f, 255.f));
-      else
+        if (img.tracked() && p[3] == 0)
+          img.painted(pixel, 0, 0);
+      } else {
         blend(p, brush.color.data(), c);
+        // How much of the pixel's colour is now the brush's: all of it over bare paper, only
+        // its coverage where a solid pixel was already there.
+        if (brush.style || img.tracked()) {
+          float a = p[3] / 255.f;
+          float mine = a > 0 ? std::clamp(c / a, 0.f, 1.f) : 0.f;
+          img.painted(pixel, brush.style, uint8_t(std::lround(mine * 255)));
+        }
+      }
     }
 }
 
@@ -169,6 +204,99 @@ Color pick(const Image &img, int x, int y) {
     return {0, 0, 0, 0};
   auto p = img.at(x, y);
   return {p[0], p[1], p[2], p[3]};
+}
+
+Image cleanup(const Image &src, const CleanupOptions &o) {
+  if (o.paper <= o.ink)
+    throw std::invalid_argument("清理阈值：纸底必须比线亮");
+  Image out(src.width, src.height);
+  if (src.empty())
+    return out;
+  float span = float(o.paper - o.ink);
+  for (size_t i = 0; i < size_t(src.width) * src.height; ++i) {
+    auto p = src.rgba.data() + i * 4;
+    float a = p[3] / 255.f;
+    // The scan as it looks on white paper, so a transparent corner counts as paper.
+    float grey = (p[0] * .299f + p[1] * .587f + p[2] * .114f) * a + 255 * (1 - a);
+    float cover = std::clamp((o.paper - grey) / span, 0.f, 1.f);
+    if (cover <= 0)
+      continue;
+    if (o.style && !o.keepColor)
+      out.painted(i, o.style, 255); // the whole of a cleaned line is the ink colour
+    auto q = out.rgba.data() + i * 4;
+    if (o.keepColor && a > 0) {
+      // The pencil's own colour, taken back out of the paper it was scanned on.
+      for (int c = 0; c < 3; ++c)
+        q[c] = uint8_t(std::clamp((p[c] - 255.f * (1 - cover)) / std::max(cover, 1e-3f), 0.f, 255.f));
+      q[3] = uint8_t(std::lround(cover * 255));
+    } else {
+      q[0] = o.color[0], q[1] = o.color[1], q[2] = o.color[2];
+      q[3] = uint8_t(std::lround(cover * o.color[3]));
+    }
+  }
+  return out;
+}
+
+size_t recolor(Image &img, uint8_t style, Color from, Color to) {
+  if (!style || !img.tracked())
+    return 0;
+  size_t count = 0;
+  for (size_t i = 0; i < img.style.size(); ++i) {
+    if (img.style[i] != style || !img.share[i])
+      continue;
+    auto p = img.rgba.data() + i * 4;
+    float s = img.share[i] / 255.f;
+    // The pixel is the style's colour mixed with whatever lies over it; swapping the style's
+    // colour moves it by the style's share of the mix, so the soft edge stays as it is.
+    for (int c = 0; c < 4; ++c)
+      p[c] = uint8_t(std::clamp(std::lround(p[c] + (to[size_t(c)] - from[size_t(c)]) * s), 0L, 255L));
+    ++count;
+  }
+  return count;
+}
+
+Image unpainted(const Image &img, Color highlight, const FillOptions &o) {
+  Image out(img.width, img.height);
+  if (img.empty())
+    return out;
+  const int w = img.width, h = img.height;
+  const size_t n = size_t(w) * h;
+  std::vector<uint8_t> paper(n), outside(n);
+  for (size_t i = 0; i < n; ++i)
+    paper[i] = img.rgba[i * 4 + 3] < o.lineAlpha;
+  // Everything the paper reaches from the edge of the sheet is around the drawing, not in it.
+  std::deque<size_t> queue;
+  auto reach = [&](size_t i) {
+    if (paper[i] && !outside[i]) {
+      outside[i] = 1;
+      queue.push_back(i);
+    }
+  };
+  for (int x = 0; x < w; ++x) {
+    reach(size_t(x));
+    reach(size_t(h - 1) * w + x);
+  }
+  for (int y = 0; y < h; ++y) {
+    reach(size_t(y) * w);
+    reach(size_t(y) * w + w - 1);
+  }
+  while (!queue.empty()) {
+    auto i = queue.front();
+    queue.pop_front();
+    int x = int(i % w), y = int(i / w);
+    if (x > 0)
+      reach(i - 1);
+    if (x + 1 < w)
+      reach(i + 1);
+    if (y > 0)
+      reach(i - w);
+    if (y + 1 < h)
+      reach(i + w);
+  }
+  for (size_t i = 0; i < n; ++i)
+    if (paper[i] && !outside[i])
+      std::copy_n(highlight.data(), 4, out.rgba.data() + i * 4);
+  return out;
 }
 
 size_t fill(Image &img, int sx, int sy, Color color, const FillOptions &o) {
@@ -280,14 +408,19 @@ size_t fill(Image &img, int sx, int sy, Color color, const FillOptions &o) {
     if (painted[i] < 0)
       continue;
     auto p = img.rgba.data() + i * 4;
+    uint8_t amount = 255;
     if (region[i] && !clear) {
       p[0] = color[0], p[1] = color[1], p[2] = color[2]; // recolour, keeping the antialiased edge
     } else {
-      // Paper or a line edge: the old pixel (line) stays on top of the paint.
+      // Paper or a line edge: the old pixel (line) stays on top of the paint, so only what it
+      // does not cover is the new colour's.
       uint8_t old[4]{p[0], p[1], p[2], p[3]};
       std::copy(color.begin(), color.end(), p);
       blend(p, old);
+      amount = uint8_t(255 - old[3]);
     }
+    if (o.style || img.tracked())
+      img.painted(i, o.style, amount);
     ++count;
   }
   return count;
@@ -418,6 +551,10 @@ Image cutSelection(Image &img, const Selection &sel, bool erase) {
       if (erase)
         src[3] = uint8_t(std::clamp(src[3] * (1 - cover) + .5f, 0.f, 255.f));
     }
+  // Pixels that moved or went away no longer match the 色指定 record, so the drawing loses it
+  // until it is painted again.
+  if (erase)
+    img.untrack();
   return piece;
 }
 
@@ -591,6 +728,39 @@ Camera2D camera2d(const Timeline &t, double frame) {
     }
   return c;
 }
+void layOnPaper(Image &dst, const Image &src, const Camera2D &peg, Blend mode, float opacity) {
+  if (src.empty() || dst.empty())
+    return;
+  bool still = peg.x == 0 && peg.y == 0 && peg.zoom == 1 && peg.rotation == 0;
+  if (still && src.width == dst.width && src.height == dst.height) {
+    overBlend(dst, src, mode, opacity);
+    return;
+  }
+  float W = float(dst.width), H = float(dst.height);
+  float sx = src.width / W, sy = src.height / H;
+  float pr = -peg.rotation * 3.14159265f / 180, pc = std::cos(pr), ps = std::sin(pr);
+  float iz = 1 / std::max(peg.zoom, 1e-4f);
+  float ux = -(peg.x + W * .5f), uy = -(peg.y + H * .5f);
+  Affine m;
+  m.ax = pc * iz * sx;
+  m.bx = -ps * iz * sx;
+  m.cx = ((pc * ux - ps * uy) * iz + W * .5f) * sx;
+  m.ay = ps * iz * sy;
+  m.by = pc * iz * sy;
+  m.cy = ((ps * ux + pc * uy) * iz + H * .5f) * sy;
+  blit(dst, src, m, mode, opacity);
+}
+Camera2D pegbar(const Timeline &t, const std::string &layer, double frame) {
+  Camera2D c;
+  if (int i = t.find("pegbar:" + layer); i >= 0 && !t.tracks[size_t(i)].hidden)
+    if (auto v = t.sample(t.tracks[size_t(i)], frame)) {
+      c.x = (*v)[0];
+      c.y = (*v)[1];
+      c.zoom = std::clamp((*v)[2], .05f, 50.f);
+      c.rotation = (*v)[3];
+    }
+  return c;
+}
 int exposedDrawing(const Timeline &t, const std::string &layer, double frame) {
   int i = t.find("cel:" + layer);
   if (i < 0)
@@ -663,13 +833,21 @@ Image compose(const Timeline &t, double frame, const Drawings &drawings, int wid
       continue;
     // Drawings are made on the paper; an image of another size is stretched to it.
     float sxImg = img->width / W, syImg = img->height / H;
+    // Output pixel -> paper, then this layer's own 動画台 undone, then paper -> drawing.
+    float a = c * scale, b = -s * scale, e = s * scale, f = c * scale;
+    float tx = cx - (c * width * .5f - s * height * .5f) * scale;
+    float ty = cy - (s * width * .5f + c * height * .5f) * scale;
+    auto peg = pegbar(t, name, frame);
+    float pr = -peg.rotation * 3.14159265f / 180, pc = std::cos(pr), ps = std::sin(pr);
+    float iz = 1 / std::max(peg.zoom, 1e-4f);
+    float ux = tx - (peg.x + W * .5f), uy = ty - (peg.y + H * .5f);
     Affine m;
-    m.ax = c * scale * sxImg;
-    m.bx = -s * scale * sxImg;
-    m.cx = (cx - (c * width * .5f - s * height * .5f) * scale) * sxImg;
-    m.ay = s * scale * syImg;
-    m.by = c * scale * syImg;
-    m.cy = (cy - (s * width * .5f + c * height * .5f) * scale) * syImg;
+    m.ax = (pc * a - ps * e) * iz * sxImg;
+    m.bx = (pc * b - ps * f) * iz * sxImg;
+    m.cx = ((pc * ux - ps * uy) * iz + W * .5f) * sxImg;
+    m.ay = (ps * a + pc * e) * iz * syImg;
+    m.by = (ps * b + pc * f) * iz * syImg;
+    m.cy = ((ps * ux + pc * uy) * iz + H * .5f) * syImg;
     blit(out, *img, m, track.blend, std::clamp(track.opacity, 0.f, 1.f));
   }
   return out;

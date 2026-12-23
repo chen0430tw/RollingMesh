@@ -35,25 +35,8 @@ std::string utf8Text(const std::wstring &w) {
   WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), s.data(), n, nullptr, nullptr);
   return s;
 }
-// Anime paint colours (色指定): line colours first, then the usual flat and shadow pairs.
-struct Swatch {
-  const wchar_t *name;
-  anime::Color color;
-};
-const Swatch palette[] = {
-    {L"主线 黑", {30, 30, 36, 255}},       {L"色线 影（红）", {214, 52, 60, 255}},
-    {L"色线 高光（蓝）", {40, 110, 220, 255}}, {L"肤 普通", {255, 228, 212, 255}},
-    {L"肤 影", {236, 182, 170, 255}},      {L"肤 腮红", {248, 170, 170, 255}},
-    {L"发 普通", {92, 74, 120, 255}},      {L"发 影", {62, 48, 92, 255}},
-    {L"发 高光", {168, 150, 206, 255}},    {L"眼 白", {255, 255, 255, 255}},
-    {L"眼 虹膜", {70, 130, 196, 255}},     {L"眼 虹膜影", {36, 70, 130, 255}},
-    {L"眼 瞳", {20, 24, 40, 255}},         {L"口 内", {170, 60, 70, 255}},
-    {L"衣 普通", {236, 238, 246, 255}},    {L"衣 影", {176, 182, 206, 255}},
-    {L"领结 红", {220, 60, 70, 255}},      {L"背景 天空", {126, 192, 240, 255}},
-    {L"背景 云", {250, 252, 255, 255}},    {L"背景 草地", {120, 186, 96, 255}},
-    {L"背景 远山", {120, 150, 190, 255}},  {L"自定义", {0, 0, 0, 255}},
-};
-constexpr int customIndex = int(std::size(palette)) - 1;
+// The paint colours are the project's own 色指定表 (anime::Timeline::palette); 自定义 sits
+// after it as the one colour that is not in the table.
 } // namespace
 
 CelCanvas::CelCanvas(HWND parent, unsigned id, HFONT font, unsigned dpi, Emit emit)
@@ -79,6 +62,7 @@ CelCanvas::~CelCanvas() {
   release(currentDib_);
   release(stackDib_);
   release(selectionDib_);
+  release(checkDib_);
   for (auto &[_, d] : dibs_)
     release(d);
   if (hwnd_ && IsWindow(hwnd_)) {
@@ -104,11 +88,9 @@ void CelCanvas::create() {
   add(L"BUTTON", L"选区", CvSelect, BS_OWNERDRAW);
   add(L"BUTTON", L"套索", CvLasso, BS_OWNERDRAW);
   add(L"BUTTON", L"魔棒", CvWand, BS_OWNERDRAW);
-  auto colors = add(L"COMBOBOX", L"", CvColor, CBS_DROPDOWNLIST | WS_VSCROLL | WS_GROUP);
-  for (auto &s : palette)
-    SendMessageW(colors, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(s.name));
-  SendMessageW(colors, CB_SETCURSEL, 0, 0);
+  add(L"COMBOBOX", L"", CvColor, CBS_DROPDOWNLIST | WS_VSCROLL | WS_GROUP);
   add(L"BUTTON", L"自定义色…", CvCustomColor, BS_OWNERDRAW);
+  add(L"BUTTON", L"改色…", CvRestyle);
   caption(L"粗细");
   add(L"EDIT", L"4", CvSize);
   caption(L"手抖修正");
@@ -128,7 +110,7 @@ void CelCanvas::create() {
   add(L"BUTTON", L"光桌", CvLightTable, BS_AUTOCHECKBOX);
   SendMessageW(GetDlgItem(hwnd_, CvLightTable), BM_SETCHECK, BST_CHECKED, 0);
   add(L"BUTTON", L"导入图片…", CvImport, BS_OWNERDRAW);
-  caption(L"镜头 X");
+  caption(L"镜头/层 X");
   add(L"EDIT", L"0", CvCamX);
   caption(L"Y");
   add(L"EDIT", L"0", CvCamY);
@@ -137,6 +119,7 @@ void CelCanvas::create() {
   caption(L"旋转");
   add(L"EDIT", L"0", CvCamRotate);
   add(L"BUTTON", L"镜头关键帧", CvCamKey, BS_OWNERDRAW);
+  add(L"BUTTON", L"层关键帧", CvPegKey);
   caption(L"移动 X");
   add(L"EDIT", L"0", CvMoveX);
   caption(L"Y");
@@ -148,6 +131,9 @@ void CelCanvas::create() {
   add(L"BUTTON", L"应用变形", CvApplyTransform);
   add(L"BUTTON", L"取消选区", CvDeselect);
   add(L"BUTTON", L"自动中割", CvInbetween);
+  add(L"EDIT", L"150", CvThreshold, ES_NUMBER);
+  add(L"BUTTON", L"清理", CvCleanup);
+  add(L"BUTTON", L"漏涂", CvFillCheck, BS_AUTOCHECKBOX);
   add(L"STATIC", L"", CvInfo, SS_ENDELLIPSIS | SS_NOPREFIX);
   tips_ = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, 0, 0, 0, 0,
                           hwnd_, nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -162,11 +148,16 @@ void CelCanvas::tooltips() {
       {CvNewDrawing, L"新建原画"},  {CvBlank, L"在当前帧放空白赛璐璐"},
       {CvRemoveExposure, L"删除这一帧的曝光"}, {CvExpose, L"在当前帧重新曝光原画"},
       {CvLightTable, L"光桌（前后原画）"},     {CvImport, L"导入图片到当前层…"},
+      {CvRestyle, L"改这一色：色指定表里换颜色，画过的地方全跟着变"},
       {CvCamKey, L"记录 2D 镜头关键帧"},
+      {CvPegKey, L"把这四个数记成本层的動画台关键帧（只动这一层）"},
       {CvSelect, L"矩形选区 (M)"},  {CvLasso, L"套索选区 (L)"},     {CvWand, L"魔棒选区 (W)"},
       {CvApplyTransform, L"把选区内的画移动 / 缩放 / 旋转"},
       {CvDeselect, L"取消选区（Delete 清空选区内的画）"},
-      {CvInbetween, L"用前后两张原画生成这一帧的中间张"}};
+      {CvInbetween, L"用前后两张原画生成这一帧的中间张"},
+      {CvCleanup, L"线稿清理：去掉纸底，线条留抗锯齿边，颜色用当前色指定"},
+      {CvThreshold, L"线稿清理的阈值：越大，留下的线越多"},
+      {CvFillCheck, L"塗り残しチェック：线里还没上色的地方标红"}};
   for (auto [id, zh] : tips) {
     std::wstring text = rme::gui::tr(zh);
     TTTOOLINFOW info{sizeof(info)};
@@ -188,19 +179,15 @@ void CelCanvas::retranslate() {
       if (auto key = rme::gui::untranslated(shown); !key.empty())
         SetWindowTextW(h, rme::gui::tr(key).c_str());
     }
-  for (unsigned id : {CvTaper, CvLightTable, CvExpose, CvApplyTransform, CvDeselect, CvInbetween})
+  for (unsigned id : {CvTaper, CvLightTable, CvExpose, CvApplyTransform, CvDeselect, CvInbetween, CvCleanup,
+                      CvFillCheck, CvPegKey, CvRestyle})
     if (auto h = GetDlgItem(hwnd_, id)) {
       std::wstring shown(size_t(GetWindowTextLengthW(h)) + 1, L'\0');
       shown.resize(size_t(GetWindowTextW(h, shown.data(), int(shown.size()))));
       if (auto key = rme::gui::untranslated(shown); !key.empty())
         SetWindowTextW(h, rme::gui::tr(key).c_str());
     }
-  auto colors = GetDlgItem(hwnd_, CvColor);
-  auto selected = SendMessageW(colors, CB_GETCURSEL, 0, 0);
-  SendMessageW(colors, CB_RESETCONTENT, 0, 0);
-  for (auto &s : palette)
-    SendMessageW(colors, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(rme::gui::tr(s.name)));
-  SendMessageW(colors, CB_SETCURSEL, selected < 0 ? 0 : selected, 0);
+  refreshPalette();
   tooltips();
   layout();
   invalidate();
@@ -450,7 +437,8 @@ void CelCanvas::layout() {
   put(CvLasso, 28, 2);
   put(CvWand, 28, 12);
   put(CvColor, 150, 4, 0, 400);
-  put(CvCustomColor, 28, 12);
+  put(CvCustomColor, 28, 4);
+  put(CvRestyle, 56, 12);
   put(label++, 48, 4, 5, 20);
   put(CvSize, 40, 8);
   put(label++, 70, 4, 5, 20);
@@ -478,7 +466,8 @@ void CelCanvas::layout() {
   put(CvCamZoom, 40, 4);
   put(label++, 44, 4, 5, 20);
   put(CvCamRotate, 40, 6);
-  put(CvCamKey, 28, 10);
+  put(CvCamKey, 28, 4);
+  put(CvPegKey, 80, 10);
   x = px(6);
   y = px(58);
   put(label++, 60, 4, 5, 20);
@@ -490,11 +479,14 @@ void CelCanvas::layout() {
   put(label++, 44, 4, 5, 20);
   put(CvRotate, 40, 6);
   put(CvApplyTransform, 80, 6);
-  put(CvDeselect, 80, 14);
-  put(CvInbetween, 80, 6);
+  put(CvDeselect, 80, 8);
+  put(CvInbetween, 80, 10);
+  put(CvThreshold, 34, 4);
+  put(CvCleanup, 56, 6);
+  put(CvFillCheck, 60, 10);
   // The paper gets every pixel the toolbar does not need: where the window is wide enough the
   // status line sits beside the selection row, and only a narrow desk spends a row on it.
-  bool beside = c.right - x > px(260);
+  bool beside = c.right - x > px(180);
   if (beside)
     MoveWindow(GetDlgItem(hwnd_, CvInfo), x, px(60), std::max(10L, c.right - x - px(6)), px(20), FALSE);
   else
@@ -520,9 +512,14 @@ void CelCanvas::store(anime::CelStore *s) {
 }
 void CelCanvas::timeline(const anime::Timeline &t) {
   bool paperChanged = t.paperWidth != timeline_.paperWidth || t.paperHeight != timeline_.paperHeight;
+  bool paletteChanged = t.palette != timeline_.palette;
   timeline_ = t;
   if (paperChanged)
     strokeLayer_ = {};
+  if (paletteChanged) {
+    refreshPalette();
+    stackKey_.clear(); // 色指定 changes repaint the drawings themselves
+  }
   refreshLayers();
   refreshCamera();
   invalidate();
@@ -608,11 +605,37 @@ float CelCanvas::paperY(int y) const {
   return float((y + .5 - r.top) * timeline_.paperHeight / double(r.bottom - r.top));
 }
 
-anime::Color CelCanvas::color() const {
+// 色指定表 of the project in the combo, 自定义 last; the entry in hand keeps its place.
+void CelCanvas::refreshPalette() {
+  auto colors = GetDlgItem(hwnd_, CvColor);
+  if (!colors)
+    return;
+  auto selected = SendMessageW(colors, CB_GETCURSEL, 0, 0);
+  SendMessageW(colors, CB_RESETCONTENT, 0, 0);
+  for (auto &s : timeline_.palette) {
+    auto name = wideText(s.name);
+    SendMessageW(colors, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(rme::gui::tr(name).c_str()));
+  }
+  std::wstring customName = rme::gui::tr(L"自定义");
+  SendMessageW(colors, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(customName.c_str()));
+  int last = int(timeline_.palette.size());
+  SendMessageW(colors, CB_SETCURSEL, WPARAM(std::clamp(int(selected), 0, last)), 0);
+}
+// The style number a drawing records for what this colour paints: 0 means 自定义, a colour
+// the 色指定表 does not know, so changing the table will never touch it.
+uint8_t CelCanvas::paintStyle() const {
+  int i = styleIndex();
+  return i >= 0 && i < 255 ? uint8_t(i + 1) : 0;
+}
+int CelCanvas::styleIndex() const {
   auto i = int(SendMessageW(GetDlgItem(hwnd_, CvColor), CB_GETCURSEL, 0, 0));
+  return i >= 0 && i < int(timeline_.palette.size()) ? i : -1; // -1 = 自定义, outside the table
+}
+anime::Color CelCanvas::color() const {
+  int i = styleIndex();
   if (i < 0)
-    return palette[0].color;
-  return i >= customIndex ? custom_ : palette[i].color;
+    return custom_;
+  return timeline_.palette[size_t(i)].color;
 }
 void CelCanvas::setTool(Tool t) {
   tool_ = t;
@@ -689,6 +712,28 @@ void CelCanvas::applyTransform() {
   SetWindowTextW(GetDlgItem(hwnd_, CvMoveY), L"0");
   SetWindowTextW(GetDlgItem(hwnd_, CvScale), L"1");
   SetWindowTextW(GetDlgItem(hwnd_, CvRotate), L"0");
+}
+// クリンナップ: the drawing in hand becomes clean line art in the colour now in hand.
+void CelCanvas::cleanupDrawing() {
+  auto *img = target(false);
+  if (!img)
+    throw std::invalid_argument("这一帧在此层还没有原画");
+  double t = field(CvThreshold, L"线阈值");
+  if (!(t >= 1 && t <= 250))
+    throw std::invalid_argument("线阈值需要 1–250");
+  anime::CleanupOptions o;
+  o.ink = uint8_t(std::lround(t));
+  o.paper = uint8_t(std::min(255.0, std::lround(t) + 75.0));
+  o.color = color();
+  o.style = paintStyle();
+  int n = frameDrawing();
+  snapshot(layer_, n, L"线稿清理");
+  *img = anime::cleanup(*img, o);
+  store_->touched(layer_, n);
+  ++changes_[{layer_, n}];
+  checkKey_.clear();
+  emit_({ActionType::AnimeDrawn, double(n), 0, layer_});
+  invalidate();
 }
 void CelCanvas::autoInbetween() {
   if (!store_ || layer_.empty())
@@ -889,6 +934,7 @@ void CelCanvas::extend(float x, float y, float pressure) {
   anime::Brush brush;
   brush.size = float(std::clamp(field(CvSize, L"粗细"), .5, 400.0));
   brush.color = color();
+  brush.style = paintStyle();
   brush.erase = tool_ == Tool::Eraser;
   std::vector<anime::StrokePoint> segment{last, p};
   points_.push_back(p);
@@ -942,6 +988,7 @@ void CelCanvas::finish() {
     anime::Brush brush;
     brush.size = float(std::clamp(field(CvSize, L"粗细"), .5, 400.0));
     brush.color = color();
+    brush.style = paintStyle();
     if (std::hypot(lastRaw_.x - points_.back().x, lastRaw_.y - points_.back().y) > .4f)
       points_.push_back(lastRaw_); // the line ends where the pen lifted
     auto line = tapered(points_);
@@ -969,10 +1016,10 @@ void CelCanvas::click(float x, float y) {
       return;
     }
     custom_ = {c[0], c[1], c[2], 255};
-    int match = customIndex;
-    for (int i = 0; i < customIndex; ++i)
-      if (palette[i].color == custom_)
-        match = i;
+    int match = int(timeline_.palette.size()); // 自定义, unless the colour is in the 色指定表
+    for (size_t i = 0; i < timeline_.palette.size(); ++i)
+      if (timeline_.palette[i].color == custom_)
+        match = int(i);
     SendMessageW(GetDlgItem(hwnd_, CvColor), CB_SETCURSEL, WPARAM(match), 0);
     setTool(Tool::Fill);
     invalidate();
@@ -985,6 +1032,7 @@ void CelCanvas::click(float x, float y) {
   anime::Image before = *img;
   anime::FillOptions o;
   o.gap = int(std::clamp(field(CvGap, L"补间隙"), 0.0, 20.0));
+  o.style = paintStyle();
   auto painted = anime::fill(*img, int(x * img->width / timeline_.paperWidth), int(y * img->height / timeline_.paperHeight),
                              color(), o);
   if (!painted) {
@@ -1010,8 +1058,10 @@ void CelCanvas::release(Dib &d) {
 }
 std::string CelCanvas::stackKey() const {
   bool needed = false;
-  for (auto &t : timeline_.tracks)
+  for (auto &t : timeline_.tracks) {
     needed |= anime::isCel(t.target) && !t.hidden && (t.blend != anime::Blend::Normal || t.opacity < 1);
+    needed |= anime::isPegbar(t.target) && !t.hidden && !t.keys.empty();
+  }
   if (!needed || !store_)
     return {};
   bool lightTable = SendMessageW(GetDlgItem(hwnd_, CvLightTable), BM_GETCHECK, 0, 0) == BST_CHECKED && !playing_;
@@ -1022,6 +1072,12 @@ std::string CelCanvas::stackKey() const {
     if (anime::isCel(t.target) && !t.hidden)
       key += '/' + t.target + '=' + std::to_string(anime::exposedDrawing(timeline_, anime::celLayer(t.target), frame_)) +
              '*' + std::to_string(t.opacity) + anime::blendName(t.blend);
+  for (auto &t : timeline_.tracks)
+    if (anime::isPegbar(t.target) && !t.hidden) {
+      auto p = anime::pegbar(timeline_, anime::pegbarLayer(t.target), frame_);
+      key += '/' + t.target + '=' + std::to_string(p.x) + ',' + std::to_string(p.y) + ',' + std::to_string(p.zoom) +
+             ',' + std::to_string(p.rotation);
+    }
   return key;
 }
 void CelCanvas::upload(Dib &d, const anime::Image &img, std::optional<RECT> dirty) {
@@ -1118,9 +1174,9 @@ void CelCanvas::paint(HDC target, RECT client) {
           continue;
         auto layer = anime::celLayer(t.target);
         bool current = layer == layer_;
+        auto peg = anime::pegbar(timeline_, layer, frame_); // 動画台 of this layer alone
         auto lay = [&](const anime::Image &img, anime::Blend blend, float opacity) {
-          if (img.width == pile.width && img.height == pile.height)
-            anime::overBlend(pile, img, blend, opacity);
+          anime::layOnPaper(pile, img, peg, blend, opacity);
         };
         if (current && lightTable && store_) {
           for (int direction : {-1, 1})
@@ -1157,6 +1213,19 @@ void CelCanvas::paint(HDC target, RECT client) {
       if (current && strokeDib_.bitmap)
         draw(strokeDib_);
     }
+  }
+  // 塗り残しチェック: the paper still enclosed by the lines of the drawing in hand.
+  if (SendMessageW(GetDlgItem(hwnd_, CvFillCheck), BM_GETCHECK, 0, 0) == BST_CHECKED && !drawing_) {
+    int n = frameDrawing();
+    auto key = layer_ + '/' + std::to_string(n) + '/' + std::to_string(changes_[{layer_, n}]);
+    if (key != checkKey_ || !checkDib_.bitmap) {
+      release(checkDib_);
+      if (auto *img = store_ ? store_->get(layer_, n) : nullptr)
+        upload(checkDib_, anime::unpainted(*img));
+      checkKey_ = key;
+    }
+    if (checkDib_.bitmap)
+      draw(checkDib_);
   }
   // Selection: its edge over the paper, plus the marquee or lasso being dragged.
   {
@@ -1246,8 +1315,27 @@ void CelCanvas::command(unsigned id, unsigned notification) {
     cc.Flags = CC_FULLOPEN | CC_RGBINIT;
     if (ChooseColorW(&cc)) {
       custom_ = {GetRValue(cc.rgbResult), GetGValue(cc.rgbResult), GetBValue(cc.rgbResult), 255};
-      SendMessageW(GetDlgItem(hwnd_, CvColor), CB_SETCURSEL, customIndex, 0);
+      SendMessageW(GetDlgItem(hwnd_, CvColor), CB_SETCURSEL, WPARAM(timeline_.palette.size()), 0);
     }
+    break;
+  }
+  case CvRestyle: { // 色指定: change this colour of the 色指定表 and repaint what used it
+    int i = styleIndex();
+    if (i < 0)
+      throw std::invalid_argument("自定义色不在色指定表里，改不了；请先选表里的一色");
+    auto now = timeline_.palette[size_t(i)].color;
+    static COLORREF saved[16]{};
+    CHOOSECOLORW cc{sizeof(cc)};
+    cc.hwndOwner = hwnd_;
+    cc.rgbResult = RGB(now[0], now[1], now[2]);
+    cc.lpCustColors = saved;
+    cc.Flags = CC_FULLOPEN | CC_RGBINIT;
+    if (!ChooseColorW(&cc))
+      break;
+    Action a{ActionType::AnimePalette, double(i), 0, timeline_.palette[size_t(i)].name};
+    a.values = {double(GetRValue(cc.rgbResult)), double(GetGValue(cc.rgbResult)), double(GetBValue(cc.rgbResult)),
+                double(now[3])};
+    emit_(std::move(a));
     break;
   }
   case CvLayer:
@@ -1300,8 +1388,16 @@ void CelCanvas::command(unsigned id, unsigned notification) {
   case CvApplyTransform: applyTransform(); break;
   case CvDeselect: select({}); break;
   case CvInbetween: autoInbetween(); break;
-  case CvCamKey: {
-    Action a{ActionType::AnimeKey, double(frame_), 0, "camera2d"};
+  case CvCleanup: cleanupDrawing(); break;
+  case CvFillCheck:
+    checkKey_.clear();
+    invalidate();
+    break;
+  case CvCamKey:
+  case CvPegKey: {
+    if (id == CvPegKey && layer_.empty())
+      throw std::invalid_argument("请先新建一个赛璐璐层");
+    Action a{ActionType::AnimeKey, double(frame_), 0, id == CvPegKey ? "pegbar:" + layer_ : "camera2d"};
     a.values = {field(CvCamX, L"镜头 X"), field(CvCamY, L"镜头 Y"), field(CvCamZoom, L"镜头缩放"), field(CvCamRotate, L"镜头旋转")};
     if (!(a.values[2] > 0))
       throw std::invalid_argument("镜头缩放必须大于 0");
@@ -1472,10 +1568,20 @@ LRESULT CelCanvas::handle(UINT message, WPARAM w, LPARAM l) {
   }
   case CanvasSetColor:
     custom_ = {GetRValue(COLORREF(l)), GetGValue(COLORREF(l)), GetBValue(COLORREF(l)), 255};
-    SendMessageW(GetDlgItem(hwnd_, CvColor), CB_SETCURSEL, customIndex, 0);
+    SendMessageW(GetDlgItem(hwnd_, CvColor), CB_SETCURSEL, WPARAM(timeline_.palette.size()), 0);
     return 0;
   case CanvasSelection:
     return selection_.empty() ? 0 : MAKELONG(selection_.width, selection_.height);
+  case CanvasRestyle: { // the 改色 command with the colour given, so a check needs no dialog
+    int i = styleIndex();
+    if (i < 0)
+      return 0;
+    Action a{ActionType::AnimePalette, double(i), 0, timeline_.palette[size_t(i)].name};
+    a.values = {double(GetRValue(COLORREF(l))), double(GetGValue(COLORREF(l))), double(GetBValue(COLORREF(l))),
+                double(timeline_.palette[size_t(i)].color[3])};
+    emit_(std::move(a));
+    return 1;
+  }
   case CanvasProbe: {
     auto *img = target(false);
     if (!img)

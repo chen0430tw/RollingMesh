@@ -63,7 +63,7 @@ size_t valueWidth(std::string_view target) {
     return 3;
   if (isCel(target))
     return 1;
-  if (target == "camera2d")
+  if (target == "camera2d" || isPegbar(target))
     return 4;
   if (target == "photo")
     return 3;
@@ -88,6 +88,74 @@ std::string boneTarget(unsigned bone) { return "bone:" + std::to_string(bone); }
 std::optional<int> boneIndex(std::string_view target) { return numbered(target, "bone:", 5); }
 bool isCel(std::string_view target) { return target.starts_with("cel:") && target.size() > 4; }
 std::string celLayer(std::string_view target) { return isCel(target) ? std::string(target.substr(4)) : std::string(); }
+const char *stylePresetName(size_t preset) {
+  static const char *names[stylePresetCount]{"低画质", "アニメ風", "高画质"};
+  return preset < stylePresetCount ? names[preset] : "";
+}
+RenderStyle stylePreset(size_t preset) {
+  RenderStyle r; // the default is アニメ風, the standard TV 正片 look
+  if (preset == 0) {
+    // リミテッド: one flat shadow, a plain line of even weight, nothing in 撮影.
+    r.outlineWidth = 1;
+    r.shadow = {.66f, .64f, .7f};
+    r.threshold = 0;
+    r.highlight = 0;
+    r.trace = 0;
+    r.taper = 0;
+    r.inner = 0;
+  } else if (preset == 2) {
+    // 劇場版: finer lines that thin with distance, a soft 明暗交界 with a hard highlight, and
+    // 撮影 doing the rest — glow on the bright parts, a little diffusion and a warm パラ.
+    r.outlineWidth = 1.2f;
+    r.shadow = {.58f, .55f, .76f};
+    r.threshold = .02f;
+    r.highlight = .35f;
+    r.trace = .45f;
+    r.taper = .8f;
+    r.inner = 1.4f;
+    r.glow = 1.2f;
+    r.diffusion = .25f;
+    r.para = .2f;
+    r.paraColor = {1, .72f, .5f};
+    r.paraAngle = 0;
+  }
+  return r;
+}
+std::optional<size_t> matchStylePreset(const RenderStyle &look) {
+  auto near = [](float a, float b) { return std::fabs(a - b) <= 1e-3f; };
+  for (size_t i = 0; i < stylePresetCount; ++i) {
+    auto p = stylePreset(i);
+    bool same = p.toon == look.toon && p.outline == look.outline && near(p.outlineWidth, look.outlineWidth) &&
+                near(p.threshold, look.threshold) && near(p.highlight, look.highlight) && near(p.trace, look.trace) &&
+                near(p.taper, look.taper) && near(p.inner, look.inner) && near(p.glow, look.glow) &&
+                near(p.diffusion, look.diffusion) && near(p.para, look.para) && near(p.paraAngle, look.paraAngle);
+    for (size_t c = 0; c < 3; ++c)
+      same = same && near(p.shadow[c], look.shadow[c]) && near(p.ink[c], look.ink[c]) &&
+             (p.para == 0 || near(p.paraColor[c], look.paraColor[c]));
+    if (same)
+      return i;
+  }
+  return std::nullopt;
+}
+const std::vector<PaletteStyle> &defaultPalette() {
+  static const std::vector<PaletteStyle> table{
+      {"主线 黑", {30, 30, 36, 255}},     {"色线 影（红）", {214, 52, 60, 255}},
+      {"色线 高光（蓝）", {40, 110, 220, 255}}, {"肤 普通", {255, 228, 212, 255}},
+      {"肤 影", {236, 182, 170, 255}},    {"肤 腮红", {248, 170, 170, 255}},
+      {"发 普通", {92, 74, 120, 255}},    {"发 影", {62, 48, 92, 255}},
+      {"发 高光", {168, 150, 206, 255}},  {"眼 白", {255, 255, 255, 255}},
+      {"眼 虹膜", {70, 130, 196, 255}},   {"眼 虹膜影", {36, 70, 130, 255}},
+      {"眼 瞳", {20, 24, 40, 255}},       {"口 内", {170, 60, 70, 255}},
+      {"衣 普通", {236, 238, 246, 255}},  {"衣 影", {176, 182, 206, 255}},
+      {"领结 红", {220, 60, 70, 255}},    {"背景 天空", {126, 192, 240, 255}},
+      {"背景 云", {250, 252, 255, 255}},  {"背景 草地", {120, 186, 96, 255}},
+      {"背景 远山", {120, 150, 190, 255}}};
+  return table;
+}
+bool isPegbar(std::string_view target) { return target.starts_with("pegbar:") && target.size() > 7; }
+std::string pegbarLayer(std::string_view target) {
+  return isPegbar(target) ? std::string(target.substr(7)) : std::string();
+}
 std::string objectTarget(uint64_t id) { return "object:" + std::to_string(id); }
 std::optional<uint64_t> objectId(std::string_view target) {
   if (!target.starts_with("object:") || target.size() == 7)
@@ -149,6 +217,27 @@ bool Timeline::move(size_t track, int from, int to) {
   k.frame = to;
   put(track, std::move(k)); // a key already at `to` is replaced, as when dragging in Animate
   return true;
+}
+size_t Timeline::shift(size_t track, int at, int by) {
+  auto &keys = tracks.at(track).keys;
+  require(at >= 0 && at < frames, "frame outside the timeline");
+  if (by == 0)
+    return 0;
+  std::vector<Key> moved, kept;
+  for (auto &k : keys)
+    (k.frame >= at ? moved : kept).push_back(k);
+  size_t count = 0;
+  for (auto &k : moved) {
+    int to = k.frame + by;
+    if (to < at || to >= frames) // off the end, or pulled before the gap it is closing
+      continue;
+    k.frame = to;
+    kept.push_back(std::move(k));
+    ++count;
+  }
+  std::sort(kept.begin(), kept.end(), [](const Key &a, const Key &b) { return a.frame < b.frame; });
+  keys = std::move(kept);
+  return count;
 }
 bool Timeline::setEase(size_t track, int frame, Ease e) {
   for (auto &k : tracks.at(track).keys)
@@ -272,6 +361,11 @@ void Timeline::validate() const {
   require(std::isfinite(r.inner) && r.inner >= 0 && r.inner <= 2, "inner line strength must be 0..2");
   require(std::isfinite(r.glow) && r.glow >= 0 && r.glow <= 4, "glow must be 0..4");
   require(std::isfinite(r.paraAngle) && r.paraAngle >= -360 && r.paraAngle <= 360, "gradient angle must be -360..360");
+  require(palette.size() <= 255, "色指定表 holds at most 255 colours"); // style ids are one byte
+  for (auto &s : palette) {
+    require(!s.name.empty() && s.name.size() <= 64, "色指定 needs a name of at most 64 bytes");
+    require(s.name.find('\n') == std::string::npos, "色指定 name cannot span lines");
+  }
   std::set<std::string> seen;
   for (auto &t : tracks) {
     require(valueWidth(t.target) > 0, "unknown animation target");
@@ -298,7 +392,7 @@ Timeline parseTimeline(const std::string &text) {
   std::istringstream f(text);
   std::string magic;
   int version = 0;
-  require(bool(f >> magic >> version) && magic == "rmetimeline" && version >= 1 && version <= 4,
+  require(bool(f >> magic >> version) && magic == "rmetimeline" && version >= 1 && version <= 6,
           "not a RollingAnime timeline");
   Timeline t;
   std::string word;
@@ -332,6 +426,26 @@ Timeline parseTimeline(const std::string &text) {
     require(bool(f >> word >> layers >> over) && word == "layers", "layer settings damaged");
     t.exportLayers = layers != 0;
     t.celsOver3d = over != 0;
+    if (version >= 6) { // 赛璐璐吃撮影 joined the line in the sixth version
+      int inPhoto = 0;
+      require(bool(f >> inPhoto), "layer settings damaged");
+      t.celsInPhoto = inPhoto != 0;
+    }
+  }
+  if (version >= 5) {
+    size_t styles = 0;
+    require(bool(f >> word >> styles) && word == "palette" && styles <= 255, "色指定表 damaged");
+    t.palette.clear();
+    for (size_t i = 0; i < styles; ++i) {
+      PaletteStyle s;
+      int rgba[4]{};
+      require(bool(f >> std::quoted(s.name) >> rgba[0] >> rgba[1] >> rgba[2] >> rgba[3]), "色指定 damaged");
+      for (int c = 0; c < 4; ++c) {
+        require(rgba[c] >= 0 && rgba[c] <= 255, "色指定 colour out of range");
+        s.color[size_t(c)] = uint8_t(rgba[c]);
+      }
+      t.palette.push_back(std::move(s));
+    }
   }
   require(bool(f >> word >> count) && word == "tracks" && count <= 10000, "track list damaged");
   for (size_t i = 0; i < count; ++i) {
@@ -371,7 +485,7 @@ Timeline parseTimeline(const std::string &text) {
 std::string timelineText(const Timeline &t) {
   t.validate();
   std::ostringstream f;
-  f << "rmetimeline 4\n"
+  f << "rmetimeline 6\n"
     << "fps " << t.fps << " frames " << t.frames << " on " << t.onN << '\n'
     << "render " << int(t.render.toon) << ' ' << int(t.render.outline) << ' ' << t.render.outlineWidth << '\n'
     << "onion " << int(t.onion.enabled) << ' ' << t.onion.before << ' ' << t.onion.after << ' ' << t.onion.spacing
@@ -386,8 +500,12 @@ std::string timelineText(const Timeline &t) {
     << '\n'
     << "photo " << r.glow << ' ' << r.diffusion << ' ' << r.para << ' ' << r.paraColor[0] << ' ' << r.paraColor[1] << ' '
     << r.paraColor[2] << ' ' << r.paraAngle << '\n'
-    << "layers " << int(t.exportLayers) << ' ' << int(t.celsOver3d) << '\n'
-    << "tracks " << t.tracks.size() << '\n';
+    << "layers " << int(t.exportLayers) << ' ' << int(t.celsOver3d) << ' ' << int(t.celsInPhoto) << '\n'
+    << "palette " << t.palette.size() << '\n';
+  for (auto &s : t.palette)
+    f << std::quoted(s.name) << ' ' << int(s.color[0]) << ' ' << int(s.color[1]) << ' ' << int(s.color[2]) << ' '
+      << int(s.color[3]) << '\n';
+  f << "tracks " << t.tracks.size() << '\n';
   for (auto &track : t.tracks) {
     f << std::quoted(track.name) << ' ' << std::quoted(track.target) << ' ' << int(track.hidden) << ' '
       << int(track.locked) << ' ' << track.onN << ' ' << track.opacity << ' ' << blendName(track.blend) << ' '

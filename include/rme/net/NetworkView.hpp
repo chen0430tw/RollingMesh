@@ -79,6 +79,7 @@ class View
             float tint[4]{1, 1, 1, 1};
             float eye[4]{};
             float material[4]{0, .7f, 0, 0};
+            float anime[4]{}; // same layout as the scene pipeline's constants (PC in rhi_viewer.cpp)
         } pc;
         std::copy(vp, vp + 16, pc.mvp);
         pc.eye[0] = eye.x;

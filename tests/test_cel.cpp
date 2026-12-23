@@ -191,6 +191,28 @@ int main() {
   auto bottom = compose(t, 0, look, 32, 32, Color{0, 0, 0, 0});
   check(bottom.at(4, 16)[2] == 255, "the lowest layer is not darkened by bare paper");
   t.tracks[bg].blend = Blend::Normal;
+  // 動画台: layer A alone slides right while BG stays where it is (multiplane).
+  {
+    check(pegbar(t, "A", 0).zoom == 1 && pegbar(t, "A", 0).x == 0, "a layer without a 動画台 sits still");
+    auto peg = t.ensure("pegbar:A", "A 動画台");
+    check(valueWidth("pegbar:A") == 4 && isPegbar("pegbar:A") && pegbarLayer("pegbar:A") == "A", "動画台 target");
+    t.put(peg, {0, Ease::Linear, {0, 0, 1, 0}});
+    t.put(peg, {4, Ease::Linear, {-32, 0, 1, 0}}); // drawing A1 is exposed up to frame 6
+    check(std::lround(pegbar(t, "A", 2).x) == -16, "the 動画台 tweens like any other track");
+    auto still = compose(t, 0, look, 32, 32);
+    auto slid = compose(t, 4, look, 32, 32);
+    check(still.at(8, 16)[2] == 255 && still.at(24, 16)[0] == 255, "at frame 1 the red half is still on the right");
+    check(slid.at(4, 16)[0] == 255, "the layer slid left, so its red half is now over the left of the paper");
+    check(slid.at(28, 16)[2] == 255, "and the background shows where the layer no longer reaches");
+    auto bgOnly = Image(64, 64, Color{0, 0, 255, 255});
+    check(store[{"BG", 1}].rgba == bgOnly.rgba, "the background drawing itself is untouched");
+    t.tracks[peg].keys.clear();
+    t.put(peg, {0, Ease::Linear, {0, 0, .5f, 0}});
+    auto small = compose(t, 0, look, 32, 32);
+    check(small.at(20, 16)[0] == 255, "動画台 zoom shrinks the layer around the middle of the paper");
+    check(small.at(25, 16)[2] == 255, "so what the layer no longer covers shows the background");
+    t.tracks.erase(t.tracks.begin() + peg);
+  }
   t.tracks[a].opacity = .4f;
   auto roundTrip = parseTimeline(timelineText(t));
   check(std::abs(roundTrip.tracks[a].opacity - .4f) < 1e-6f && roundTrip.tracks[bg].blend == Blend::Normal,
@@ -262,6 +284,79 @@ int main() {
   check(sheet.find("\n13,0+12,×,|,") != std::string::npos, "blank cel ×");
   auto back = parseTimeline(timelineText(t));
   check(back.tracks.size() == 3 && back.paperWidth == 64 && exposedDrawing(back, "A", 6) == 2, "2D round trip");
+
+  {
+    // クリンナップ of a scan: grey paper with a soft pencil line across it.
+    Image scan(16, 8, {245, 243, 240, 255});
+    for (int x = 0; x < 16; ++x) {
+      std::fill_n(scan.at(x, 4), 3, uint8_t(40));
+      std::fill_n(scan.at(x, 3), 3, uint8_t(190));
+    }
+    auto clean = cleanup(scan);
+    check(pick(clean, 2, 0)[3] == 0 && pick(clean, 2, 6)[3] == 0, "the paper of a scan goes away");
+    auto line = pick(clean, 2, 4);
+    check(line[3] == 255 && line[0] == 20 && line[2] == 28, "a dark line becomes solid ink");
+    auto soft = pick(clean, 2, 3);
+    check(soft[3] > 0 && soft[3] < 255, "the grey ramp becomes an antialiased edge");
+    CleanupOptions keep;
+    keep.keepColor = true;
+    Image blue(4, 4, {255, 255, 255, 255});
+    std::fill_n(blue.at(1, 1), 3, uint8_t(0));
+    blue.at(1, 1)[2] = 220; // a blue pencil 下書き
+    auto kept = cleanup(blue, keep);
+    check(pick(kept, 1, 1)[2] > pick(kept, 1, 1)[0], "keepColor leaves the pencil its own colour");
+    check(throws([&] { cleanup(scan, {0, 200, 100}); }), "paper lighter than the line is refused");
+
+    // 色指定表: the palette and the picture are apart, so a colour can change afterwards.
+    {
+      Image art(16, 16);
+      Brush pen;
+      pen.size = 3;
+      pen.color = {30, 30, 36, 255};
+      pen.style = 1; // 主线 黑
+      stroke(art, {{2, 8, 1}, {13, 8, 1}}, pen);
+      FillOptions paint;
+      paint.style = 4; // 肤 普通
+      Color skin{255, 228, 212, 255}, blue{120, 150, 255, 255};
+      check(fill(art, 8, 2, skin, paint) > 0, "paint above the line");
+      check(art.tracked(), "painting with a style records it");
+      check(pick(art, 8, 2) == skin, "the flat area is the style's colour");
+      int edgeY = -1; // where the paint meets the soft edge of the line
+      for (int y = 3; y < 8 && edgeY < 0; ++y) {
+        auto p = pick(art, 8, y);
+        if (p != skin && p[3] == 255 && p[0] != pen.color[0])
+          edgeY = y;
+      }
+      check(edgeY > 0, "the paint runs under the antialiased edge of the line");
+      auto edge = pick(art, 8, edgeY);
+      check(recolor(art, 4, skin, blue) > 0, "the paint style is repainted");
+      check(pick(art, 8, 2) == blue, "the flat area took the new colour whole");
+      int step = int(pick(art, 8, edgeY)[0]) - int(edge[0]);
+      check(step < 0 && step > int(blue[0]) - int(skin[0]),
+            "the soft edge moved part of the way, so the line still shades it");
+      check(pick(art, 8, 8)[0] == 30, "the line itself keeps the line colour");
+      check(recolor(art, 7, skin, blue) == 0, "a style nothing was painted with changes nothing");
+      Image plain(8, 8);
+      check(recolor(plain, 1, skin, blue) == 0 && !plain.tracked(), "a drawing with no record is left alone");
+      art.untrack();
+      check(!art.tracked() && recolor(art, 4, blue, skin) == 0, "a transformed drawing loses its record");
+    }
+
+    // 塗り残しチェック: a box with paper in it, and paper outside that does not count.
+    Image sheet(12, 12);
+    Color ink{0, 0, 0, 255};
+    for (int i = 3; i <= 8; ++i) {
+      std::copy_n(ink.data(), 4, sheet.at(i, 3));
+      std::copy_n(ink.data(), 4, sheet.at(i, 8));
+      std::copy_n(ink.data(), 4, sheet.at(3, i));
+      std::copy_n(ink.data(), 4, sheet.at(8, i));
+    }
+    auto holes = unpainted(sheet);
+    check(pick(holes, 5, 5)[3] > 0, "paper inside the lines is marked");
+    check(pick(holes, 0, 0)[3] == 0 && pick(holes, 11, 6)[3] == 0, "paper around the drawing is not");
+    fill(sheet, 5, 5, {200, 150, 120, 255});
+    check(pick(unpainted(sheet), 5, 5)[3] == 0, "once painted, nothing is left to mark");
+  }
   if (failures)
     return 1;
   std::cout << "cel tests passed\n";

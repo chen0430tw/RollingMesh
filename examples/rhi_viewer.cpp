@@ -69,6 +69,7 @@
 #include <unordered_map>
 #include <windows.h>
 #include <windowsx.h>
+#include <imm.h>
 #include "rme/platform/WindowsIcon.hpp"
 using namespace rme::rhi;
 std::string runtimeShaderDirectory=RME_RHI_SHADER_DIR;
@@ -109,7 +110,7 @@ std::string lower(std::string s)
 class Scene
 {
     struct Batch {
-        uint64_t owner=0;
+        uint64_t owner=0;bool moving=false; // moving: vertices in upload memory, rewritten as the object moves
         std::vector<Draw> draws;
         std::vector<Buffer> buffers;
         std::vector<Texture> textures;
@@ -182,7 +183,7 @@ public:
         white = d.createTexture({2, 2, 1, 1, Format::RGBA8, TextureUsage::Sampled, "white"}, bytes(w));
     }
     void add(Batch& out,const rme::ImportedModel &m,const std::vector<rme::TxdTexture> &images,
-             bool toon=false,float metallic=0,float roughness=.6f,std::array<float,3> anime={0,0,0})
+             bool toon=false,float metallic=0,float roughness=.6f,std::array<float,3> anime={0,0,0},bool moving=false)
     {
         if (m.mesh.vertices.empty() || m.mesh.triangles.empty())
             return;
@@ -201,9 +202,9 @@ public:
             candidate.maximum[3]=float(level);candidates.push_back(candidate);
         }
         auto vb = d.createBuffer(
-            {m.mesh.vertices.size() * sizeof(rme::Vertex), BufferUsage::Vertex, Memory::DeviceLocal, "scene vertices"},
+            {m.mesh.vertices.size() * sizeof(rme::Vertex), BufferUsage::Vertex, moving?Memory::Upload:Memory::DeviceLocal, "scene vertices"},
             bytes(m.mesh.vertices));
-        out.buffers.push_back(vb);
+        out.buffers.push_back(vb);out.moving=moving;
         auto ib = d.createBuffer({indices.size() * 4, BufferUsage::Index, Memory::DeviceLocal, "scene indices"},
                                  bytes(indices));
         out.buffers.push_back(ib);
@@ -416,11 +417,23 @@ public:
     }
     void syncPlacements() {
         collectInk();
-        std::unordered_map<uint64_t,Batch> replacements;
+        std::unordered_map<uint64_t,Batch> replacements;bool idle=false;
         try {for(auto&o:placements.objects())if(o.kind=="model") {
             if(!edited.contains(o.id)&&baselineObjects.contains(o.id)&&sameObject(baselineObjects.at(o.id),o))continue;
             auto prior=renderedObjects.find(o.id);if(prior!=renderedObjects.end()&&sameObject(prior->second,o))continue;
-            auto data=dataFor(o);auto&b=replacements[o.id];b.owner=o.id;add(b,data.model,data.images,data.toon,data.metallic,data.roughness,animeOf(o));
+            // Only moved or turned: from the second move on, the vertices are rewritten in place. A script
+            // moves objects every tick, and rebuilding their buffers and bindings each time is far too slow.
+            auto before=prior!=renderedObjects.end()?&prior->second:baselineObjects.contains(o.id)?&baselineObjects.at(o.id):nullptr;
+            bool moved=false;if(before&&before->placement.scale==o.placement.scale){auto same=*before;same.placement=o.placement;moved=sameObject(same,o);}
+            auto data=dataFor(o);
+            if(moved&&edited.contains(o.id)&&edited.at(o.id).moving){
+                if(!idle){d.graphicsQueue().waitIdle();idle=true;}
+                auto&b=edited.at(o.id);auto&mesh=data.model.mesh;d.writeUploadBuffer(b.buffers.front(),bytes(mesh.vertices));
+                for(auto&draw:b.draws){auto&c=draw.candidate;for(int k=0;k<3;++k){c.minimum[k]=INFINITY;c.maximum[k]=-INFINITY;}
+                    for(uint32_t t=draw.first/3;t<(draw.first+draw.count)/3;++t)for(auto id:{mesh.triangles[t].a,mesh.triangles[t].b,mesh.triangles[t].c}){auto p=mesh.vertices[id].position;float v[]{p.x,p.y,p.z};for(int k=0;k<3;++k){c.minimum[k]=std::min(c.minimum[k],v[k]);c.maximum[k]=std::max(c.maximum[k],v[k]);}}}
+                renderedObjects[o.id]=o;continue;
+            }
+            auto&b=replacements[o.id];b.owner=o.id;add(b,data.model,data.images,data.toon,data.metallic,data.roughness,animeOf(o),moved);
         }}catch(...){for(auto&[_,b]:replacements)release(b);throw;}
         if(!replacements.empty()){d.graphicsQueue().waitIdle();for(auto&[id,b]:replacements){if(edited.contains(id))release(edited.at(id));edited[id]=std::move(b);renderedObjects[id]=placements.object(id);}}
         for(auto i=edited.begin();i!=edited.end();) {bool exists=std::any_of(placements.objects().begin(),placements.objects().end(),[&](auto&o){return o.id==i->first;});if(!exists){d.graphicsQueue().waitIdle();release(i->second);renderedObjects.erase(i->first);i=edited.erase(i);}else ++i;}
@@ -517,7 +530,7 @@ int wmain(int argc, wchar_t **argv)
         bool runtimeMode=false;std::string networkScene;
         // AVG story played with the game: script file and whether Play runs it.
         std::string avgScript;bool avgEnabled=false;
-        double playJumpAt=-1,playClock=0;bool scriptedJumped=false;
+        float jumpWanted=0,sinceGround=1;bool jumpBlocked=false;std::vector<std::pair<double,rme::Key>> pressTimes;size_t pressAt=0;double pressClock=0;double playJumpAt=-1,playClock=0;bool scriptedJumped=false;
         // Designed title / Esc menus (RME_UI text).
         std::string menuText;
         Backend backend = Backend::Vulkan;
@@ -537,6 +550,7 @@ int wmain(int argc, wchar_t **argv)
         rme::net::Options networkOptions;
         rme::net::MoveInput scriptedInput;
         bool networkScripted = false, networkFreeCamera = false;
+        struct RoutePoint{float x=0,z=0;bool jump=false;};std::vector<RoutePoint> route;size_t routeAt=0;double routeRest=0;
         bool playing=false,gpuDriven=true,lodEnabled=true,aoEnabled=true,sunEnabled=true;std::string characterAsset,saveGame,loadGame,gameAssembly;std::optional<rme::runtime::SessionState> resumed;rme::LocomotionClips characterClips;float playX=0,playZ=0;bool playScripted=false;
         auto previewOptions=rme::preview::Options{};
         rme::physics::tmamts::ElasticOptions elasticOptions;
@@ -572,7 +586,15 @@ int wmain(int argc, wchar_t **argv)
             if(a.rfind("--load-game=",0)==0){loadGame=absoluteUtf8(a.substr(12));continue;}
             // Scripted jump for automated checks: once, the given seconds after Play starts.
             if(a.rfind("--play-jump=",0)==0){playJumpAt=std::atof(a.substr(12).c_str());if(!(playJumpAt>=0&&playJumpAt<3600))throw std::invalid_argument("play-jump requires seconds in [0,3600)");continue;}
+            // Taps of the jump / interact key for automated checks, each down for one rendered frame like
+            // the shortest real press: seconds of play, "1,1.7,p4,..." (p: the pause key). Unlike --play-jump they take the
+            // keyboard's path through the frame.
+            if(a.rfind("--play-press=",0)==0){std::istringstream all(a.substr(13));std::string part;while(std::getline(all,part,',')){bool pause=!part.empty()&&part[0]=='p';double at=std::atof(part.c_str()+pause);if(!(at>=0&&at<3600)||(!pressTimes.empty()&&at<=pressTimes.back().first))throw std::invalid_argument("play-press requires increasing seconds in [0,3600)");pressTimes.push_back({at,pause?rme::Key::Pause:rme::Key::Interact});}continue;}
             if(a.rfind("--play-input=",0)==0){std::istringstream input(a.substr(13));char comma,extra;if(!(input>>playX>>comma>>playZ)||comma!=','||(input>>extra)||!std::isfinite(playX)||!std::isfinite(playZ)||std::abs(playX)>1||std::abs(playZ)>1)throw std::invalid_argument("play-input requires x,z in [-1,1]");playScripted=true;continue;}
+            // Scripted route for automated checks: "x,z;x,z,j;..." runs from point to point (j jumps
+            // on arriving). It starts over when a script moves the player, and at its end presses
+            // Space every two seconds.
+            if(a.rfind("--play-path=",0)==0){std::istringstream all(a.substr(12));std::string part;while(std::getline(all,part,';')){std::istringstream in(part);char comma,extra;RoutePoint p;if(!(in>>p.x>>comma>>p.z)||comma!=','||!std::isfinite(p.x)||!std::isfinite(p.z))throw std::invalid_argument("play-path requires x,z[,j];...");if(in>>comma){if(comma!=','||!(in>>extra)||extra!='j')throw std::invalid_argument("play-path requires x,z[,j];...");p.jump=true;}route.push_back(p);}if(route.empty())throw std::invalid_argument("play-path is empty");continue;}
             if(a=="--no-ao"){aoEnabled=false;continue;}
             if(a=="--no-shadows"){sunEnabled=false;continue;}
             if(a=="--cpu-draw"){gpuDriven=false;continue;}
@@ -727,6 +749,9 @@ int wmain(int argc, wchar_t **argv)
         RegisterClassW(&wc);
         RECT rect{0, 0, 1280, 720};
         AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW, FALSE);
+        // A finished game: no editor menu, and its keys never reach an input method (Shift, Space and
+        // WASD would open or switch it while playing).
+        const bool gameWindow=runtimeMode&&playing;
         auto windowTitle=runtimeMode?std::filesystem::path(executableFile).stem().wstring():std::wstring(backend==Backend::D3D12?L"RME RHI — D3D12":L"RME RHI — Vulkan");
         auto hwnd =
             CreateWindowW(wc.lpszClassName, windowTitle.c_str(),
@@ -734,6 +759,7 @@ int wmain(int argc, wchar_t **argv)
                           rect.bottom - rect.top, nullptr, nullptr, wc.hInstance, nullptr);
         if (!hwnd)
             throw std::runtime_error("CreateWindow failed");
+        if(gameWindow)ImmAssociateContext(hwnd,nullptr);
         rme::platform::setWindowIcon(hwnd);
         if(networkOptions.enabled&&!networkOptions.host&&clockOptions.overridden)throw std::invalid_argument("client world time is controlled by the server");
         if(playing&&networkOptions.enabled)throw std::invalid_argument("local play and network play are separate sessions");
@@ -817,7 +843,7 @@ int wmain(int argc, wchar_t **argv)
 #endif
 #ifdef RME_HAS_MONO
         auto scriptEditor =
-            std::make_unique<rme::script::ScriptEditor>(hwnd, mmdModel.get(), showScriptEditor && !hidden);
+            std::make_unique<rme::script::ScriptEditor>(hwnd, mmdModel.get(), showScriptEditor && !hidden, !gameWindow);
         if (!scriptSource.empty())
             scriptEditor->open(scriptSource);
         if (!scriptAssembly.empty())
@@ -874,6 +900,13 @@ int wmain(int argc, wchar_t **argv)
         // AVG layer: blended over the finished frame, redrawn only when the story view changes.
         PipelineDesc avgDesc;avgDesc.vertex=shader("avg","vs",backend);avgDesc.pixel=shader("avg","ps",backend);avgDesc.colors={Format::RGBA8};avgDesc.depthWrite=avgDesc.depthTest=false;avgDesc.blend=true;
         avgDesc.bindings={{0,BindingType::Texture},{8,BindingType::Sampler,{Filter::Linear,Address::Clamp}}};auto avgPipeline=d->createPipeline(avgDesc);
+        // 赛璐璐吃撮影: the same image, blended into the scene's HDR colour before the 撮影 pass.
+        PipelineDesc celDesc=avgDesc;celDesc.pixel=shader("cel_hdr","ps",backend);celDesc.colors={Format::RGBA16Float};
+        auto celHdrPipeline=d->createPipeline(celDesc);
+        // 赛璐璐挡住 3D: depth only, so the opaque paint hides the scene from the AO and ink lines.
+        PipelineDesc celDepthDesc=avgDesc;celDepthDesc.pixel=shader("cel_depth","ps",backend);celDepthDesc.colors.clear();
+        celDepthDesc.depth=Format::Depth32;celDepthDesc.depthWrite=celDepthDesc.depthTest=true;celDepthDesc.blend=false;
+        auto celDepthPipeline=d->createPipeline(celDepthDesc);
         std::unique_ptr<rme::avg::Runner> story;rme::avg::Canvas avgCanvas;Texture avgTexture{};BindingGroup avgGroup{};
         uint64_t avgDrawn=0;uint32_t avgW=0,avgH=0;int avgHover=-1,avgDrawnHover=-2;std::vector<std::array<int,4>> avgChoices;
         // Menus: 0 none, 1 title screen, 2 Esc menu. menuPreview shows a screen in the editor (2D mode).
@@ -1130,7 +1163,7 @@ int wmain(int argc, wchar_t **argv)
                 if(mmdObjectId)world.placements.remove(mmdObjectId);
                 rme::editor::Object object;object.name=mmdObjectName;object.kind="mmd";object.source=path;object.localBounds=boundsOf(mmdModel->vertices());mmdObjectId=world.placements.add(object);world.placements.select(std::span(&mmdObjectId,1));
 #ifdef RME_HAS_MONO
-                scriptEditor=std::make_unique<rme::script::ScriptEditor>(hwnd,mmdModel.get(),false);
+                scriptEditor=std::make_unique<rme::script::ScriptEditor>(hwnd,mmdModel.get(),false,!gameWindow);
 #endif
 #ifdef RME_HAS_PARTICLES
                 if(sparks&&sparksOptions.config.meshCollision)sparks->setCollisionMesh(mmdModel->vertices(),mmdModel->indices());
@@ -1215,7 +1248,7 @@ int wmain(int argc, wchar_t **argv)
 #endif
                     restoreBones();d->graphicsQueue().waitIdle();mmdRenderer.reset();mmdModel.reset();mmdObjectId=0;controls=std::make_shared<rme::mmd::ControlObjects>();if(controllerModel)controls->bindModel(rme::editor::utf8(std::filesystem::u8path(controller).filename()),*controllerModel);if(objectEffect)objectEffect->setControlObjects(controls);
 #ifdef RME_HAS_MONO
-                    scriptEditor=std::make_unique<rme::script::ScriptEditor>(hwnd,nullptr,false);
+                    scriptEditor=std::make_unique<rme::script::ScriptEditor>(hwnd,nullptr,false,!gameWindow);
 #endif
                 }
 #endif
@@ -1242,7 +1275,7 @@ int wmain(int argc, wchar_t **argv)
                 restoreBones();mmdRenderer.reset();mmdModel.reset();mmdObjectId=0;mmdAsset.clear();editorModelName.clear();activeMotion.clear();activePose.clear();motionClip={};motionTime=0;
                 controls=std::make_shared<rme::mmd::ControlObjects>();if(controllerModel)controls->bindModel(rme::editor::utf8(std::filesystem::u8path(controller).filename()),*controllerModel);if(objectEffect)objectEffect->setControlObjects(controls);
 #ifdef RME_HAS_MONO
-                scriptEditor=std::make_unique<rme::script::ScriptEditor>(hwnd,nullptr,false);
+                scriptEditor=std::make_unique<rme::script::ScriptEditor>(hwnd,nullptr,false,!gameWindow);
 #endif
 #ifdef RME_HAS_PARTICLES
                 if(sparks&&sparksOptions.config.meshCollision)sparks->setCollisionMesh({},{});
@@ -1283,7 +1316,7 @@ int wmain(int argc, wchar_t **argv)
         std::chrono::steady_clock::time_point animeLast=std::chrono::steady_clock::now();const void*animeMorphSource=nullptr;
         struct {bool active=false,cpu2d=false;int next=0,layer=0;std::filesystem::path folder,video;} animeExport;
         rme::ScenePostProcess::Look animeLook;                       // lines and 撮影 of the current frame
-        Texture celOverlay{};BindingGroup celOverlayGroup{};std::string celOverlayKey; // 2D cels over 3D
+        Texture celOverlay{};BindingGroup celOverlayGroup{},celDepthGroup{};std::string celOverlayKey; // 2D cels over 3D
         HANDLE animeEncoder=nullptr;std::filesystem::path animeEncoderOutput;
         rme::anime::CelStore cels;gui->cels(&cels);
         auto timelineFile=[&]{return std::filesystem::u8path(project().root())/L"Anime"/L"timeline.rmetl";};
@@ -1402,6 +1435,14 @@ int wmain(int argc, wchar_t **argv)
                 if(!(value[0]>=0&&value[0]<=4)||!(value[1]>=0&&value[1]<=1)||!(value[2]>=0&&value[2]<=1))throw std::invalid_argument("透过光需要 0–4，柔光与渐变需要 0–1");name="撮影";
                 timeline.render.glow=value[0];timeline.render.diffusion=value[1];timeline.render.para=value[2];} // the dock keeps showing what was keyed
             else if(target=="camera2d"){if(given.size()!=4)throw std::invalid_argument("2D 镜头需要 X、Y、缩放、旋转");for(double v:given)value.push_back(float(v));if(!(value[2]>0))throw std::invalid_argument("镜头缩放必须大于 0");name="2D 镜头";}
+            else if(rme::anime::isPegbar(target)){
+                // 動画台 of one cel layer: it pans, zooms and turns on its own, under the 2D camera.
+                auto layer=rme::anime::pegbarLayer(target);
+                if(timeline.find("cel:"+layer)<0)throw std::invalid_argument("没有这个赛璐璐层："+layer);
+                if(given.size()!=4)throw std::invalid_argument("動画台需要 X、Y、缩放、旋转");
+                for(double v:given)value.push_back(float(v));
+                if(!(value[2]>0))throw std::invalid_argument("動画台缩放必须大于 0");
+                name=layer+" 動画台";}
             else if(target.starts_with("morph:")){
 #ifdef RME_HAS_MMD
                 if(!mmdModel)throw std::runtime_error("表情关键帧需要先载入 MMD 模型");int m=mmdModel->findMorph(target.substr(6));if(m<0)throw std::runtime_error("模型没有这个表情："+target.substr(6));
@@ -1541,7 +1582,8 @@ int wmain(int argc, wchar_t **argv)
             case A::AnimeKey:return "动画关键帧";case A::AnimeDeleteKey:return "删除动画关键帧";case A::AnimeMoveKey:return "移动关键帧";case A::AnimeEase:return "补间缓动";
             case A::AnimeTrack:return "动画轨道";case A::AnimeSettings:return "时间轴设置";case A::AnimeStyle:return "动漫渲染";case A::AnimeOptions:return "动画选项";
             case A::AnimeMode2D:return "2D 作画模式";case A::AnimeLook:return "动漫风格 / 撮影";case A::AnimeExpose:return "律表曝光";case A::AnimeLayer:return "新建赛璐璐层";
-            case A::AnimeMaterial:return a.extra=="clear"?"清除物件色指定":"物件色指定";
+            case A::AnimeMaterial:return a.extra=="clear"?"清除物件色指定":"物件色指定";case A::AnimePalette:return "色指定表改色";
+            case A::AnimeStylePreset:return "画风预设";
             case A::AnimeMorph:return a.second!=0?"表情关键帧":nullptr;default:return nullptr;}};
         auto animeAction=[&](const rme::gui::Action&action)->bool{
             using A=rme::gui::ActionType;
@@ -1575,6 +1617,11 @@ int wmain(int argc, wchar_t **argv)
                     int percent=whole(std::stod(action.extra.substr(5)),"不透明度",0,100);t.opacity=float(percent)/100;celOverlayKey.clear();}
                 else if(action.extra=="bake"){if(t.locked)throw std::runtime_error("轨道已锁定");if(rme::anime::isCel(t.target))throw std::invalid_argument("赛璐璐层本来就是定格的原画");
                     int step=std::max(2,timeline.exposure(t));auto n=timeline.bake(i,step);gui->feedback("已转为每 "+std::to_string(step)+" 帧一张的定格关键帧（含原关键帧与动作极点），共 "+std::to_string(n)+" 个");}
+                else if(action.extra=="insert"||action.extra=="remove"){
+                    // 律表: open or close one cell of this layer, the frames after it moving along.
+                    if(t.locked)throw std::runtime_error("层已锁定");
+                    auto moved=timeline.shift(i,frame,action.extra=="insert"?1:-1);
+                    gui->feedback(std::string(action.extra=="insert"?"已插入一格，后面 ":"已删掉这一格，后面 ")+std::to_string(moved)+" 格跟着移动");}
                 else throw std::invalid_argument("未知轨道操作");edited("track "+action.extra);applyTimeline(animeFrame);break;}
             case A::AnimeSettings:{
                 auto next=timeline;auto v=action.values;if(v.size()!=3)throw std::invalid_argument("时间轴设置不完整");
@@ -1594,13 +1641,13 @@ int wmain(int argc, wchar_t **argv)
                 next.validate();timeline=std::move(next);
                 edited("options onion="+std::to_string(timeline.onion.enabled)+" export="+std::to_string(timeline.exportWidth)+"x"+std::to_string(timeline.exportHeight)+" paper="+std::to_string(timeline.paperWidth)+"x"+std::to_string(timeline.paperHeight));break;}
             case A::AnimeLook:{
-                auto v=action.values;if(v.size()!=20)throw std::invalid_argument("动漫风格设置不完整");for(double x:v)if(!std::isfinite(x))throw std::invalid_argument("动漫风格需要数字");
+                auto v=action.values;if(v.size()!=20&&v.size()!=21)throw std::invalid_argument("动漫风格设置不完整");for(double x:v)if(!std::isfinite(x))throw std::invalid_argument("动漫风格需要数字");
                 auto next=timeline;auto&r=next.render;auto f=[&](size_t k){return float(v[k]);};
                 r.shadow={f(0),f(1),f(2)};r.threshold=f(3);r.highlight=f(4);r.ink={f(5),f(6),f(7)};r.trace=f(8);r.taper=f(9);r.inner=f(10);
-                r.glow=f(11);r.diffusion=f(12);r.para=f(13);r.paraColor={f(14),f(15),f(16)};r.paraAngle=f(17);next.exportLayers=v[18]!=0;next.celsOver3d=v[19]!=0;
+                r.glow=f(11);r.diffusion=f(12);r.para=f(13);r.paraColor={f(14),f(15),f(16)};r.paraAngle=f(17);next.exportLayers=v[18]!=0;next.celsOver3d=v[19]!=0;next.celsInPhoto=v.size()>20&&v[20]!=0;
                 try{next.validate();}catch(const std::exception&e){throw std::invalid_argument(std::string("动漫风格数值超出范围：")+e.what());}
                 timeline=std::move(next);applyAnimeStyle();
-                edited("look glow="+std::to_string(timeline.render.glow)+" layers="+std::to_string(timeline.exportLayers)+" over3d="+std::to_string(timeline.celsOver3d));break;}
+                edited("look glow="+std::to_string(timeline.render.glow)+" layers="+std::to_string(timeline.exportLayers)+" over3d="+std::to_string(timeline.celsOver3d)+" inphoto="+std::to_string(timeline.celsInPhoto));break;}
             case A::AnimeMaterial:{
                 if(world.placements.selected().empty())throw std::runtime_error("请先在场景里选择要设色指定的物件");
                 bool clear=action.extra=="clear";
@@ -1647,6 +1694,33 @@ int wmain(int argc, wchar_t **argv)
                 if(number<0){if(!timeline.erase(i,frame))throw std::invalid_argument("这一帧没有曝光");}
                 else timeline.put(i,{frame,rme::anime::Ease::Hold,{float(number)}});
                 edited("expose "+action.text+" drawing="+std::to_string(number));break;}
+            case A::AnimeStylePreset:{
+                // 画风: 低画质 / アニメ風 / 高画质 — one look for the whole cut, 撮影 included.
+                auto i=size_t(std::max(0.0,action.value));
+                if(i>=rme::anime::stylePresetCount)throw std::invalid_argument("没有这个画风预设");
+                timeline.render=rme::anime::stylePreset(i);
+                applyAnimeStyle();projectDirty=true;
+                edited(std::string("preset ")+rme::anime::stylePresetName(i));
+                gui->feedback(std::string("画风：")+rme::anime::stylePresetName(i));
+                publishTimeline();break;}
+            case A::AnimePalette:{
+                // 色指定表: the palette and the drawings are apart, so a colour can change after
+                // the fact and every drawing painted with it follows.
+                int i=int(action.value);
+                if(i<0||size_t(i)>=timeline.palette.size())throw std::invalid_argument("色指定表里没有这一色");
+                if(action.values.size()!=4)throw std::invalid_argument("色指定需要 R、G、B、A 四个值");
+                std::array<uint8_t,4> next{};
+                for(size_t c=0;c<4;++c){int v=whole(action.values[c],"色指定",0,255);next[c]=uint8_t(v);}
+                auto&style=timeline.palette[size_t(i)];auto before=style.color;
+                if(before==next){gui->feedback("颜色没有变");break;}
+                style.color=next;
+                std::vector<std::string> layers;
+                for(auto&t:timeline.tracks)if(rme::anime::isCel(t.target))layers.push_back(rme::anime::celLayer(t.target));
+                auto drawings=cels.recolor(layers,uint8_t(i+1),before,next);
+                celOverlayKey.clear();projectDirty=true;
+                edited("palette "+std::to_string(i)+" drawings="+std::to_string(drawings));
+                gui->feedback("已改色："+style.name+"，"+std::to_string(drawings)+" 张原画跟着变");
+                publishTimeline();break;}
             case A::AnimeDrawn:projectDirty=true;std::cout<<"[anime] drawn "<<action.text<<'-'<<int(action.value)<<std::endl;break;
             case A::AnimeMorph:{
 #ifdef RME_HAS_MMD
@@ -1750,7 +1824,7 @@ int wmain(int argc, wchar_t **argv)
             if(mmdModel)mmdModel->seek(float(motionTime));
 #endif
 #ifdef RME_HAS_MONO
-            scriptEditor=std::make_unique<rme::script::ScriptEditor>(hwnd,mmdModel.get(),false);
+            scriptEditor=std::make_unique<rme::script::ScriptEditor>(hwnd,mmdModel.get(),false,!gameWindow);
 #endif
             world.setLights(doc.lighting);gui->lighting(doc.lighting);scenery=doc.scenery;if(auto failed=applyScenery();!failed.empty())gui->feedback(failed,true);mediumState=doc.medium;gui->medium(mediumState);volumeRenderer.reset();volumeTarget=0;
             spectrumState=doc.spectrum;gui->spectrum(spectrumState);
@@ -1855,6 +1929,8 @@ int wmain(int argc, wchar_t **argv)
         if(!startupProjectFile.empty())openEditorProject(startupProjectFile);
         gui->avg(avgScript,avgEnabled);
         try{setMenus(menuText);}catch(const std::exception&e){std::cerr<<"[menu] "<<e.what()<<std::endl;menus={};}gui->menus(menuText);
+        // The window carries the game's own name when its title screen has one.
+        if(gameWindow&&menus.title.enabled&&!menus.title.title.empty()){windowTitle=std::filesystem::u8path(menus.title.title).wstring();SetWindowTextW(hwnd,windowTitle.c_str());}
 
         auto isImage=[](const std::string&path){auto e=lower(rme::editor::utf8(std::filesystem::u8path(path).extension()));return e==".png"||e==".jpg"||e==".jpeg"||e==".dds";};
         // Primitives written before texture coordinates existed are refreshed, unless the user edited them.
@@ -2122,12 +2198,23 @@ int wmain(int argc, wchar_t **argv)
             if(physics)physics->position(UINT64_MAX,characterPosition);
 #endif
             syncPhysicsObjects();};
+        // How play began, before any saved game: what returning to the title goes back to.
+        rme::editor::PlacementScene playStart=world.placements;double playStartTime=worldClock.seconds();auto playStartCamera=orbit.state();
         if(resumed)restoreSession(*resumed);
         rme::script::GameplayApi gameplayApi;
         gameplayApi.playSound=[&](const rme::script::SoundRequest&request){rme::SpatialSound settings;settings.position=request.position;settings.volume=request.volume;auto voice=audio().playSpatialFile(request.path,settings);if(voice)std::cout<<"[game-audio] voice="<<voice<<" source="<<request.path<<std::endl;return voice!=0;};
         gameplayApi.objects=[&](){std::vector<uint64_t> ids;for(auto&o:world.placements.objects())if(o.kind=="model")ids.push_back(o.id);return ids;};
         gameplayApi.position=[&](uint64_t id)->std::optional<rme::Vec3>{for(auto&o:world.placements.objects())if(o.id==id&&o.kind=="model")return o.placement.position;return {};};
         gameplayApi.apply=[&](std::span<const rme::script::SceneCommand>commands){auto candidate=world.placements;for(auto&command:commands){auto object=candidate.object(command.id);if(object.kind!="model")throw std::invalid_argument("script object kind");if(command.kind==rme::script::SceneCommand::Kind::Destroy)candidate.remove(command.id);else {object.placement.position=command.position;candidate.replace(command.id,object);}}auto previous=world.placements;world.placements=std::move(candidate);try{world.syncPlacements();}catch(...){world.placements=std::move(previous);world.syncPlacements();throw;}syncPhysicsObjects();if(!playing)projectDirty=true;};
+        gameplayApi.player=[&]()->std::optional<rme::Vec3>{if(playing&&character)return characterPosition;return {};};
+        gameplayApi.movePlayer=[&](rme::Vec3 to){characterPosition=to;locomotionVelocity={};routeAt=0;
+#ifdef RME_HAS_PHYSICS
+            if(physics)physics->position(UINT64_MAX,to);
+#endif
+        };
+        // Text a gameplay script shows over the game (SceneNative.ShowText).
+        std::string hudStatus,hudBanner;uint64_t hudRevision=0;
+        gameplayApi.showText=[&](const std::string&status,const std::string&banner){if(status==hudStatus&&banner==hudBanner)return;hudStatus=status;hudBanner=banner;++hudRevision;};
         gameplayApi.raycast=[&](rme::Vec3 from,rme::Vec3 to)->std::optional<rme::script::SceneHit>{
 #ifdef RME_HAS_PHYSICS
             if(physics)if(auto hit=physics->raycast(from,to)){auto id=(hit->id&(uint64_t(1)<<63))&&hit->id!=UINT64_MAX?hit->id&~(uint64_t(1)<<63):0;return rme::script::SceneHit{id,hit->position,hit->normal,hit->fraction};}
@@ -2164,6 +2251,23 @@ int wmain(int argc, wchar_t **argv)
         auto holdWorld=[&](bool hold){if(hold==paused)return;paused=hold;if(paused){resumeScale=worldClock.scale();worldClock.setScale(0);}else worldClock.setScale(resumeScale>0?resumeScale:1);};
         // The title screen comes first when it is designed; otherwise the story starts at once.
         auto beginPlay=[&]{menuMode=0;avgHover=-1;if(menus.title.enabled){menuMode=1;avgHover=0;holdWorld(true);story.reset();std::cout<<"[menu] title"<<std::endl;}else startStory();};
+        // Objects, player, camera, clock and a freshly loaded script as play began. Returning to the title does
+        // this, so 开始游戏 there is a new game and not the rest of the last one.
+        auto resetPlay=[&]{
+            auto candidate=world.placements;candidate.restore(playStart.objects());auto previous=world.placements;world.placements=std::move(candidate);
+            try{world.syncPlacements();}catch(...){world.placements=std::move(previous);world.syncPlacements();throw;}
+            gameplayApi.showText({},{});runtimeWorld.clear();if(runtimeAudio)runtimeAudio->stopAllSpatial();
+            characterPosition={gameplayScene.spawn.x,gameplayScene.floorY+.03f,gameplayScene.spawn.y};characterYaw=0;locomotionVelocity={};sinceGround=1;routeAt=0;
+            if(character)character->reset(characterPosition,0);
+#ifdef RME_HAS_PHYSICS
+            if(physics)physics->position(UINT64_MAX,characterPosition);
+#endif
+            orbit.restore(playStartCamera);previousCamera=playStartCamera;syncPhysicsObjects();worldClock.adopt(playStartTime);if(paused)worldClock.setScale(0);
+#ifdef RME_HAS_MONO
+            gameScript.reset();if(!gameAssembly.empty())gameScript=std::make_unique<rme::script::MonoHost>(gameplayApi,gameAssembly);
+#endif
+            std::cout<<"[studio-play] reset objects="<<world.placements.objects().size()<<std::endl;
+        };
         auto togglePlay=[&](const rme::gui::Action&action){
             if(playing){
                 if(!editSnapshot)throw std::runtime_error("此游玩会话没有编辑快照，请使用 F12 退出");
@@ -2172,6 +2276,7 @@ int wmain(int argc, wchar_t **argv)
 #ifdef RME_HAS_MONO
                 gameScript.reset();
 #endif
+                gameplayApi.showText({},{});
                 runtimeWorld.clear();if(runtimeAudio){runtimeAudio->stopAllSpatial();runtimeAudio->setPaused(false);}
 #ifdef RME_HAS_PHYSICS
                 physics.reset();physicsObjects.clear();
@@ -2208,7 +2313,7 @@ int wmain(int argc, wchar_t **argv)
 #endif
             if(runtimeAudio)runtimeAudio->stopAllSpatial();
             playing=true;paused=false;if(worldClock.scale()==0)worldClock.setScale(1);resumeScale=worldClock.scale();preview->setGameplayControls(true);gui->playState(true);syncPhysicsObjects();
-            beginPlay();
+            playStart=world.placements;playStartTime=worldClock.seconds();playStartCamera=orbit.state();beginPlay();
             std::cout<<"[studio-play] started objects="<<world.placements.objects().size()<<" position="<<characterPosition.x<<','<<characterPosition.y<<','<<characterPosition.z<<std::endl;
 #endif
         };
@@ -2295,6 +2400,8 @@ int wmain(int argc, wchar_t **argv)
             const double realDelta=monotonic.sample();
             float dt=float(realDelta);
             preview->updateKeys(dt);
+            rme::InputState playKeys=preview->actions();
+            if(playing&&!paused){pressClock+=realDelta;if(pressAt<pressTimes.size()&&pressClock>=pressTimes[pressAt].first){auto key=pressTimes[pressAt++].second;playKeys.set(key,true);playKeys.pressed[size_t(key)]=true;std::cout<<"[play-press] "<<pressAt<<std::endl;}}
             if(story&&!story->finished()){
                 bool fast=playing&&preview->focused()&&(GetKeyState(VK_CONTROL)&0x8000);
                 try{story->update(realDelta,fast);}catch(const std::exception&e){gui->feedback(e.what(),true);story.reset();}
@@ -2315,15 +2422,19 @@ int wmain(int argc, wchar_t **argv)
                 auto&screen=menuMode==1?menus.title:menus.pause;auto choice=size_t(menuChoice);menuChoice=-1;
                 if(choice<screen.buttons.size())try{
                     auto action=screen.buttons[choice].action;std::cout<<"[menu] action="<<action<<std::endl;playEffect(projectAudio.menu,orbit.eye(),"menu");
-                    if(action=="start"){menuMode=0;holdWorld(false);characterPosition={gameplayScene.spawn.x,gameplayScene.floorY+.03f,gameplayScene.spawn.y};characterYaw=0;if(character)character->reset(characterPosition,0);startStory();}
+                    if(action=="start"){menuMode=0;holdWorld(false);characterPosition={gameplayScene.spawn.x,gameplayScene.floorY+.03f,gameplayScene.spawn.y};characterYaw=0;if(character)character->reset(characterPosition,0);
+#ifdef RME_HAS_PHYSICS
+                        if(physics)physics->position(UINT64_MAX,characterPosition);
+#endif
+                        startStory();}
                     else if(action=="resume"){menuMode=0;holdWorld(false);}
                     else if(action=="continue"||action=="load"){if(!std::filesystem::exists(std::filesystem::u8path(quickSave)))throw std::runtime_error("还没有存档");restoreSession(rme::runtime::loadSession(quickSave));menuMode=0;holdWorld(false);}
                     else if(action=="save"){rme::runtime::saveSession(quickSave,sessionSnapshot());gui->feedback("进度已保存");}
-                    else if(action=="title"){story.reset();menuMode=1;avgHover=0;holdWorld(true);}
+                    else if(action=="title"){story.reset();menuMode=1;avgHover=0;holdWorld(true);resetPlay();}
                     else if(action=="quit"){if(runtimeMode){if(exitNow())break;}else{rme::gui::Action stop{rme::gui::ActionType::TogglePlay};togglePlay(stop);gui->feedback("已退出游玩");}}
                 }catch(const std::exception&e){gui->feedback(e.what(),true);std::cerr<<"[menu] "<<e.what()<<std::endl;}
             }
-            if(playing&&menus.pause.enabled&&menuMode!=1&&preview->actions().wasPressed(rme::Key::Pause)){
+            if(playing&&menus.pause.enabled&&menuMode!=1&&playKeys.wasPressed(rme::Key::Pause)){
                 if(menuMode==2){menuMode=0;holdWorld(false);}else{menuMode=2;avgHover=0;holdWorld(true);}
                 std::cout<<"[menu] pause="<<(menuMode==2)<<std::endl;
             }
@@ -2537,22 +2648,36 @@ int wmain(int argc, wchar_t **argv)
             animeTick();
             world.update(orbit.state().target,worldFrame,networkClient?networkClient->clockStatus().rtt*.5:0);
             syncPhysicsObjects();
-            gameplayApi.input=preview->actions();
+            // A press lasts one rendered frame, and above 60 FPS most frames run no fixed step: keep it for
+            // the next step, or until landing when it came slightly early. A key that worked a menu or
+            // story must be let go before it jumps.
+            if(!playing||paused||menuMode||(story&&!story->finished())){jumpBlocked=true;jumpWanted=0;}
+            else if(!playKeys.wasPressed(rme::Key::Interact)&&!playKeys.active(rme::Key::Interact))jumpBlocked=false;
+            if(!jumpBlocked&&playKeys.wasPressed(rme::Key::Interact))jumpWanted=.15f;
+            gameplayApi.input=playKeys;
             std::vector<rme::runtime::ObjectState> runtimeObjects;
             for(auto&o:world.placements.objects())runtimeObjects.push_back({o.id,o.placement.position,o.placement.yaw});
             runtimeWorld.synchronize(runtimeObjects);
             for(unsigned tick=0;tick<worldFrame.steps;++tick)
             {
                 runtimeWorld.fixedUpdate(1.f/rme::time::frequency);
+                bool routeJump=false;rme::Vec3 routeStep{};
+                if(!route.empty()&&playing){
+                    if(routeAt<route.size()){auto&p=route[routeAt];rme::Vec3 to{p.x-characterPosition.x,0,p.z-characterPosition.z};float left=rme::length(to);if(left<.2f){routeJump=p.jump;++routeAt;std::cout<<"[play-path] reached="<<routeAt<<'/'<<route.size()<<" position="<<characterPosition.x<<','<<characterPosition.y<<','<<characterPosition.z<<std::endl;}else routeStep=to*(1/left);}
+                    else {routeRest+=1./rme::time::frequency;if(routeRest>=2){routeRest=0;routeJump=true;}}
+                    gameplayApi.input.set(rme::Key::Interact,routeJump);
+                }
 #ifdef RME_HAS_MONO
-                if(gameScript)try{gameScript->update(float(worldFrame.world),1.f/rme::time::frequency);auto log=gameScript->takeLog();if(!log.empty())std::cout<<"[game-script] "<<log<<std::flush;}catch(const std::exception&e){gui->feedback(e.what(),true);std::cerr<<"[game-script] disabled: "<<e.what()<<std::endl;gameScript.reset();}
+                if(gameScript)try{gameScript->update(float(worldFrame.world),1.f/rme::time::frequency);auto log=gameScript->takeLog();if(!log.empty())std::cout<<"[game-script] "<<log<<std::flush;}catch(const std::exception&e){gui->feedback(e.what(),true);std::cerr<<"[game-script] disabled: "<<e.what()<<std::endl;gameScript.reset();gameplayApi.showText({},{});}
 #endif
                 float characterStep=1.f/rme::time::frequency,actualSpeed=0;
 #ifdef RME_HAS_PHYSICS
-                if(physics){auto&input=preview->actions();auto forward=rme::Vec3{-std::sin(orbit.yaw()),0,-std::cos(orbit.yaw())};auto right=rme::cross(forward,{0,1,0});auto direction=playScripted?rme::Vec3{playX,0,playZ}:forward*input.axis(rme::Key::Back,rme::Key::Forward)+right*input.axis(rme::Key::StrafeLeft,rme::Key::StrafeRight);
+                if(physics){auto&input=playKeys;auto forward=rme::Vec3{-std::sin(orbit.yaw()),0,-std::cos(orbit.yaw())};auto right=rme::cross(forward,{0,1,0});auto direction=playScripted?rme::Vec3{playX,0,playZ}:forward*input.axis(rme::Key::Back,rme::Key::Forward)+right*input.axis(rme::Key::StrafeLeft,rme::Key::StrafeRight);
                     // 2.5D side-scrolling: only left / right along the screen, on the lane where play started.
-                    bool lane=stackOptions.enabled&&stackOptions.sideScroll;if(lane){direction=right*(playScripted?playX:input.axis(rme::Key::StrafeLeft,rme::Key::StrafeRight));if(!sideLane)sideLane=physics->position(UINT64_MAX).z;}if(story&&!story->finished())direction={};float magnitude=rme::length(direction);if(magnitude>1)direction=direction*(1/magnitude);float speed=input.active(rme::Key::Sprint)?5.f:2.f;auto before=physics->position(UINT64_MAX);physics->moveCharacter(UINT64_MAX,direction*(speed*characterStep));playClock+=characterStep;bool scriptedJump=playJumpAt>=0&&!scriptedJumped&&playClock>=playJumpAt;if(scriptedJump)scriptedJumped=true;
-                    if((tick==0&&input.wasPressed(rme::Key::Interact))||scriptedJump){if(physics->grounded(UINT64_MAX))playEffect(projectAudio.jump,physics->position(UINT64_MAX),"jump");physics->jump(UINT64_MAX);}physics->step(characterStep);characterPosition=physics->position(UINT64_MAX);if(lane&&sideLane&&std::abs(characterPosition.z-*sideLane)>1e-4f){characterPosition.z=*sideLane;physics->position(UINT64_MAX,characterPosition);}auto delta=characterPosition-before;delta.y=0;auto measured=delta*(1/characterStep);locomotionVelocity=locomotionVelocity+(measured-locomotionVelocity)*(1-std::exp(-12.f*characterStep));actualSpeed=rme::length(locomotionVelocity);
+                    bool lane=stackOptions.enabled&&stackOptions.sideScroll;if(lane){direction=right*(playScripted?playX:input.axis(rme::Key::StrafeLeft,rme::Key::StrafeRight));if(!sideLane)sideLane=physics->position(UINT64_MAX).z;}if(!route.empty())direction=routeStep;if(story&&!story->finished())direction={};float magnitude=rme::length(direction);if(magnitude>1)direction=direction*(1/magnitude);float speed=input.active(rme::Key::Sprint)||!route.empty()?5.f:2.f;auto before=physics->position(UINT64_MAX);physics->moveCharacter(UINT64_MAX,direction*(speed*characterStep));playClock+=characterStep;bool scriptedJump=playJumpAt>=0&&!scriptedJumped&&playClock>=playJumpAt;if(scriptedJump)scriptedJumped=true;
+                    bool ground=physics->grounded(UINT64_MAX);sinceGround=ground?0:sinceGround+characterStep;
+                    // Up to a tenth of a second after running off an edge still counts as the ground.
+                    if((jumpWanted>0||scriptedJump||routeJump)&&(ground||sinceGround<=.1f)){playEffect(projectAudio.jump,physics->position(UINT64_MAX),"jump");physics->jump(UINT64_MAX,4.5f,true);jumpWanted=0;sinceGround=1;}jumpWanted-=characterStep;physics->step(characterStep);characterPosition=physics->position(UINT64_MAX);if(lane&&sideLane&&std::abs(characterPosition.z-*sideLane)>1e-4f){characterPosition.z=*sideLane;physics->position(UINT64_MAX,characterPosition);}auto delta=characterPosition-before;delta.y=0;auto measured=delta*(1/characterStep);locomotionVelocity=locomotionVelocity+(measured-locomotionVelocity)*(1-std::exp(-12.f*characterStep));actualSpeed=rme::length(locomotionVelocity);
                     // One footstep per stride while walking on the ground (shorter strides when running).
                     if(physics->grounded(UINT64_MAX)&&actualSpeed>.4f){stepTravel+=rme::length(delta);float stride=actualSpeed>3.f?.9f:.6f;if(stepTravel>=stride){stepTravel=0;playEffect(projectAudio.footstep,characterPosition,"footstep");}}else if(actualSpeed<=.4f)stepTravel=0;if(actualSpeed>.08f)characterYaw=std::atan2(locomotionVelocity.x,locomotionVelocity.z);orbit.follow(characterPosition+rme::Vec3{0,.9f,0});}
 #endif
@@ -2758,6 +2883,30 @@ int wmain(int argc, wchar_t **argv)
             if(character)character->addPasses(graph,sceneColor,hdr,z,depth,vp,eye,shadow);
             if(animeMode){animeLook.line[1]=std::max(.5f,orbit.state().distance);scenePost->look(animeLook);
                 scenePost->layer(animeExport.active&&!animeExport.cpu2d&&timeline.exportLayers?animeExport.layer:0);}
+            // RollingAnime 3D + 2D: the exposed cel drawings over the 3D picture (not in the colour /
+            // line layer passes of a layer export). 赛璐璐吃撮影 lays them into the scene colour here,
+            // before the 撮影 pass; otherwise they go on the finished frame further down.
+            bool celsOver3dNow=animeMode&&!timeline.mode2d&&timeline.celsOver3d&&!playing&&w&&h&&!(animeExport.active&&timeline.exportLayers&&animeExport.layer>0)&&hasCels();
+            auto updateCelOverlay=[&](bool hdrSpace){
+                auto cam=rme::anime::camera2d(timeline,animeFrame);
+                std::string key=std::to_string(w)+'x'+std::to_string(h)+'/'+std::to_string(cels.revision())+'/'+(hdrSpace?"hdr/":"ldr/")+std::to_string(cam.x)+','+std::to_string(cam.y)+','+std::to_string(cam.zoom)+','+std::to_string(cam.rotation);
+                for(auto&t:timeline.tracks)if(rme::anime::isCel(t.target)&&!t.hidden)key+='/'+t.target+'='+std::to_string(rme::anime::exposedDrawing(timeline,rme::anime::celLayer(t.target),animeFrame))+'*'+std::to_string(t.opacity)+rme::anime::blendName(t.blend);
+                for(auto&t:timeline.tracks)if(rme::anime::isPegbar(t.target)&&!t.hidden){auto p=rme::anime::pegbar(timeline,rme::anime::pegbarLayer(t.target),animeFrame);key+='/'+t.target+'='+std::to_string(p.x)+','+std::to_string(p.y)+','+std::to_string(p.zoom)+','+std::to_string(p.rotation);}
+                if(key==celOverlayKey)return;
+                auto image=rme::anime::compose(timeline,animeFrame,cels.lookup(),int(w),int(h),{0,0,0,0});
+                auto texture=d->createTexture({w,h,1,1,Format::RGBA8,TextureUsage::Sampled,"cel layer over 3D"},std::as_bytes(std::span(image.rgba)));
+                if(celOverlayGroup)d->destroy(celOverlayGroup);if(celDepthGroup){d->destroy(celDepthGroup);celDepthGroup={};}if(celOverlay)d->destroy(celOverlay);
+                celOverlay=texture;Binding binding{0,celOverlay};
+                celOverlayGroup=d->createBindings(hdrSpace?celHdrPipeline:avgPipeline,std::span(&binding,1));celOverlayKey=key;
+                if(hdrSpace)celDepthGroup=d->createBindings(celDepthPipeline,std::span(&binding,1));
+            };
+            if(celsOver3dNow&&timeline.celsInPhoto){
+                updateCelOverlay(true);
+                graph.addPass("cels into 撮影",{rme::FrameGraph::write(sceneColor)},[&](CommandList&){c.transition(celOverlay,ResourceState::ShaderRead);Rendering r;r.colors={{hdr,{0,0,0,1},false}};c.beginRendering(r);c.setPipeline(celHdrPipeline);c.setBindings(celOverlayGroup);c.draw(3);c.endRendering();});
+                // and the opaque paint takes over the depth, so the pass below draws neither AO nor
+                // ink lines for the 3D it covers. Half-transparent paint leaves the depth alone.
+                graph.addPass("cels occlude 3D",{rme::FrameGraph::write(z,ResourceState::DepthWrite)},[&](CommandList&){Rendering r;r.depth=depth;r.clearDepthEnabled=false;c.beginRendering(r);c.setPipeline(celDepthPipeline);c.setBindings(celDepthGroup);c.draw(3);c.endRendering();});
+            }
             auto toneSource=aoEnabled?scenePost->addAo(graph,sceneColor,z,camera):sceneColor;
 #ifdef RME_HAS_PARTICLES
             if(sparks)sparks->addPasses(graph,toneSource,aoEnabled?scenePost->output():hdr,z,depth,vp,eye,{0,.7f,0});
@@ -2795,26 +2944,19 @@ int wmain(int argc, wchar_t **argv)
                 graph.addPass("Rendering Spectrum",{rme::FrameGraph::read(shown),rme::FrameGraph::write(graded)},[&](CommandList&){Rendering r;r.colors={{spectrumTexture}};c.beginRendering(r);c.setPipeline(spectrumPipeline);c.setBindings(spectrumGroup);auto constants=spectrumState.constants();c.setConstants(bytes(constants));c.draw(3);c.endRendering();});
                 shown=graded;shownTexture=spectrumTexture;
             }
-            // RollingAnime 3D + 2D: the exposed cel drawings over the 3D picture (not in the
-            // colour / line layer passes of a layer export).
-            if(animeMode&&!timeline.mode2d&&timeline.celsOver3d&&!playing&&w&&h&&!(animeExport.active&&timeline.exportLayers&&animeExport.layer>0)&&hasCels()){
-                auto cam=rme::anime::camera2d(timeline,animeFrame);
-                std::string key=std::to_string(w)+'x'+std::to_string(h)+'/'+std::to_string(cels.revision())+'/'+std::to_string(cam.x)+','+std::to_string(cam.y)+','+std::to_string(cam.zoom)+','+std::to_string(cam.rotation);
-                for(auto&t:timeline.tracks)if(rme::anime::isCel(t.target)&&!t.hidden)key+='/'+t.target+'='+std::to_string(rme::anime::exposedDrawing(timeline,rme::anime::celLayer(t.target),animeFrame))+'*'+std::to_string(t.opacity)+rme::anime::blendName(t.blend);
-                if(key!=celOverlayKey){
-                    auto image=rme::anime::compose(timeline,animeFrame,cels.lookup(),int(w),int(h),{0,0,0,0});
-                    auto texture=d->createTexture({w,h,1,1,Format::RGBA8,TextureUsage::Sampled,"cel layer over 3D"},std::as_bytes(std::span(image.rgba)));
-                    if(celOverlayGroup)d->destroy(celOverlayGroup);if(celOverlay)d->destroy(celOverlay);
-                    celOverlay=texture;Binding binding{0,celOverlay};celOverlayGroup=d->createBindings(avgPipeline,std::span(&binding,1));celOverlayKey=key;
-                }
+            // RollingAnime 3D + 2D: the exposed cel drawings over the finished 3D picture, unless
+            // 赛璐璐吃撮影 put them in before the 撮影 pass already (see celsIntoPhoto above).
+            if(celsOver3dNow&&!timeline.celsInPhoto){
+                updateCelOverlay(false);
                 graph.addPass("cels over 3D",{rme::FrameGraph::write(shown)},[&](CommandList&){c.transition(celOverlay,ResourceState::ShaderRead);Rendering r;r.colors={{shownTexture,{0,0,0,1},false}};c.beginRendering(r);c.setPipeline(avgPipeline);c.setBindings(celOverlayGroup);c.draw(3);c.endRendering();});
             }
             const rme::avg::MenuScreen*screen=menuMode==1?&menus.title:menuMode==2?&menus.pause:!playing&&menuPreview>=0?(menuPreview?&menus.pause:&menus.title):nullptr;
             bool storyShown=story&&!story->finished()&&!screen;
-            if((screen||storyShown)&&w&&h){
-                auto key=(screen?menuRevision*16+uint64_t(screen==&menus.pause?2:1):0)^(storyShown?story->revision()<<20:0);
+            bool hudShown=playing&&!screen&&!storyShown&&(!hudStatus.empty()||!hudBanner.empty());
+            if((screen||storyShown||hudShown)&&w&&h){
+                auto key=hudShown?(uint64_t(1)<<63)|hudRevision:(screen?menuRevision*16+uint64_t(screen==&menus.pause?2:1):0)^(storyShown?story->revision()<<20:0);
                 if(key!=layerKey||avgW!=w||avgH!=h||avgHover!=avgDrawnHover){
-                    auto image=screen?avgCanvas.drawMenu(*screen,w,h,avgHover):avgCanvas.draw(story->view(),w,h,avgHover);avgChoices=image.choices;
+                    auto image=hudShown?avgCanvas.drawHud(hudStatus,hudBanner,w,h):screen?avgCanvas.drawMenu(*screen,w,h,avgHover):avgCanvas.draw(story->view(),w,h,avgHover);avgChoices=image.choices;
                     auto texture=d->createTexture({w,h,1,1,Format::RGBA8,TextureUsage::Sampled,"AVG layer"},std::as_bytes(std::span(image.rgba)));
                     if(avgGroup)d->destroy(avgGroup);if(avgTexture)d->destroy(avgTexture);
                     avgTexture=texture;Binding binding{0,avgTexture};avgGroup=d->createBindings(avgPipeline,std::span(&binding,1));

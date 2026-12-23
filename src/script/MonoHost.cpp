@@ -33,6 +33,8 @@ struct Context
     std::vector<uint64_t> ids;
     std::vector<SceneCommand> commands;
     std::vector<SoundRequest> sounds;
+    std::optional<Vec3> playerMove;
+    std::optional<std::array<std::string, 2>> text;
     std::vector<ImportedMesh> *meshes = nullptr;
     std::string output;
 };
@@ -169,6 +171,11 @@ uint64_t sceneObjectAt(int index){return active&&index>=0&&size_t(index)<active-
 int scenePosition(uint64_t id,float*x,float*y,float*z){try{if(!active||!active->gameplay||!active->gameplay->position||!x||!y||!z)return 0;auto p=active->gameplay->position(id);if(!p)return 0;*x=p->x;*y=p->y;*z=p->z;return 1;}catch(...){return 0;}}
 int sceneSetPosition(uint64_t id,float x,float y,float z){try{if(!active||!active->gameplay||!active->gameplay->apply||!active->gameplay->position||!active->gameplay->position(id)||active->commands.size()>=4096||!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(z)||std::abs(x)>=1e6f||std::abs(y)>=1e6f||std::abs(z)>=1e6f)return 0;active->commands.push_back({SceneCommand::Kind::Position,id,{x,y,z}});return 1;}catch(...){return 0;}}
 int sceneDestroy(uint64_t id){try{if(!active||!active->gameplay||!active->gameplay->apply||!active->gameplay->position||!active->gameplay->position(id)||active->commands.size()>=4096)return 0;active->commands.push_back({SceneCommand::Kind::Destroy,id});return 1;}catch(...){return 0;}}
+int scenePlayer(float*x,float*y,float*z){try{if(!active||!active->gameplay||!active->gameplay->player||!x||!y||!z)return 0;auto p=active->playerMove?active->playerMove:active->gameplay->player();if(!p)return 0;*x=p->x;*y=p->y;*z=p->z;return 1;}catch(...){return 0;}}
+int sceneMovePlayer(float x,float y,float z){try{if(!active||!active->gameplay||!active->gameplay->movePlayer||!active->gameplay->player||!active->gameplay->player())return 0;for(float v:{x,y,z})if(!std::isfinite(v)||std::abs(v)>=1e6f)return 0;active->playerMove=Vec3{x,y,z};return 1;}catch(...){return 0;}}
+int sceneText(MonoString*status,MonoString*banner){try{if(!active||!active->gameplay||!active->gameplay->showText)return 0;std::array<std::string,2> text;MonoString*in[]{status,banner};
+    for(int i=0;i<2;++i)if(in[i]){if(mono_string_length(in[i])>2000)return 0;std::unique_ptr<char,decltype(&mono_free)> raw(mono_string_to_utf8(in[i]),mono_free);if(!raw)return 0;text[i]=raw.get();}
+    active->text=std::move(text);return 1;}catch(...){return 0;}}
 float sceneAction(int index){return active&&active->gameplay&&index>=0&&index<int(Key::Count)?active->gameplay->input.value(Key(index)):0;}
 int sceneRaycast(float ax,float ay,float az,float bx,float by,float bz,uint64_t*id,float*fraction){try{if(!active||!active->gameplay||!active->gameplay->raycast||!id||!fraction)return 0;auto hit=active->gameplay->raycast({ax,ay,az},{bx,by,bz});if(!hit)return 0;*id=hit->id;*fraction=hit->fraction;return 1;}catch(...){return 0;}}
 struct Runtime
@@ -199,6 +206,9 @@ struct Runtime
         mono_add_internal_call("Rme.SceneNative::TryDestroy",reinterpret_cast<const void*>(sceneDestroy));
         mono_add_internal_call("Rme.SceneNative::ActionValue",reinterpret_cast<const void*>(sceneAction));
         mono_add_internal_call("Rme.SceneNative::Raycast",reinterpret_cast<const void*>(sceneRaycast));
+        mono_add_internal_call("Rme.SceneNative::TryGetPlayer",reinterpret_cast<const void*>(scenePlayer));
+        mono_add_internal_call("Rme.SceneNative::TryMovePlayer",reinterpret_cast<const void*>(sceneMovePlayer));
+        mono_add_internal_call("Rme.SceneNative::ShowText",reinterpret_cast<const void*>(sceneText));
         mono_add_internal_call("Rme.Native::BoneCount", reinterpret_cast<const void *>(boneCount));
         mono_add_internal_call("Rme.Native::MorphCount", reinterpret_cast<const void *>(morphCount));
         mono_add_internal_call("Rme.Native::FindBone", reinterpret_cast<const void *>(findBone));
@@ -409,6 +419,8 @@ void MonoHost::update(float time, float dt)
         throw std::runtime_error(message);
     }
     if(context.gameplay&&context.gameplay->apply&&!context.commands.empty())context.gameplay->apply(context.commands);
+    if(context.playerMove)context.gameplay->movePlayer(*context.playerMove);
+    if(context.text)context.gameplay->showText((*context.text)[0],(*context.text)[1]);
     if(context.gameplay&&context.gameplay->playSound)for(auto&request:context.sounds){bool played=false;try{played=context.gameplay->playSound(request);}catch(...){}if(!played&&impl->log.size()<65536)impl->log+="Audio request could not be played: "+request.path+"\n";}
     for (auto &[i, q] : context.bones)
         if (impl->model)

@@ -7,7 +7,7 @@ D:\RollingMesh\build_msvc\rhi_viewer.exe --backend=d3d12 --script-editor
 D:\RollingMesh\build_msvc\mmd_viewer.exe --backend=vulkan --script-editor
 ```
 
-两种视口均有“C# 脚本编辑器”菜单，F6 显示/隐藏引擎拥有的编辑窗口。它在同一个引擎进程中运行；不需要启动外部 IDE，也不需要手工编译 DLL。
+两种视口（运行中的成品游戏除外）均有“C# 脚本编辑器”菜单，F6 显示/隐藏引擎拥有的编辑窗口。它在同一个引擎进程中运行；不需要启动外部 IDE，也不需要手工编译 DLL。
 
 RHI 视口使用 `--script-editor`、`--script-source=...` 或 `--script=...` 且未指定角色时，会加载已有的默认 Gene。默认资产仍由 `tools/fetch_mmd_assets.py` 获取，保持忽略。未加载角色时也能查看面板，但不能应用到不存在的目标；可使用 `--mmd=模型路径` 指定角色。
 
@@ -69,7 +69,7 @@ namespace Rme {
 
 ## 边界
 
-当前编辑器是 Windows 原生多行文本面板，支持基本编辑、撤销和快捷键，没有语法补全、调试断点或多文件 C# 项目管理。当前界面脚本目标是所加载的 MMD 角色；底层 MonoHost 也支持模块骨架，尚未提供通用场景对象/音频/输入的 C# API。
+当前编辑器是 Windows 原生多行文本面板，支持基本编辑、撤销和快捷键，没有语法补全、调试断点或多文件 C# 项目管理。当前界面脚本目标是所加载的 MMD 角色；底层 MonoHost 也支持模块骨架。场景对象、音频和输入的 C# API 见下文「玩法脚本」，在游玩时可用。
 
 脚本是进程内可信代码，不是隔离执行环境。无限循环和脚本自行创建的线程不受姿势事务保护；time/dt、目标编辑和日志桥接在引擎主线程工作。热替换会重置脚本静态状态，尚不迁移托管对象或字段。
 
@@ -79,3 +79,27 @@ namespace Rme {
 - [Mono 6.12 应用域实现](https://github.com/mono/mono/blob/mono-6.12.0.206/mono/metadata/appdomain.c)：创建、配置和卸载。`mono_domain_set_config` 的配置文件名必须为非空指针，不能因未提供配置文件就传 nullptr。
 - [Microsoft wmain](https://learn.microsoft.com/en-us/cpp/text/support-for-using-wmain)：Windows Unicode 命令行。
 - [Microsoft edit controls](https://learn.microsoft.com/en-us/windows/win32/controls/edit-controls)：原生编辑控件。
+
+## 玩法脚本：`Rme.GameScript`
+
+游玩用的程序集在「世界 / 游玩」页指定，入口是 `Rme.GameScript.Update(float time, float dt)`，游玩时每个固定步调用一次。
+`Rme.ScriptAPI.dll` 要和游戏 DLL 放在同一个文件夹。`SceneNative` 提供：
+
+| API | 含义 |
+|---|---|
+| `ObjectCount()` / `ObjectAt(i)` | 场景模型的数量与编号（编号就是项目文件里的对象编号） |
+| `TryGetPosition` / `TrySetPosition` / `TryDestroy` | 读取、移动、删除模型，碰撞体同步更新 |
+| `TryGetPlayer(out x, out y, out z)` | 玩家脚底的位置；没有可玩角色时返回 0 |
+| `TryMovePlayer(x, y, z)` | 把玩家放到指定位置并停下 |
+| `ShowText(status, banner)` | 左上角状态栏和画面中间的横幅（第一行大字），持续到下次更换；空文字隐藏对应部分 |
+| `ActionValue(action)` | 按键：0 前、1 后、2 左、3 右、13 空格（互动 / 跳跃）、14 奔跑，范围 0..1 |
+| `Raycast` / `RequestSound` | 射线检测；在指定位置播放音频文件 |
+
+移动、文字和声音在 `Update` 成功返回后才生效。脚本按文件名播放的声音要登记为项目资源，导出时才会带上。
+完整例子见 [星屿拾光](../examples/games/star_isles/README.md)。
+
+自动检查可用 `--play-path=x,z;x,z,j;...` 让玩家依次跑过各点（`j` 表示到达时起跳）；`--play-press=1,1.7,p4,...` 在游玩的第几秒按一下跳跃键（`p` 为暂停键），只按住一帧画面。
+
+从暂停菜单「返回主画面」时，物体、玩家和世界时间回到游玩开始时的样子，脚本也重新载入（静态变量清零），再按「开始游戏」就是新的一局。
+
+用 `--runtime --play` 启动的游戏（包括导出的 EXE）没有 C# 脚本编辑器菜单和 F6，窗口标题是主画面的标题，输入法在游戏窗口里关闭。

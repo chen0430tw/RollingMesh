@@ -1257,6 +1257,17 @@ struct Window::Impl {
     add(L"EDIT", L"0", TlExportWidth, ES_NUMBER);
     add(L"EDIT", L"0", TlExportHeight, ES_NUMBER);
     add(L"BUTTON", L"2D 作画", TlMode2D, BS_AUTOCHECKBOX);
+    add(L"STATIC", L"画风", TlPresetLabel, SS_RIGHT);
+    {
+      auto presets = add(L"COMBOBOX", L"", TlPreset, CBS_DROPDOWNLIST | WS_VSCROLL);
+      for (size_t i = 0; i < rme::anime::stylePresetCount; ++i) {
+        auto name = wide(rme::anime::stylePresetName(i));
+        SendMessageW(presets, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(tr(name).c_str()));
+      }
+      std::wstring own = tr(L"自定义");
+      SendMessageW(presets, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(own.c_str()));
+      SendMessageW(presets, CB_SETCURSEL, 1, 0);
+    }
     add(L"BUTTON", L"影色…", TlShadeColor);
     add(L"STATIC", L"", TlShadeSwatch, SS_NOPREFIX);
     add(L"STATIC", L"明暗交界", TlThresholdLabel, SS_RIGHT);
@@ -1285,6 +1296,7 @@ struct Window::Impl {
     add(L"EDIT", L"0", TlAngle);
     add(L"BUTTON", L"应用风格", TlLookApply);
     add(L"BUTTON", L"撮影关键帧", TlPhotoKey);
+    add(L"BUTTON", L"赛璐璐吃撮影", TlCelsPhoto, BS_AUTOCHECKBOX);
     add(L"BUTTON", L"色指定→所选物件", TlMaterialApply);
     add(L"BUTTON", L"清除物件色指定", TlMaterialClear);
     celCanvas = std::make_unique<CelCanvas>(suite, CelCanvasId, font, dpi, [this](Action a) {
@@ -1350,6 +1362,8 @@ struct Window::Impl {
     put(TlMode2D, 80);
     x = px(8);
     y = bt + px(93);
+    put(TlPresetLabel, 30, 4, 5, 20);
+    put(TlPreset, 86, 12, 0, 300);
     put(TlShadeColor, 56, 2);
     put(TlShadeSwatch, 58, 8, 5, 20);
     put(TlThresholdLabel, 56, 4, 5, 20);
@@ -1379,7 +1393,8 @@ struct Window::Impl {
     put(TlAngleLabel, 30, 4, 5, 20);
     put(TlAngle, 40, 16);
     put(TlLookApply, 76, 6);
-    put(TlPhotoKey, 90, 16);
+    put(TlPhotoKey, 90, 8);
+    put(TlCelsPhoto, 104, 16);
     put(TlMaterialApply, 120, 6);
     put(TlMaterialClear, 110);
     place(TimelineCanvas, 0, bt + px(153), bw, std::max(0, bh - px(153)), shown);
@@ -1585,7 +1600,18 @@ struct Window::Impl {
     }
     case TlLayers:
     case TlCelsOver:
+    case TlCelsPhoto:
     case TlLookApply: queueLook(); return true;
+    case TlPreset: {
+      // 画风: one of the three ready-made looks, applied to the whole cut at once.
+      if (notification != CBN_SELCHANGE)
+        return true;
+      auto i = SendMessageW(suiteItem(TlPreset), CB_GETCURSEL, 0, 0);
+      if (i < 0 || size_t(i) >= rme::anime::stylePresetCount)
+        return true; // 自定义 is what the row shows after a value is changed by hand
+      queue(Action{ActionType::AnimeStylePreset, double(i)});
+      return true;
+    }
     case TlMaterialApply:
     case TlMaterialClear: {
       // 色指定表: the shadow and line colours on the toolbar become this object's own, instead
@@ -1650,7 +1676,7 @@ struct Window::Impl {
                 lookNumber(TlHighlight, L"高光"), lookInk[0], lookInk[1], lookInk[2], lookNumber(TlTrace, L"色トレス"),
                 lookNumber(TlTaper, L"远近粗细"), lookNumber(TlInner, L"内线"), lookNumber(TlGlow, L"透过光"),
                 lookNumber(TlDiffusion, L"柔光"), lookNumber(TlPara, L"渐变"), lookPara[0], lookPara[1], lookPara[2],
-                lookNumber(TlAngle, L"角度"), check(TlLayers), check(TlCelsOver)};
+                lookNumber(TlAngle, L"角度"), check(TlLayers), check(TlCelsOver), check(TlCelsPhoto)};
     queue(std::move(a));
   }
   void queueStyle() {
@@ -2271,12 +2297,12 @@ struct Window::Impl {
   bool suiteCommand(unsigned id, unsigned notification, HWND source) {
     if (anime && !source &&
         (id == TlAutoKey || id == TlOnion || id == TlToon || id == TlOutline || id == TlMode2D || id == TlLayers ||
-         id == TlCelsOver)) {
+         id == TlCelsOver || id == TlCelsPhoto)) {
       auto box = suiteItem(id);
       SendMessageW(box, BM_SETCHECK, SendMessageW(box, BM_GETCHECK, 0, 0) == BST_CHECKED ? BST_UNCHECKED : BST_CHECKED, 0);
     }
     if (anime && ((id >= TlFirst && id <= TlMode2D && id != CelCanvasId) || (id >= TlShadeColor && id <= TlParaSwatch) ||
-                  id == TlMaterialApply || id == TlMaterialClear))
+                  id == TlMaterialApply || id == TlMaterialClear || id == TlPreset || id == TlCelsPhoto))
       return timelineCommand(id, notification);
     switch (id) {
     case HierarchyList:
@@ -4413,12 +4439,19 @@ void Window::timeline(const anime::Timeline &t, double frame, bool playing, cons
   put(TlDiffusion, decimal(r.diffusion));
   put(TlPara, decimal(r.para));
   put(TlAngle, decimal(r.paraAngle));
+  // 画风: which ready-made look this is, or 自定义 once a value has been changed by hand.
+  if (auto preset = rme::anime::matchStylePreset(r))
+    SendMessageW(i.suiteItem(TlPreset), CB_SETCURSEL, WPARAM(*preset), 0);
+  else
+    SendMessageW(i.suiteItem(TlPreset), CB_SETCURSEL, WPARAM(rme::anime::stylePresetCount), 0);
   SetWindowTextW(i.suiteItem(TlShadeSwatch), hex(r.shadow).c_str());
   SetWindowTextW(i.suiteItem(TlInkSwatch), hex(r.ink).c_str());
   SetWindowTextW(i.suiteItem(TlParaSwatch), hex(r.paraColor).c_str());
   SendMessageW(i.suiteItem(TlLayers), BM_SETCHECK, t.exportLayers ? BST_CHECKED : BST_UNCHECKED, 0);
   SendMessageW(i.suiteItem(TlCelsOver), BM_SETCHECK, t.celsOver3d ? BST_CHECKED : BST_UNCHECKED, 0);
   EnableWindow(i.suiteItem(TlCelsOver), !t.mode2d);
+  SendMessageW(i.suiteItem(TlCelsPhoto), BM_SETCHECK, t.celsInPhoto ? BST_CHECKED : BST_UNCHECKED, 0);
+  EnableWindow(i.suiteItem(TlCelsPhoto), !t.mode2d && t.celsOver3d);
   if (i.celCanvas) {
     i.celCanvas->timeline(t);
     i.celCanvas->cursor(frame, playing);

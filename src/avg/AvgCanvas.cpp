@@ -110,20 +110,32 @@ struct Canvas::Impl {
     bw = width, bh = height;
     SelectObject(dc, bitmap);
   }
+  static HFONT font(int size, int weight) {
+    return CreateFontW(-size, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                       CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
+  }
+  SIZE measure(const std::wstring &s, int size, int weight) {
+    auto face = font(size, weight);
+    auto old = SelectObject(dc, face);
+    RECT r{};
+    DrawTextW(dc, s.c_str(), int(s.size()), &r, DT_CALCRECT | DT_NOPREFIX);
+    SelectObject(dc, old);
+    DeleteObject(face);
+    return {r.right, r.bottom};
+  }
   // Text is drawn white on black with grayscale smoothing; the result is coverage.
   void text(const std::wstring &s, RECT r, int size, int weight, Color c, UINT flags,
             bool shadow = true) {
     if (s.empty())
       return;
-    auto font = CreateFontW(-size, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                            CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
-    auto old = SelectObject(dc, font);
+    auto face = font(size, weight);
+    auto old = SelectObject(dc, face);
     std::fill(bits, bits + size_t(bw) * bh * 4, uint8_t(0));
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB(255, 255, 255));
     DrawTextW(dc, s.c_str(), int(s.size()), &r, flags | DT_NOPREFIX);
     SelectObject(dc, old);
-    DeleteObject(font);
+    DeleteObject(face);
     int offset = std::max(1, size / 14);
     for (int pass = shadow ? 0 : 1; pass < 2; ++pass) {
       int dx = pass ? 0 : offset;
@@ -236,6 +248,39 @@ Canvas::Image Canvas::drawMenu(const MenuScreen &m, uint32_t width, uint32_t hei
     result.choices.push_back({int(r.left), int(r.top), int(r.right), int(r.bottom)});
     y += px(64);
   }
+  result.width = width, result.height = height;
+  result.rgba = std::move(p.out);
+  return result;
+}
+Canvas::Image Canvas::drawHud(const std::string &status, const std::string &banner, uint32_t width, uint32_t height) {
+  auto &p = *impl;
+  if (!width || !height || width > 8192 || height > 8192)
+    throw std::invalid_argument("文字画布尺寸无效");
+  p.w = width, p.h = height;
+  p.out.assign(size_t(width) * height * 4, 0);
+  p.surface(width, height);
+  const double W = width, H = height, unit = std::min(W / 16, H / 9) / 80;
+  auto px = [&](double x) { return LONG(std::lround(x * unit)); };
+  if (!status.empty()) {
+    auto s = wide(status);
+    auto size = p.measure(s, int(px(24)), FW_SEMIBOLD);
+    RECT box{px(24), px(20), px(24) + size.cx + px(44), px(20) + size.cy + px(22)};
+    p.fill(box, {.04f, .06f, .12f, .62f});
+    p.fill({box.left, box.top, box.left + std::max(LONG(1), px(4)), box.bottom}, {.45f, .85f, 1, .95f});
+    p.text(s, {box.left + px(24), box.top + px(11), box.right, box.bottom}, int(px(24)), FW_SEMIBOLD, {1, 1, 1, 1}, DT_LEFT);
+  }
+  if (!banner.empty()) {
+    auto split = banner.find('\n');
+    auto head = wide(banner.substr(0, split));
+    auto rest = split == std::string::npos ? std::wstring{} : wide(banner.substr(split + 1));
+    LONG body = rest.empty() ? 0 : p.measure(rest, int(px(24)), FW_NORMAL).cy + px(14);
+    LONG top = LONG(H * .3), bottom = top + px(110) + body;
+    p.fill({0, top, LONG(W), bottom}, {.03f, .05f, .1f, .6f});
+    p.text(head, {0, top + px(16), LONG(W), top + px(96)}, int(px(54)), FW_BOLD, {1, 1, 1, 1},
+           DT_SINGLELINE | DT_CENTER | DT_VCENTER);
+    p.text(rest, {0, top + px(100), LONG(W), bottom}, int(px(24)), FW_NORMAL, {.85f, .92f, 1, 1}, DT_CENTER);
+  }
+  Image result;
   result.width = width, result.height = height;
   result.rgba = std::move(p.out);
   return result;
