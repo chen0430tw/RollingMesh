@@ -120,6 +120,12 @@ class PlayCharacter
             clips.idle = findClip(m, {"idle", "stand", "survey"}, 0);
             clips.walk = findClip(m, {"walk"}, 1);
             clips.run = findClip(m, {"run", "sprint", "jog"}, 2);
+            // A humanoid that only has gait clips stands procedurally; numbers past the last clip mean
+            // the renderer chooses. A lone clip is left to it entirely.
+            if (m.humanoid && m.animCount == 1)
+                clips = {};
+            else if (m.humanoid && (clips.idle == clips.walk || clips.idle == clips.run))
+                clips.idle = m.animCount;
         }
         rme::gltfFree(m);
         return clips;

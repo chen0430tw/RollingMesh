@@ -29,6 +29,14 @@ An empty character field selects the generated robot. Apply validates and loads
 the character before accepting the configuration. F4 toggles Play/Stop from
 Studio or the embedded viewport.
 
+glTF/GLB/VRM figures need not bring all three clips. When limbs are found by bone
+name (Mixamo, VRM, Unreal and common Blender names), missing ones are procedural:
+standing with the arms down, a walk and a run, fading to and from real clips. A
+clip index past the last clip selects this. With a single clip the engine looks at
+how far the thighs turn to tell a walk (also used, faster, for running) from an
+idle. Figures without recognised limbs use the nearest clip they have, or none.
+Procedural clips do not move hair or skirts.
+
 Play keeps an authoring snapshot. Stop restores object IDs, placements,
 selection, camera, world time and scale. Managed object moves/deletions during
 play do not change the saved project. Project saving and authoring mutations are

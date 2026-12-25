@@ -20,7 +20,8 @@ public:
         else if(state_==MotionState::Walk&&speed>3.2f)state_=MotionState::Run;
         else if(state_==MotionState::Run&&speed<2.8f)state_=MotionState::Walk;
         animation.request(state_==MotionState::Idle?clips_.idle:state_==MotionState::Walk?clips_.walk:clips_.run);
-        animation.update(dt);
+        // One clip for both gaits: running plays it faster.
+        animation.update(state_==MotionState::Run&&clips_.run==clips_.walk&&clips_.walk!=clips_.idle?dt*1.6f:dt);
     }
 };
 }
