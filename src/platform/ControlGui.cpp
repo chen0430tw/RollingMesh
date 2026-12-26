@@ -1319,6 +1319,7 @@ struct Window::Impl {
     add(L"BUTTON", L"应用风格", TlLookApply);
     add(L"BUTTON", L"撮影关键帧", TlPhotoKey);
     add(L"BUTTON", L"赛璐璐吃撮影", TlCelsPhoto, BS_AUTOCHECKBOX);
+    add(L"BUTTON", L"演员轨道", TlActorTracks);
     add(L"BUTTON", L"色指定→所选物件", TlMaterialApply);
     add(L"BUTTON", L"清除物件色指定", TlMaterialClear);
     celCanvas = std::make_unique<CelCanvas>(suite, CelCanvasId, font, dpi, [this](Action a) {
@@ -1417,6 +1418,7 @@ struct Window::Impl {
     put(TlLookApply, 76, 6);
     put(TlPhotoKey, 90, 8);
     put(TlCelsPhoto, 104, 16);
+    put(TlActorTracks, 72, 16);
     put(TlMaterialApply, 120, 6);
     put(TlMaterialClear, 110);
     place(TimelineCanvas, 0, bt + px(153), bw, std::max(0, bh - px(153)), shown);
@@ -1624,6 +1626,8 @@ struct Window::Impl {
     case TlCelsOver:
     case TlCelsPhoto:
     case TlLookApply: queueLook(); return true;
+    // 三渲二: give each actor of the scene a track, so the X-sheet can move and pose it.
+    case TlActorTracks: queue(Action{ActionType::AnimeActorTracks}); return true;
     case TlPreset: {
       // 画风: one of the three ready-made looks, applied to the whole cut at once.
       if (notification != CBN_SELCHANGE)
@@ -2324,7 +2328,8 @@ struct Window::Impl {
       SendMessageW(box, BM_SETCHECK, SendMessageW(box, BM_GETCHECK, 0, 0) == BST_CHECKED ? BST_UNCHECKED : BST_CHECKED, 0);
     }
     if (anime && ((id >= TlFirst && id <= TlMode2D && id != CelCanvasId) || (id >= TlShadeColor && id <= TlParaSwatch) ||
-                  id == TlMaterialApply || id == TlMaterialClear || id == TlPreset || id == TlCelsPhoto))
+                  id == TlMaterialApply || id == TlMaterialClear || id == TlPreset || id == TlCelsPhoto ||
+                  id == TlActorTracks))
       return timelineCommand(id, notification);
     switch (id) {
     case HierarchyList:
@@ -3909,6 +3914,7 @@ struct Window::Impl {
       item(anim, id, zh);
     item(anim, TlPhotoKey, L"撮影关键帧（透过光 / 柔光 / 渐变）");
     item(anim, BoneTimelineKey, L"骨骼关键帧（动作面板选中的骨骼）");
+    item(anim, TlActorTracks, L"演员轨道（三渲二角色）");
     line(anim);
     item(anim, TlMaterialApply, L"色指定→所选物件");
     item(anim, TlMaterialClear, L"清除物件色指定");

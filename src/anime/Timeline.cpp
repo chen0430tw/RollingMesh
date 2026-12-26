@@ -61,6 +61,8 @@ size_t valueWidth(std::string_view target) {
     return 7;
   if (boneIndex(target))
     return 3;
+  if (actorIndex(target))
+    return 5;
   if (isCel(target))
     return 1;
   if (target == "camera2d" || isPegbar(target))
@@ -86,6 +88,8 @@ std::optional<int> numbered(std::string_view target, std::string_view prefix, si
 std::optional<int> lightIndex(std::string_view target) { return numbered(target, "light:", 4); }
 std::string boneTarget(unsigned bone) { return "bone:" + std::to_string(bone); }
 std::optional<int> boneIndex(std::string_view target) { return numbered(target, "bone:", 5); }
+std::string actorTarget(unsigned actor) { return "actor:" + std::to_string(actor); }
+std::optional<int> actorIndex(std::string_view target) { return numbered(target, "actor:", 4); }
 bool isCel(std::string_view target) { return target.starts_with("cel:") && target.size() > 4; }
 std::string celLayer(std::string_view target) { return isCel(target) ? std::string(target.substr(4)) : std::string(); }
 const char *stylePresetName(size_t preset) {

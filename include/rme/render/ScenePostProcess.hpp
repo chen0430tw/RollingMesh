@@ -19,6 +19,10 @@ public:
     // photo = glow, diffusion, gradient, glow threshold; para = gradient rgb + angle (radians).
     struct Look{std::array<float,4> ink{.02f,.015f,.025f,.25f},line{.5f,5,1,0},photo{0,0,0,.8f},para{1,.72f,.5f,0};};
     void look(const Look&);
+    // 赛璐璐吃撮影: the composed cel drawing that was laid into the scene colour before this pass,
+    // so neither the AO nor the ink lines touch what the painting covers. Pass an empty texture
+    // when the cels go over the finished frame instead, or when there are none.
+    void cels(rhi::Texture coverage);
     // 0 = the picture, 1 = colour layer (no lines, alpha = coverage), 2 = line layer (alpha = ink).
     void layer(int mode);
     // RollingAnime 色指定: the line colours of the materials that bring their own, in the slots

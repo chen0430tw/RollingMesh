@@ -10,6 +10,11 @@ ConstantBuffer<Constants> pc:register(b0);
 Texture2D<float4> source:register(t0);Texture2D<float4> auxiliary:register(t1);SamplerState pointSampler:register(s8);
 #ifdef AO_COMPOSITE
 Texture2D<float4> sceneDepth:register(t2);
+// 赛璐璐吃撮影: how much painted cel lies over each pixel. A finished drawing brings its own
+// lines and its own shading, so neither the AO nor the ink lines touch it — and the 3D it
+// hides must not have its edges stroked onto the painting. Transparent where there is no
+// drawing, or when the cels go over the finished frame instead.
+Texture2D<float4> celCoverage:register(t4);
 // RollingAnime: line colours of the materials that bring their own (色指定表). rgb is the
 // colour, a > .5 marks a slot in use; the scene writes its slot into the picture's alpha.
 cbuffer InkPalette:register(b3){float4 inkSlots[8];}
@@ -22,7 +27,14 @@ float3 reconstruct(float2 uv,float depth){float2 center=(float2(depthPixel(uv))+
 float4 encodeMask(float ao){return float4(ao,6.0/255.0,0,1);}
 float4 PSMain(Output v):SV_Target{
 #ifdef AO_COMPOSITE
- float3 color=source.SampleLevel(pointSampler,v.uv,0).rgb;float occlusion=auxiliary.SampleLevel(pointSampler,v.uv,0).r;color*=occlusion;
+ float3 color=source.SampleLevel(pointSampler,v.uv,0).rgb;float occlusion=auxiliary.SampleLevel(pointSampler,v.uv,0).r;
+ // Paint covers a pixel when it, or a neighbour, is painted: the drawing's anti-aliased rim
+ // would otherwise sit next to the depth the opaque part wrote and read as a one-pixel cliff.
+ float painted=0;
+ {float2 step=1.5/pc.settings.xy;
+  [unroll]for(int sy=-1;sy<=1;++sy)[unroll]for(int sx=-1;sx<=1;++sx)
+   painted=max(painted,celCoverage.SampleLevel(pointSampler,saturate(v.uv+float2(sx,sy)*step),0).a);}
+ color*=lerp(occlusion,1,painted);
  float centerDepth=sceneDepth.Load(int3(depthPixel(v.uv),0)).r;bool sky=centerDepth>=.999999;
  // RollingAnime ink lines: eye.w = line width in pixels (0 = off). Silhouettes where a
  // neighbour lies much further away, creases where the depth bends sharply. 線の強弱: nearer
@@ -39,7 +51,7 @@ float4 PSMain(Output v):SV_Target{
   [unroll]for(int k=0;k<4;++k){float2 uv=saturate(v.uv+offsets[k]);float z=sceneDepth.Load(int3(depthPixel(uv),0)).r;d[k]=z>=.999999?1e6:length(reconstruct(uv,z)-pc.eye.xyz);silhouette=max(silhouette,(d[k]-center)/max(center,1e-3));
    float2 wide=saturate(v.uv+offsets[k]*2);float z2=sceneDepth.Load(int3(depthPixel(wide),0)).r;float d2=z2>=.999999?1e6:length(reconstruct(wide,z2)-pc.eye.xyz);outer=max(outer,(d2-center)/max(center,1e-3));}
   float crease=(abs(d[0]+d[1]-2*center)+abs(d[2]+d[3]-2*center))/max(center,1e-3);
-  ink=saturate(max(saturate((silhouette-.035)*30),saturate((outer-.3)*5))+saturate((min(crease,1)-.02)*20)*pc.stroke.z);
+  ink=saturate(max(saturate((silhouette-.035)*30),saturate((outer-.3)*5))+saturate((min(crease,1)-.02)*20)*pc.stroke.z)*(1-painted);
  }
  if(pc.stroke.w>1.5)return float4(lineColor,ink);          // line layer (straight alpha)
  if(pc.stroke.w>.5)return float4(color,sky?0:1);           // colour layer: no lines, no 撮影

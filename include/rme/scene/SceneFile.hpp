@@ -7,12 +7,16 @@ namespace rme {
 
 // Load a `.rmscene` text scene file into a Level (geometry + colliders + goal +
 // spawn). Returns false if the file cannot be opened (caller may fall back to a
-// built-in level). Unknown directives and missing models are warned and skipped.
-// See SCENE_FORMAT.md for the format.
+// built-in level) or if any line is malformed — an unknown directive included —
+// in which case the caller's scene is left as it was. A model the file names but
+// that is missing is warned about and skipped, and the rest of the scene builds.
+// See docs/SCENE_FORMAT.md for the format.
 //
 // Model paths inside the scene are resolved relative to the current working
 // directory (run the viewer from the project root / the dir that holds assets/).
-enum class SceneItemType { Box, Model, Prop, Gimi };
+// Actor: a skinned glTF figure the anime timeline poses (三渲二). It is not part of the
+// level mesh — the viewer gives each one its own skinned renderer.
+enum class SceneItemType { Box, Model, Prop, Gimi, Actor };
 struct SceneItem {
     SceneItemType type=SceneItemType::Box;
     Vec3 position{},halfExtent{.5f,.5f,.5f}; // non-box models use x/z and rest on floorY

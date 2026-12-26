@@ -41,9 +41,12 @@ cmd /c build_msvc.bat
 - 光源关键帧
 - 2.5D 动画
 - MMD 动作与表情关键帧
+- 三渲二：场景里带骨骼的 glTF 角色，走位、朝向和动作全由律表决定
 - 手绘 2D 赛璐璐作画：笔、油漆桶、光桌、2D 镜头
+- OpenToonz 式的色指定表、律表格子和每层動画台（pegbar）
+- 撮影（透过光 / 柔光 / 渐变）和三档画风预设：低画质 / アニメ風 / 高画质
 - 视频导出：PNG 序列 / ffmpeg MP4，可自定义分辨率
-- 律表导出
+- 律表导出、分层导出（颜色层 / 线条层 / 赛璐璐层）
 
 示例小游戏：[星屿拾光](examples/games/star_isles/README.md)，从关卡、C# 玩法到导出 EXE 的完整例子。
 
@@ -51,7 +54,7 @@ Studio 和 RollingAnime 的界面都可以在「语言」菜单里切换中文�
 
 详见 [RollingAnime](docs/ANIME.md)。
 
-Studio 使用 [`.rmeproj` 项目文件](docs/PROJECTS.md) 保存并恢复场景编辑状态；支持 Ctrl+S 保存、Ctrl+Shift+S 另存为、Ctrl+O 打开。F7 切换独立预览，F8 显示／隐藏编辑区。场景支持鼠标框选、直接拖动模型和预制套装摆放。
+Studio 使用 [`.rmeproj` 项目文件](docs/PROJECTS.md) 保存并恢复场景编辑状态；支持 Ctrl+S 保存、Ctrl+Shift+S 另存为、Ctrl+O 打开。F7 切换独立预览，F8 显示／隐藏编辑区。场景支持鼠标框选、直接拖动模型和预制套装摆放。场景本身是一行一条指令的文本，见 [场景文件 `.rmscene`](docs/SCENE_FORMAT.md)。
 
 ## 当前开发与验证
 

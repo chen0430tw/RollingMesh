@@ -110,6 +110,7 @@ enum class ActionType {
   AnimeMode2D,      // value = 1 hand-drawn cel mode, 0 3D
   AnimeExpose,      // text = cel layer, value = frame, second = drawing number (0 blank, -1 remove the exposure)
   AnimeLayer,       // text = layer name, extra = "add"
+  AnimeActorTracks, // 三渲二: a track for every actor of the scene that has none yet
   AnimeDrawn,       // text = layer, value = drawing: the canvas changed a drawing (marks the project unsaved)
   AnimeLook,        // values = shadow rgb, border, highlight, line rgb, colour trace, taper, inner lines,
                     //          glow, diffusion, gradient, gradient rgb, gradient angle, export layers, cels over 3D
@@ -585,7 +586,8 @@ enum Control : unsigned {
   BoneTimelineKey = 2329,    // 动作面板 → 把这根骨骼写进时间轴的 bone 轨道
   TlPresetLabel = 2330,      // 画风：低画质 / アニメ風 / 高画质 / 自定义
   TlPreset = 2331,
-  TlCelsPhoto = 2332        // 赛璐璐吃撮影: the cels go in before the 撮影 pass, not on top of it
+  TlCelsPhoto = 2332,       // 赛璐璐吃撮影: the cels go in before the 撮影 pass, not on top of it
+  TlActorTracks = 2333      // 三渲二: one track per actor of the scene, keyed where it stands
 };
 // RME Studio registers .rmeproj; RollingAnime (anime = true) registers .raeproj.
 void registerProjectFiles(bool anime = false);
