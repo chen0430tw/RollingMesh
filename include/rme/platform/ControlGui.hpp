@@ -348,6 +348,7 @@ enum Control : unsigned {
   MenuAbout = 2103,
   MenuImport = 2104,
   MenuSettings = 2105,
+  MenuCharacter = 2106,
   ExportTarget = 2000,
   ExportOutput = 2001,
   BrowseExport = 2002,

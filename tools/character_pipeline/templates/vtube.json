@@ -1,0 +1,1383 @@
+{
+ "Version": 1,
+ "Name": "Alice",
+ "ModelID": "d2265eea13564d8c9a0852843239f1e5",
+ "FileReferences": {
+  "Icon": "icon.jpg",
+  "Model": "Alice.model3.json",
+  "IdleAnimation": "idle.motion3.json",
+  "IdleAnimationWhenTrackingLost": "idle.motion3.json"
+ },
+ "ModelSaveMetadata": {
+  "LastSavedVTubeStudioVersion": "",
+  "LastSavedPlatform": "",
+  "LastSavedDateUTC": "",
+  "LastSavedDateLocalTime": "",
+  "LastSavedDateUnixMillisecondTimestamp": "",
+  "TotalSaveCount": 0
+ },
+ "SavedModelPosition": {
+  "Position": {
+   "x": 0.0,
+   "y": 0.0,
+   "z": 0.0
+  },
+  "Rotation": {
+   "x": 0.0,
+   "y": 0.0,
+   "z": 0.0,
+   "w": 1.0
+  },
+  "Scale": {
+   "x": 1.0,
+   "y": 1.0,
+   "z": 1.0
+  }
+ },
+ "ModelPositionMovement": {
+  "Use": true,
+  "X": 6,
+  "Y": 8,
+  "Z": 11,
+  "SmoothingX": 10,
+  "SmoothingY": 10,
+  "SmoothingZ": 10
+ },
+ "ItemSettings": {
+  "OnlyMoveWhenPinned": false,
+  "AllowNormalHotkeyTriggers": true,
+  "Multiplier_HeadAngleX": 1.0,
+  "Multiplier_HeadAngleY": 1.0,
+  "Multiplier_HeadAngleZ": 1.0,
+  "Shift_HeadAngleX": 0.0,
+  "Shift_HeadAngleY": 0.0,
+  "Smoothing_HeadAngleX": 15.0,
+  "Smoothing_HeadAngleY": 15.0,
+  "Smoothing_HeadAngleZ": 15.0
+ },
+ "PhysicsSettings": {
+  "Use": true,
+  "UseLegacyPhysics": false,
+  "Live2DPhysicsFPS": 3,
+  "PhysicsStrength": 50,
+  "WindStrength": 0,
+  "DraggingPhysicsStrength": 10
+ },
+ "GeneralSettings": {
+  "ModelVolume": 90,
+  "TimeUntilTrackingLostIdleAnimation": 0.0,
+  "WorkshopSharingForbidden": true,
+  "EnableExpressionSaving": true
+ },
+ "ParameterSettings": [
+  {
+   "Folder": "",
+   "Name": "Face Left/Right Rotation",
+   "Input": "FaceAngleX",
+   "InputRangeLower": -30.0,
+   "InputRangeUpper": 30.0,
+   "OutputRangeLower": -30.0,
+   "OutputRangeUpper": 30.0,
+   "ClampInput": false,
+   "ClampOutput": false,
+   "UseBlinking": false,
+   "UseBreathing": false,
+   "OutputLive2D": "ParamAngleX",
+   "Smoothing": 15,
+   "Minimized": false
+  },
+  {
+   "Folder": "",
+   "Name": "Face Up/Down Rotation",
+   "Input": "FaceAngleY",
+   "InputRangeLower": -20.0,
+   "InputRangeUpper": 20.0,
+   "OutputRangeLower": -30.0,
+   "OutputRangeUpper": 30.0,
+   "ClampInput": false,
+   "ClampOutput": false,
+   "UseBlinking": false,
+   "UseBreathing": false,
+   "OutputLive2D": "ParamAngleY",
+   "Smoothing": 15,
+   "Minimized": false
+  },
+  {
+   "Folder": "",
+   "Name": "Face Lean Rotation",
+   "Input": "FaceAngleZ",
+   "InputRangeLower": -30.0,
+   "InputRangeUpper": 30.0,
+   "OutputRangeLower": -30.0,
+   "OutputRangeUpper": 30.0,
+   "ClampInput": false,
+   "ClampOutput": false,
+   "UseBlinking": false,
+   "UseBreathing": false,
+   "OutputLive2D": "ParamAngleZ",
+   "Smoothing": 30,
+   "Minimized": false
+  },
+  {
+   "Folder": "",
+   "Name": "Eye Open Left",
+   "Input": "EyeOpenLeft",
+   "InputRangeLower": 0.0,
+   "InputRangeUpper": 1.0,
+   "OutputRangeLower": 0.0,
+   "OutputRangeUpper": 1.0,
+   "ClampInput": false,
+   "ClampOutput": false,
+   "UseBlinking": false,
+   "UseBreathing": false,
+   "OutputLive2D": "ParamEyeLOpen",
+   "Smoothing": 10,
+   "Minimized": false
+  },
+  {
+   "Folder": "",
+   "Name": "Eye Smile Left",
+   "Input": "MouthSmile",
+   "InputRangeLower": 0.0,
+   "InputRangeUpper": 1.0,
+   "OutputRangeLower": 0.0,
+   "OutputRangeUpper": 1.0,
+   "ClampInput": false,
+   "ClampOutput": false,
+   "UseBlinking": false,
+   "UseBreathing": false,
+   "OutputLive2D": "ParamEyeLSmile",
+   "Smoothing": 10,
+   "Minimized": false
+  },
+  {
+   "Folder": "",
+   "Name": "Eye Open Right",
+   "Input": "EyeOpenRight",
+   "InputRangeLower": 0.0,
+   "InputRangeUpper": 1.0,
+   "OutputRangeLower": 0.0,
+   "OutputRangeUpper": 1.0,
+   "ClampInput": false,
+   "ClampOutput": false,
+   "UseBlinking": false,
+   "UseBreathing": false,
+   "OutputLive2D": "ParamEyeROpen",
+   "Smoothing": 10,
+   "Minimized": false
+  },
+  {
+   "Folder": "",
+   "Name": "Eye Smile Right",
+   "Input": "MouthSmile",
+   "InputRangeLower": 0.0,
+   "InputRangeUpper": 1.0,
+   "OutputRangeLower": 0.0,
+   "OutputRangeUpper": 1.0,
+   "ClampInput": false,
+   "ClampOutput": false,
+   "UseBlinking": false,
+   "UseBreathing": false,
+   "OutputLive2D": "ParamEyeRSmile",
+   "Smoothing": 10,
+   "Minimized": false
+  },
+  {
+   "Folder": "",
+   "Name": "Eye X",
+   "Input": "EyeRightX",
+   "InputRangeLower": -1.0,
+   "InputRangeUpper": 1.0,
+   "OutputRangeLower": 1.0,
+   "OutputRangeUpper": -1.0,
+   "ClampInput": false,
+   "ClampOutput": false,
+   "UseBlinking": false,
+   "UseBreathing": false,
+   "OutputLive2D": "ParamEyeBallX",
+   "Smoothing": 8,
+   "Minimized": false
+  },
+  {
+   "Folder": "",
+   "Name": "Eye Y",
+   "Input": "EyeRightY",
+   "InputRangeLower": -1.0,
+   "InputRangeUpper": 1.0,
+   "OutputRangeLower": -1.0,
+   "OutputRangeUpper": 1.0,
+   "ClampInput": false,
+   "ClampOutput": false,
+   "UseBlinking": false,
+   "UseBreathing": false,
+   "OutputLive2D": "ParamEyeBallY",
+   "Smoothing": 8,
+   "Minimized": false
+  },
+  {
+   "Folder": "",
+   "Name": "Brow Height Left",
+   "Input": "Brows",
+   "InputRangeLower": 0.0,
+   "InputRangeUpper": 1.0,
+   "OutputRangeLower": -1.0,
+   "OutputRangeUpper": 1.0,
+   "ClampInput": false,
+   "ClampOutput": false,
+   "UseBlinking": false,
+   "UseBreathing": false,
+   "OutputLive2D": "ParamBrowLY",
+   "Smoothing": 10,
+   "Minimized": false
+  },
+  {
+   "Folder": "",
+   "Name": "Brow Height Right",
+   "Input": "Brows",
+   "InputRangeLower": 0.0,
+   "InputRangeUpper": 1.0,
+   "OutputRangeLower": -1.0,
+   "OutputRangeUpper": 1.0,
+   "ClampInput": false,
+   "ClampOutput": false,
+   "UseBlinking": false,
+   "UseBreathing": false,
+   "OutputLive2D": "ParamBrowRY",
+   "Smoothing": 10,
+   "Minimized": false
+  },
+  {
+   "Folder": "",
+   "Name": "Brow Form Left",
+   "Input": "Brows",
+   "InputRangeLower": 0.0,
+   "InputRangeUpper": 1.0,
+   "OutputRangeLower": -1.0,
+   "OutputRangeUpper": 1.0,
+   "ClampInput": false,
+   "ClampOutput": false,
+   "UseBlinking": false,
+   "UseBreathing": false,
+   "OutputLive2D": "ParamBrowLForm",
+   "Smoothing": 15,
+   "Minimized": false
+  },
+  {
+   "Folder": "",
+   "Name": "Brow Form Right",
+   "Input": "Brows",
+   "InputRangeLower": 0.0,
+   "InputRangeUpper": 1.0,
+   "OutputRangeLower": -1.0,
+   "OutputRangeUpper": 1.0,
+   "ClampInput": false,
+   "ClampOutput": false,
+   "UseBlinking": false,
+   "UseBreathing": false,
+   "OutputLive2D": "ParamBrowRForm",
+   "Smoothing": 15,
+   "Minimized": false
+  },
+  {
+   "Folder": "",
+   "Name": "Mouth Smile",
+   "Input": "MouthSmile",
+   "InputRangeLower": 0.0,
+   "InputRangeUpper": 1.0,
+   "OutputRangeLower": -1.0,
+   "OutputRangeUpper": 1.0,
+   "ClampInput": false,
+   "ClampOutput": false,
+   "UseBlinking": false,
+   "UseBreathing": false,
+   "OutputLive2D": "ParamMouthForm",
+   "Smoothing": 0,
+   "Minimized": false
+  },
+  {
+   "Folder": "",
+   "Name": "Mouth Open",
+   "Input": "MouthOpen",
+   "InputRangeLower": 0.0,
+   "InputRangeUpper": 1.0,
+   "OutputRangeLower": 0.0,
+   "OutputRangeUpper": 1.0,
+   "ClampInput": false,
+   "ClampOutput": false,
+   "UseBlinking": false,
+   "UseBreathing": false,
+   "OutputLive2D": "ParamMouthOpenY",
+   "Smoothing": 0,
+   "Minimized": false
+  },
+  {
+   "Folder": "",
+   "Name": "Blush when smiling",
+   "Input": "MouthSmile",
+   "InputRangeLower": 0.0,
+   "InputRangeUpper": 1.0,
+   "OutputRangeLower": 0.0,
+   "OutputRangeUpper": 1.0,
+   "ClampInput": false,
+   "ClampOutput": false,
+   "UseBlinking": false,
+   "UseBreathing": false,
+   "OutputLive2D": "ParamCheek",
+   "Smoothing": 45,
+   "Minimized": false
+  },
+  {
+   "Folder": "",
+   "Name": "Body Rotation X",
+   "Input": "FaceAngleX",
+   "InputRangeLower": -30.0,
+   "InputRangeUpper": 30.0,
+   "OutputRangeLower": -10.0,
+   "OutputRangeUpper": 10.0,
+   "ClampInput": false,
+   "ClampOutput": false,
+   "UseBlinking": false,
+   "UseBreathing": false,
+   "OutputLive2D": "ParamBodyAngleX",
+   "Smoothing": 20,
+   "Minimized": false
+  },
+  {
+   "Folder": "",
+   "Name": "Body Rotation Y",
+   "Input": "FaceAngleY",
+   "InputRangeLower": -30.0,
+   "InputRangeUpper": 30.0,
+   "OutputRangeLower": -10.0,
+   "OutputRangeUpper": 10.0,
+   "ClampInput": false,
+   "ClampOutput": false,
+   "UseBlinking": false,
+   "UseBreathing": false,
+   "OutputLive2D": "ParamBodyAngleY",
+   "Smoothing": 20,
+   "Minimized": false
+  },
+  {
+   "Folder": "",
+   "Name": "Body Rotation Z",
+   "Input": "FaceAngleZ",
+   "InputRangeLower": -30.0,
+   "InputRangeUpper": 30.0,
+   "OutputRangeLower": -10.0,
+   "OutputRangeUpper": 10.0,
+   "ClampInput": false,
+   "ClampOutput": false,
+   "UseBlinking": false,
+   "UseBreathing": false,
+   "OutputLive2D": "ParamBodyAngleZ",
+   "Smoothing": 20,
+   "Minimized": false
+  },
+  {
+   "Folder": "",
+   "Name": "Auto Breath",
+   "Input": "",
+   "InputRangeLower": 0.0,
+   "InputRangeUpper": 1.0,
+   "OutputRangeLower": 0.0,
+   "OutputRangeUpper": 1.0,
+   "ClampInput": false,
+   "ClampOutput": false,
+   "UseBlinking": false,
+   "UseBreathing": true,
+   "OutputLive2D": "ParamBreath",
+   "Smoothing": 0,
+   "Minimized": false
+  }
+ ],
+ "Hotkeys": [
+  {
+   "HotkeyID": "ccfa1386a6ec494b9aa28fb99ef6ceed",
+   "Name": "微笑",
+   "Action": "ToggleExpression",
+   "File": "smile.exp3.json",
+   "Folder": "",
+   "AutoCreated": false,
+   "Position": {
+    "X": 0.0,
+    "Y": 0.0,
+    "Z": 0.0,
+    "Rotation": 0.0
+   },
+   "ColorOverlay": {
+    "On": false,
+    "IsStaticColor": false,
+    "Display": -1,
+    "WindowName": "",
+    "IncludeLeft": false,
+    "IncludeMid": false,
+    "IncludeRight": false,
+    "BaseValue": 0,
+    "OverlayValue": 0,
+    "Smoothing": 0,
+    "IncludeItems": false,
+    "StaticColor": {
+     "r": 0.0,
+     "g": 0.0,
+     "b": 0.0,
+     "a": 1.0
+    }
+   },
+   "ColorScreenMultiplyPreset": {
+    "ArtMeshMultiplyAndScreenColors": []
+   },
+   "HandGestureSettings": {
+    "GestureLeft": "",
+    "GestureRight": "",
+    "GestureCombinator": "AND",
+    "AllowMirroredGesture": false,
+    "DeactivateExpWhenGestureNotDetected": false,
+    "SecondsUntilDetection": 0.5,
+    "SecondsDetected": 0.0,
+    "PercentDetected": 0.0
+   },
+   "LoadModelSettings": {
+    "LoadAtCurrentPosition": true
+   },
+   "TwitchTriggers": {
+    "Active": false,
+    "CooldownActive": false,
+    "CooldownSeconds": 30.0,
+    "ResetActive": false,
+    "HideModelResetDialog": false,
+    "Active_GiftSubTrigger": false,
+    "Active_BitTrigger": false,
+    "Active_RedeemTrigger": false,
+    "Active_PowerUpTrigger": false,
+    "Active_TextCommandTrigger": false,
+    "Active_SubTrigger": false,
+    "Active_FollowTrigger": false,
+    "Active_RaidTrigger": false,
+    "Active_ShoutoutTrigger": false,
+    "Active_AdbreakTrigger": false,
+    "Trigger_TextCommandTrigger": "",
+    "Trigger_Redeem_Name": "",
+    "Trigger_Redeem_ID": "",
+    "Trigger_PowerUp_Name": "",
+    "Trigger_PowerUp_ID": "",
+    "UseTextTriggerUserTypeRestriction": false,
+    "RestrictTextTriggerTo": {
+     "Allowed_You": true,
+     "Allowed_Subs": false,
+     "Allowed_Mods": false,
+     "Allowed_VIPs": false,
+     "Allowed_Artists": false,
+     "Allowed_UserNames": false,
+     "UserNames": [],
+     "Allowed_UserIDs": false,
+     "UserIDs": []
+    },
+    "AllowRepeatedFollow": false,
+    "Trigger_GiftSubTrigger": {
+     "Min": 1.0,
+     "Max": 100.0
+    },
+    "Trigger_BitTrigger": {
+     "Min": 100.0,
+     "Max": 3000.0
+    }
+   },
+   "Triggers": {
+    "Trigger1": "",
+    "Trigger2": "",
+    "Trigger3": "",
+    "ScreenButton": 1
+   },
+   "SoundConfig": {
+    "SoundActive": false,
+    "StopWhenInactive": false,
+    "StopFadeOutSeconds": 2.0,
+    "SoundSlots": []
+   },
+   "IsGlobal": true,
+   "IsActive": true,
+   "Minimized": false,
+   "StopsOnLastFrame": false,
+   "DeactivateAfterKeyUp": false,
+   "OnlyLoadOneRandomItem": false,
+   "DeactivateAfterSeconds": false,
+   "DeactivateAfterSecondsAmount": 10.0,
+   "FadeSecondsAmount": 0.5,
+   "OnScreenHotkeyColor": {
+    "r": 1.0,
+    "g": 1.0,
+    "b": 1.0,
+    "a": 1.0
+   }
+  },
+  {
+   "HotkeyID": "455204af73bb4a9589184ea9d4bf0d28",
+   "Name": "眨单眼",
+   "Action": "ToggleExpression",
+   "File": "wink.exp3.json",
+   "Folder": "",
+   "AutoCreated": false,
+   "Position": {
+    "X": 0.0,
+    "Y": 0.0,
+    "Z": 0.0,
+    "Rotation": 0.0
+   },
+   "ColorOverlay": {
+    "On": false,
+    "IsStaticColor": false,
+    "Display": -1,
+    "WindowName": "",
+    "IncludeLeft": false,
+    "IncludeMid": false,
+    "IncludeRight": false,
+    "BaseValue": 0,
+    "OverlayValue": 0,
+    "Smoothing": 0,
+    "IncludeItems": false,
+    "StaticColor": {
+     "r": 0.0,
+     "g": 0.0,
+     "b": 0.0,
+     "a": 1.0
+    }
+   },
+   "ColorScreenMultiplyPreset": {
+    "ArtMeshMultiplyAndScreenColors": []
+   },
+   "HandGestureSettings": {
+    "GestureLeft": "",
+    "GestureRight": "",
+    "GestureCombinator": "AND",
+    "AllowMirroredGesture": false,
+    "DeactivateExpWhenGestureNotDetected": false,
+    "SecondsUntilDetection": 0.5,
+    "SecondsDetected": 0.0,
+    "PercentDetected": 0.0
+   },
+   "LoadModelSettings": {
+    "LoadAtCurrentPosition": true
+   },
+   "TwitchTriggers": {
+    "Active": false,
+    "CooldownActive": false,
+    "CooldownSeconds": 30.0,
+    "ResetActive": false,
+    "HideModelResetDialog": false,
+    "Active_GiftSubTrigger": false,
+    "Active_BitTrigger": false,
+    "Active_RedeemTrigger": false,
+    "Active_PowerUpTrigger": false,
+    "Active_TextCommandTrigger": false,
+    "Active_SubTrigger": false,
+    "Active_FollowTrigger": false,
+    "Active_RaidTrigger": false,
+    "Active_ShoutoutTrigger": false,
+    "Active_AdbreakTrigger": false,
+    "Trigger_TextCommandTrigger": "",
+    "Trigger_Redeem_Name": "",
+    "Trigger_Redeem_ID": "",
+    "Trigger_PowerUp_Name": "",
+    "Trigger_PowerUp_ID": "",
+    "UseTextTriggerUserTypeRestriction": false,
+    "RestrictTextTriggerTo": {
+     "Allowed_You": true,
+     "Allowed_Subs": false,
+     "Allowed_Mods": false,
+     "Allowed_VIPs": false,
+     "Allowed_Artists": false,
+     "Allowed_UserNames": false,
+     "UserNames": [],
+     "Allowed_UserIDs": false,
+     "UserIDs": []
+    },
+    "AllowRepeatedFollow": false,
+    "Trigger_GiftSubTrigger": {
+     "Min": 1.0,
+     "Max": 100.0
+    },
+    "Trigger_BitTrigger": {
+     "Min": 100.0,
+     "Max": 3000.0
+    }
+   },
+   "Triggers": {
+    "Trigger1": "",
+    "Trigger2": "",
+    "Trigger3": "",
+    "ScreenButton": 2
+   },
+   "SoundConfig": {
+    "SoundActive": false,
+    "StopWhenInactive": false,
+    "StopFadeOutSeconds": 2.0,
+    "SoundSlots": []
+   },
+   "IsGlobal": true,
+   "IsActive": true,
+   "Minimized": false,
+   "StopsOnLastFrame": false,
+   "DeactivateAfterKeyUp": false,
+   "OnlyLoadOneRandomItem": false,
+   "DeactivateAfterSeconds": false,
+   "DeactivateAfterSecondsAmount": 10.0,
+   "FadeSecondsAmount": 0.5,
+   "OnScreenHotkeyColor": {
+    "r": 1.0,
+    "g": 1.0,
+    "b": 1.0,
+    "a": 1.0
+   }
+  },
+  {
+   "HotkeyID": "29d739b2804b4caea718129290c77ea8",
+   "Name": "害羞",
+   "Action": "ToggleExpression",
+   "File": "shy.exp3.json",
+   "Folder": "",
+   "AutoCreated": false,
+   "Position": {
+    "X": 0.0,
+    "Y": 0.0,
+    "Z": 0.0,
+    "Rotation": 0.0
+   },
+   "ColorOverlay": {
+    "On": false,
+    "IsStaticColor": false,
+    "Display": -1,
+    "WindowName": "",
+    "IncludeLeft": false,
+    "IncludeMid": false,
+    "IncludeRight": false,
+    "BaseValue": 0,
+    "OverlayValue": 0,
+    "Smoothing": 0,
+    "IncludeItems": false,
+    "StaticColor": {
+     "r": 0.0,
+     "g": 0.0,
+     "b": 0.0,
+     "a": 1.0
+    }
+   },
+   "ColorScreenMultiplyPreset": {
+    "ArtMeshMultiplyAndScreenColors": []
+   },
+   "HandGestureSettings": {
+    "GestureLeft": "",
+    "GestureRight": "",
+    "GestureCombinator": "AND",
+    "AllowMirroredGesture": false,
+    "DeactivateExpWhenGestureNotDetected": false,
+    "SecondsUntilDetection": 0.5,
+    "SecondsDetected": 0.0,
+    "PercentDetected": 0.0
+   },
+   "LoadModelSettings": {
+    "LoadAtCurrentPosition": true
+   },
+   "TwitchTriggers": {
+    "Active": false,
+    "CooldownActive": false,
+    "CooldownSeconds": 30.0,
+    "ResetActive": false,
+    "HideModelResetDialog": false,
+    "Active_GiftSubTrigger": false,
+    "Active_BitTrigger": false,
+    "Active_RedeemTrigger": false,
+    "Active_PowerUpTrigger": false,
+    "Active_TextCommandTrigger": false,
+    "Active_SubTrigger": false,
+    "Active_FollowTrigger": false,
+    "Active_RaidTrigger": false,
+    "Active_ShoutoutTrigger": false,
+    "Active_AdbreakTrigger": false,
+    "Trigger_TextCommandTrigger": "",
+    "Trigger_Redeem_Name": "",
+    "Trigger_Redeem_ID": "",
+    "Trigger_PowerUp_Name": "",
+    "Trigger_PowerUp_ID": "",
+    "UseTextTriggerUserTypeRestriction": false,
+    "RestrictTextTriggerTo": {
+     "Allowed_You": true,
+     "Allowed_Subs": false,
+     "Allowed_Mods": false,
+     "Allowed_VIPs": false,
+     "Allowed_Artists": false,
+     "Allowed_UserNames": false,
+     "UserNames": [],
+     "Allowed_UserIDs": false,
+     "UserIDs": []
+    },
+    "AllowRepeatedFollow": false,
+    "Trigger_GiftSubTrigger": {
+     "Min": 1.0,
+     "Max": 100.0
+    },
+    "Trigger_BitTrigger": {
+     "Min": 100.0,
+     "Max": 3000.0
+    }
+   },
+   "Triggers": {
+    "Trigger1": "",
+    "Trigger2": "",
+    "Trigger3": "",
+    "ScreenButton": 3
+   },
+   "SoundConfig": {
+    "SoundActive": false,
+    "StopWhenInactive": false,
+    "StopFadeOutSeconds": 2.0,
+    "SoundSlots": []
+   },
+   "IsGlobal": true,
+   "IsActive": true,
+   "Minimized": false,
+   "StopsOnLastFrame": false,
+   "DeactivateAfterKeyUp": false,
+   "OnlyLoadOneRandomItem": false,
+   "DeactivateAfterSeconds": false,
+   "DeactivateAfterSecondsAmount": 10.0,
+   "FadeSecondsAmount": 0.5,
+   "OnScreenHotkeyColor": {
+    "r": 1.0,
+    "g": 1.0,
+    "b": 1.0,
+    "a": 1.0
+   }
+  },
+  {
+   "HotkeyID": "504eedf7fdd74920861d4bd4d21632fd",
+   "Name": "惊讶",
+   "Action": "ToggleExpression",
+   "File": "surprised.exp3.json",
+   "Folder": "",
+   "AutoCreated": false,
+   "Position": {
+    "X": 0.0,
+    "Y": 0.0,
+    "Z": 0.0,
+    "Rotation": 0.0
+   },
+   "ColorOverlay": {
+    "On": false,
+    "IsStaticColor": false,
+    "Display": -1,
+    "WindowName": "",
+    "IncludeLeft": false,
+    "IncludeMid": false,
+    "IncludeRight": false,
+    "BaseValue": 0,
+    "OverlayValue": 0,
+    "Smoothing": 0,
+    "IncludeItems": false,
+    "StaticColor": {
+     "r": 0.0,
+     "g": 0.0,
+     "b": 0.0,
+     "a": 1.0
+    }
+   },
+   "ColorScreenMultiplyPreset": {
+    "ArtMeshMultiplyAndScreenColors": []
+   },
+   "HandGestureSettings": {
+    "GestureLeft": "",
+    "GestureRight": "",
+    "GestureCombinator": "AND",
+    "AllowMirroredGesture": false,
+    "DeactivateExpWhenGestureNotDetected": false,
+    "SecondsUntilDetection": 0.5,
+    "SecondsDetected": 0.0,
+    "PercentDetected": 0.0
+   },
+   "LoadModelSettings": {
+    "LoadAtCurrentPosition": true
+   },
+   "TwitchTriggers": {
+    "Active": false,
+    "CooldownActive": false,
+    "CooldownSeconds": 30.0,
+    "ResetActive": false,
+    "HideModelResetDialog": false,
+    "Active_GiftSubTrigger": false,
+    "Active_BitTrigger": false,
+    "Active_RedeemTrigger": false,
+    "Active_PowerUpTrigger": false,
+    "Active_TextCommandTrigger": false,
+    "Active_SubTrigger": false,
+    "Active_FollowTrigger": false,
+    "Active_RaidTrigger": false,
+    "Active_ShoutoutTrigger": false,
+    "Active_AdbreakTrigger": false,
+    "Trigger_TextCommandTrigger": "",
+    "Trigger_Redeem_Name": "",
+    "Trigger_Redeem_ID": "",
+    "Trigger_PowerUp_Name": "",
+    "Trigger_PowerUp_ID": "",
+    "UseTextTriggerUserTypeRestriction": false,
+    "RestrictTextTriggerTo": {
+     "Allowed_You": true,
+     "Allowed_Subs": false,
+     "Allowed_Mods": false,
+     "Allowed_VIPs": false,
+     "Allowed_Artists": false,
+     "Allowed_UserNames": false,
+     "UserNames": [],
+     "Allowed_UserIDs": false,
+     "UserIDs": []
+    },
+    "AllowRepeatedFollow": false,
+    "Trigger_GiftSubTrigger": {
+     "Min": 1.0,
+     "Max": 100.0
+    },
+    "Trigger_BitTrigger": {
+     "Min": 100.0,
+     "Max": 3000.0
+    }
+   },
+   "Triggers": {
+    "Trigger1": "",
+    "Trigger2": "",
+    "Trigger3": "",
+    "ScreenButton": 4
+   },
+   "SoundConfig": {
+    "SoundActive": false,
+    "StopWhenInactive": false,
+    "StopFadeOutSeconds": 2.0,
+    "SoundSlots": []
+   },
+   "IsGlobal": true,
+   "IsActive": true,
+   "Minimized": false,
+   "StopsOnLastFrame": false,
+   "DeactivateAfterKeyUp": false,
+   "OnlyLoadOneRandomItem": false,
+   "DeactivateAfterSeconds": false,
+   "DeactivateAfterSecondsAmount": 10.0,
+   "FadeSecondsAmount": 0.5,
+   "OnScreenHotkeyColor": {
+    "r": 1.0,
+    "g": 1.0,
+    "b": 1.0,
+    "a": 1.0
+   }
+  },
+  {
+   "HotkeyID": "cdc3da0448074841b986d6681767961d",
+   "Name": "生气",
+   "Action": "ToggleExpression",
+   "File": "angry.exp3.json",
+   "Folder": "",
+   "AutoCreated": false,
+   "Position": {
+    "X": 0.0,
+    "Y": 0.0,
+    "Z": 0.0,
+    "Rotation": 0.0
+   },
+   "ColorOverlay": {
+    "On": false,
+    "IsStaticColor": false,
+    "Display": -1,
+    "WindowName": "",
+    "IncludeLeft": false,
+    "IncludeMid": false,
+    "IncludeRight": false,
+    "BaseValue": 0,
+    "OverlayValue": 0,
+    "Smoothing": 0,
+    "IncludeItems": false,
+    "StaticColor": {
+     "r": 0.0,
+     "g": 0.0,
+     "b": 0.0,
+     "a": 1.0
+    }
+   },
+   "ColorScreenMultiplyPreset": {
+    "ArtMeshMultiplyAndScreenColors": []
+   },
+   "HandGestureSettings": {
+    "GestureLeft": "",
+    "GestureRight": "",
+    "GestureCombinator": "AND",
+    "AllowMirroredGesture": false,
+    "DeactivateExpWhenGestureNotDetected": false,
+    "SecondsUntilDetection": 0.5,
+    "SecondsDetected": 0.0,
+    "PercentDetected": 0.0
+   },
+   "LoadModelSettings": {
+    "LoadAtCurrentPosition": true
+   },
+   "TwitchTriggers": {
+    "Active": false,
+    "CooldownActive": false,
+    "CooldownSeconds": 30.0,
+    "ResetActive": false,
+    "HideModelResetDialog": false,
+    "Active_GiftSubTrigger": false,
+    "Active_BitTrigger": false,
+    "Active_RedeemTrigger": false,
+    "Active_PowerUpTrigger": false,
+    "Active_TextCommandTrigger": false,
+    "Active_SubTrigger": false,
+    "Active_FollowTrigger": false,
+    "Active_RaidTrigger": false,
+    "Active_ShoutoutTrigger": false,
+    "Active_AdbreakTrigger": false,
+    "Trigger_TextCommandTrigger": "",
+    "Trigger_Redeem_Name": "",
+    "Trigger_Redeem_ID": "",
+    "Trigger_PowerUp_Name": "",
+    "Trigger_PowerUp_ID": "",
+    "UseTextTriggerUserTypeRestriction": false,
+    "RestrictTextTriggerTo": {
+     "Allowed_You": true,
+     "Allowed_Subs": false,
+     "Allowed_Mods": false,
+     "Allowed_VIPs": false,
+     "Allowed_Artists": false,
+     "Allowed_UserNames": false,
+     "UserNames": [],
+     "Allowed_UserIDs": false,
+     "UserIDs": []
+    },
+    "AllowRepeatedFollow": false,
+    "Trigger_GiftSubTrigger": {
+     "Min": 1.0,
+     "Max": 100.0
+    },
+    "Trigger_BitTrigger": {
+     "Min": 100.0,
+     "Max": 3000.0
+    }
+   },
+   "Triggers": {
+    "Trigger1": "",
+    "Trigger2": "",
+    "Trigger3": "",
+    "ScreenButton": 5
+   },
+   "SoundConfig": {
+    "SoundActive": false,
+    "StopWhenInactive": false,
+    "StopFadeOutSeconds": 2.0,
+    "SoundSlots": []
+   },
+   "IsGlobal": true,
+   "IsActive": true,
+   "Minimized": false,
+   "StopsOnLastFrame": false,
+   "DeactivateAfterKeyUp": false,
+   "OnlyLoadOneRandomItem": false,
+   "DeactivateAfterSeconds": false,
+   "DeactivateAfterSecondsAmount": 10.0,
+   "FadeSecondsAmount": 0.5,
+   "OnScreenHotkeyColor": {
+    "r": 1.0,
+    "g": 1.0,
+    "b": 1.0,
+    "a": 1.0
+   }
+  },
+  {
+   "HotkeyID": "54b3d27d11b14487994f6db6ea74b15e",
+   "Name": "困扰",
+   "Action": "ToggleExpression",
+   "File": "troubled.exp3.json",
+   "Folder": "",
+   "AutoCreated": false,
+   "Position": {
+    "X": 0.0,
+    "Y": 0.0,
+    "Z": 0.0,
+    "Rotation": 0.0
+   },
+   "ColorOverlay": {
+    "On": false,
+    "IsStaticColor": false,
+    "Display": -1,
+    "WindowName": "",
+    "IncludeLeft": false,
+    "IncludeMid": false,
+    "IncludeRight": false,
+    "BaseValue": 0,
+    "OverlayValue": 0,
+    "Smoothing": 0,
+    "IncludeItems": false,
+    "StaticColor": {
+     "r": 0.0,
+     "g": 0.0,
+     "b": 0.0,
+     "a": 1.0
+    }
+   },
+   "ColorScreenMultiplyPreset": {
+    "ArtMeshMultiplyAndScreenColors": []
+   },
+   "HandGestureSettings": {
+    "GestureLeft": "",
+    "GestureRight": "",
+    "GestureCombinator": "AND",
+    "AllowMirroredGesture": false,
+    "DeactivateExpWhenGestureNotDetected": false,
+    "SecondsUntilDetection": 0.5,
+    "SecondsDetected": 0.0,
+    "PercentDetected": 0.0
+   },
+   "LoadModelSettings": {
+    "LoadAtCurrentPosition": true
+   },
+   "TwitchTriggers": {
+    "Active": false,
+    "CooldownActive": false,
+    "CooldownSeconds": 30.0,
+    "ResetActive": false,
+    "HideModelResetDialog": false,
+    "Active_GiftSubTrigger": false,
+    "Active_BitTrigger": false,
+    "Active_RedeemTrigger": false,
+    "Active_PowerUpTrigger": false,
+    "Active_TextCommandTrigger": false,
+    "Active_SubTrigger": false,
+    "Active_FollowTrigger": false,
+    "Active_RaidTrigger": false,
+    "Active_ShoutoutTrigger": false,
+    "Active_AdbreakTrigger": false,
+    "Trigger_TextCommandTrigger": "",
+    "Trigger_Redeem_Name": "",
+    "Trigger_Redeem_ID": "",
+    "Trigger_PowerUp_Name": "",
+    "Trigger_PowerUp_ID": "",
+    "UseTextTriggerUserTypeRestriction": false,
+    "RestrictTextTriggerTo": {
+     "Allowed_You": true,
+     "Allowed_Subs": false,
+     "Allowed_Mods": false,
+     "Allowed_VIPs": false,
+     "Allowed_Artists": false,
+     "Allowed_UserNames": false,
+     "UserNames": [],
+     "Allowed_UserIDs": false,
+     "UserIDs": []
+    },
+    "AllowRepeatedFollow": false,
+    "Trigger_GiftSubTrigger": {
+     "Min": 1.0,
+     "Max": 100.0
+    },
+    "Trigger_BitTrigger": {
+     "Min": 100.0,
+     "Max": 3000.0
+    }
+   },
+   "Triggers": {
+    "Trigger1": "",
+    "Trigger2": "",
+    "Trigger3": "",
+    "ScreenButton": 6
+   },
+   "SoundConfig": {
+    "SoundActive": false,
+    "StopWhenInactive": false,
+    "StopFadeOutSeconds": 2.0,
+    "SoundSlots": []
+   },
+   "IsGlobal": true,
+   "IsActive": true,
+   "Minimized": false,
+   "StopsOnLastFrame": false,
+   "DeactivateAfterKeyUp": false,
+   "OnlyLoadOneRandomItem": false,
+   "DeactivateAfterSeconds": false,
+   "DeactivateAfterSecondsAmount": 10.0,
+   "FadeSecondsAmount": 0.5,
+   "OnScreenHotkeyColor": {
+    "r": 1.0,
+    "g": 1.0,
+    "b": 1.0,
+    "a": 1.0
+   }
+  },
+  {
+   "HotkeyID": "0c91d17f6afb4f7ca2bd54e337494efc",
+   "Name": "点头",
+   "Action": "TriggerAnimation",
+   "File": "nod.motion3.json",
+   "Folder": "",
+   "AutoCreated": false,
+   "Position": {
+    "X": 0.0,
+    "Y": 0.0,
+    "Z": 0.0,
+    "Rotation": 0.0
+   },
+   "ColorOverlay": {
+    "On": false,
+    "IsStaticColor": false,
+    "Display": -1,
+    "WindowName": "",
+    "IncludeLeft": false,
+    "IncludeMid": false,
+    "IncludeRight": false,
+    "BaseValue": 0,
+    "OverlayValue": 0,
+    "Smoothing": 0,
+    "IncludeItems": false,
+    "StaticColor": {
+     "r": 0.0,
+     "g": 0.0,
+     "b": 0.0,
+     "a": 1.0
+    }
+   },
+   "ColorScreenMultiplyPreset": {
+    "ArtMeshMultiplyAndScreenColors": []
+   },
+   "HandGestureSettings": {
+    "GestureLeft": "",
+    "GestureRight": "",
+    "GestureCombinator": "AND",
+    "AllowMirroredGesture": false,
+    "DeactivateExpWhenGestureNotDetected": false,
+    "SecondsUntilDetection": 0.5,
+    "SecondsDetected": 0.0,
+    "PercentDetected": 0.0
+   },
+   "LoadModelSettings": {
+    "LoadAtCurrentPosition": true
+   },
+   "TwitchTriggers": {
+    "Active": false,
+    "CooldownActive": false,
+    "CooldownSeconds": 30.0,
+    "ResetActive": false,
+    "HideModelResetDialog": false,
+    "Active_GiftSubTrigger": false,
+    "Active_BitTrigger": false,
+    "Active_RedeemTrigger": false,
+    "Active_PowerUpTrigger": false,
+    "Active_TextCommandTrigger": false,
+    "Active_SubTrigger": false,
+    "Active_FollowTrigger": false,
+    "Active_RaidTrigger": false,
+    "Active_ShoutoutTrigger": false,
+    "Active_AdbreakTrigger": false,
+    "Trigger_TextCommandTrigger": "",
+    "Trigger_Redeem_Name": "",
+    "Trigger_Redeem_ID": "",
+    "Trigger_PowerUp_Name": "",
+    "Trigger_PowerUp_ID": "",
+    "UseTextTriggerUserTypeRestriction": false,
+    "RestrictTextTriggerTo": {
+     "Allowed_You": true,
+     "Allowed_Subs": false,
+     "Allowed_Mods": false,
+     "Allowed_VIPs": false,
+     "Allowed_Artists": false,
+     "Allowed_UserNames": false,
+     "UserNames": [],
+     "Allowed_UserIDs": false,
+     "UserIDs": []
+    },
+    "AllowRepeatedFollow": false,
+    "Trigger_GiftSubTrigger": {
+     "Min": 1.0,
+     "Max": 100.0
+    },
+    "Trigger_BitTrigger": {
+     "Min": 100.0,
+     "Max": 3000.0
+    }
+   },
+   "Triggers": {
+    "Trigger1": "",
+    "Trigger2": "",
+    "Trigger3": "",
+    "ScreenButton": 7
+   },
+   "SoundConfig": {
+    "SoundActive": false,
+    "StopWhenInactive": false,
+    "StopFadeOutSeconds": 2.0,
+    "SoundSlots": []
+   },
+   "IsGlobal": true,
+   "IsActive": true,
+   "Minimized": false,
+   "StopsOnLastFrame": false,
+   "DeactivateAfterKeyUp": false,
+   "OnlyLoadOneRandomItem": false,
+   "DeactivateAfterSeconds": false,
+   "DeactivateAfterSecondsAmount": 10.0,
+   "FadeSecondsAmount": 0.5,
+   "OnScreenHotkeyColor": {
+    "r": 1.0,
+    "g": 1.0,
+    "b": 1.0,
+    "a": 1.0
+   }
+  },
+  {
+   "HotkeyID": "c6209bb7258f4abc93e50fc976ac6bb2",
+   "Name": "歪头",
+   "Action": "TriggerAnimation",
+   "File": "tilt.motion3.json",
+   "Folder": "",
+   "AutoCreated": false,
+   "Position": {
+    "X": 0.0,
+    "Y": 0.0,
+    "Z": 0.0,
+    "Rotation": 0.0
+   },
+   "ColorOverlay": {
+    "On": false,
+    "IsStaticColor": false,
+    "Display": -1,
+    "WindowName": "",
+    "IncludeLeft": false,
+    "IncludeMid": false,
+    "IncludeRight": false,
+    "BaseValue": 0,
+    "OverlayValue": 0,
+    "Smoothing": 0,
+    "IncludeItems": false,
+    "StaticColor": {
+     "r": 0.0,
+     "g": 0.0,
+     "b": 0.0,
+     "a": 1.0
+    }
+   },
+   "ColorScreenMultiplyPreset": {
+    "ArtMeshMultiplyAndScreenColors": []
+   },
+   "HandGestureSettings": {
+    "GestureLeft": "",
+    "GestureRight": "",
+    "GestureCombinator": "AND",
+    "AllowMirroredGesture": false,
+    "DeactivateExpWhenGestureNotDetected": false,
+    "SecondsUntilDetection": 0.5,
+    "SecondsDetected": 0.0,
+    "PercentDetected": 0.0
+   },
+   "LoadModelSettings": {
+    "LoadAtCurrentPosition": true
+   },
+   "TwitchTriggers": {
+    "Active": false,
+    "CooldownActive": false,
+    "CooldownSeconds": 30.0,
+    "ResetActive": false,
+    "HideModelResetDialog": false,
+    "Active_GiftSubTrigger": false,
+    "Active_BitTrigger": false,
+    "Active_RedeemTrigger": false,
+    "Active_PowerUpTrigger": false,
+    "Active_TextCommandTrigger": false,
+    "Active_SubTrigger": false,
+    "Active_FollowTrigger": false,
+    "Active_RaidTrigger": false,
+    "Active_ShoutoutTrigger": false,
+    "Active_AdbreakTrigger": false,
+    "Trigger_TextCommandTrigger": "",
+    "Trigger_Redeem_Name": "",
+    "Trigger_Redeem_ID": "",
+    "Trigger_PowerUp_Name": "",
+    "Trigger_PowerUp_ID": "",
+    "UseTextTriggerUserTypeRestriction": false,
+    "RestrictTextTriggerTo": {
+     "Allowed_You": true,
+     "Allowed_Subs": false,
+     "Allowed_Mods": false,
+     "Allowed_VIPs": false,
+     "Allowed_Artists": false,
+     "Allowed_UserNames": false,
+     "UserNames": [],
+     "Allowed_UserIDs": false,
+     "UserIDs": []
+    },
+    "AllowRepeatedFollow": false,
+    "Trigger_GiftSubTrigger": {
+     "Min": 1.0,
+     "Max": 100.0
+    },
+    "Trigger_BitTrigger": {
+     "Min": 100.0,
+     "Max": 3000.0
+    }
+   },
+   "Triggers": {
+    "Trigger1": "",
+    "Trigger2": "",
+    "Trigger3": "",
+    "ScreenButton": 8
+   },
+   "SoundConfig": {
+    "SoundActive": false,
+    "StopWhenInactive": false,
+    "StopFadeOutSeconds": 2.0,
+    "SoundSlots": []
+   },
+   "IsGlobal": true,
+   "IsActive": true,
+   "Minimized": false,
+   "StopsOnLastFrame": false,
+   "DeactivateAfterKeyUp": false,
+   "OnlyLoadOneRandomItem": false,
+   "DeactivateAfterSeconds": false,
+   "DeactivateAfterSecondsAmount": 10.0,
+   "FadeSecondsAmount": 0.5,
+   "OnScreenHotkeyColor": {
+    "r": 1.0,
+    "g": 1.0,
+    "b": 1.0,
+    "a": 1.0
+   }
+  }
+ ],
+ "HotkeySettings": {
+  "UseOnScreenHotkeys": true,
+  "UseKeyboardHotkeys": true,
+  "SendOnScreenHotkeysToPC": true,
+  "OnScreenHotkeyAlpha": 75
+ },
+ "ArtMeshDetails": {
+  "ArtMeshesExcludedFromPinning": [],
+  "ArtMeshesThatDeleteItemsOnDrop": [],
+  "ArtMeshSceneLightingMultipliers": [],
+  "ArtMeshMultiplyAndScreenColors": [],
+  "ModelArtMeshGroups": []
+ },
+ "ParameterCustomization": {
+  "ParametersExcludedFromVNetSmoothing": [],
+  "SoundTriggers": []
+ },
+ "PhysicsCustomizationSettings": {
+  "PhysicsMultipliersPerPhysicsGroup": [],
+  "WindMultipliersPerPhysicsGroup": [],
+  "DraggingPhysicsMultipliersPerPhysicsGroup": []
+ },
+ "FolderInfo": {
+  "HotkeyFolders": [],
+  "ConfigItemFolders": []
+ },
+ "UserCustomization": {
+  "PreferredLanguageSetBy": "",
+  "PreferredLanguage": "",
+  "AvailableLanguages": [],
+  "UserParamFolderInfo": [],
+  "UserParamInfo": []
+ },
+ "SavedActiveExpressions": [],
+ "ModelFolder": "<VTS_MODEL_BASE_PATH_PLACEHOLDER>"
+}

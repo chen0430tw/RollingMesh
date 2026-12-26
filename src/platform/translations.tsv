@@ -566,3 +566,68 @@ RollingAnime 项目 (*.raeproj)\0*.raeproj\0RME 项目 (*.rmeproj)\0*.rmeproj\0\
 地板颜色…	Floor colour…	床の色…
 地板图片…	Floor image…	床の画像…
 恢复默认背景和地板	Reset background and floor	背景と床を既定に戻す
+导出角色…	Export character…	キャラクターを書き出し…
+导出角色	Export character	キャラクターを書き出し
+模型（绑好骨骼的 GLB）	Model (rigged GLB)	モデル（リグ付き GLB）
+英文名（用在文件名里）	Name (used in file names)	英字名（ファイル名に使用）
+显示的名字	Display name	表示名
+输出文件夹	Output folder	出力フォルダー
+导出格式	Formats	書き出し形式
+查看	View	表示
+GTA San Andreas（DFF + TXD）	GTA San Andreas (DFF + TXD)	GTA San Andreas（DFF と TXD）
+GTA Vice City（DFF + TXD）	GTA Vice City (DFF + TXD)	GTA Vice City（DFF と TXD）
+实况足球 2021（整身模组）	PES 2021 (full-body mod)	ウイニングイレブン 2021（全身 MOD）
+MMD（PMX，带表情和物理）	MMD (PMX, morphs and physics)	MMD（PMX、表情と物理付き）
+VRChat（PC 和 Quest）	VRChat (PC and Quest)	VRChat（PC と Quest）
+Live2D（moc3 和分层 PSD）	Live2D (moc3 and layered PSD)	Live2D（moc3 とレイヤー PSD）
+识别五官	Find features	顔を認識
+开始导出	Start export	書き出す
+停止	Stop	中止
+打开输出文件夹	Open output folder	出力フォルダーを開く
+完整画面	Whole picture	全体を表示
+外套会飘动	Coat sways	コートが揺れる
+裙子会飘动	Skirt sways	スカートが揺れる
+从图上取肤色	Pick skin colour	画像から肌色を取る
+从图上取发色	Pick hair colour	画像から髪色を取る
+恢复自动识别	Back to automatic	自動認識に戻す
+找不到角色流程 tools/character_pipeline，请用完整的 RollingMesh 目录运行	tools/character_pipeline was not found; run from a complete RollingMesh folder	tools/character_pipeline が見つかりません。完全な RollingMesh フォルダーから実行してください
+选一个模型，先识别五官看看标记对不对，再开始导出	Choose a model, find its features and check the marks, then export	モデルを選び、顔を認識して印を確かめてから書き出してください
+缺少	Missing	不足：
+进行中	Working	処理中
+完成	Done	完了
+失败	Failed	失敗
+检查图：滚轮缩放，按住拖动平移	Check picture: wheel to zoom, drag to pan	確認画像：ホイールで拡大縮小、ドラッグで移動
+识别五官后，这里会显示脸部和标记	The face and its marks appear here once the features are found	顔を認識すると、ここに顔と印が表示されます
+在图上点一下脸上的皮肤（右键取消）	Click the skin of the face in the picture (right-click to cancel)	画像で顔の肌をクリック（右クリックで取消）
+在图上点一下头发（右键取消）	Click the hair in the picture (right-click to cancel)	画像で髪をクリック（右クリックで取消）
+标记已改：点「识别五官」看结果，或直接开始导出	Marks changed: use Find features to see the result, or export right away	印を変更しました：「顔を認識」で結果を確認するか、そのまま書き出せます
+拖动红框、眉毛、嘴和下巴的线来修正；滚轮缩放，按住空白处平移，方向键微调	Drag the red boxes and the brow, mouth and chin lines to correct them; wheel zooms, drag elsewhere pans, arrow keys nudge	赤枠と眉・口・あごの線をドラッグして修正。ホイールで拡大縮小、余白のドラッグで移動、矢印キーで微調整
+请先选择 GLB 模型文件	Choose a GLB model file first	先に GLB モデルを選んでください
+英文名只能用英文字母、数字和下划线，字母开头，最多 20 个字符	The name may only use English letters, digits and underscores, start with a letter, and have at most 20 characters	英字名は英字・数字・下線のみ、先頭は英字、20 文字以内です
+请填写完整的输出文件夹路径	Enter the full path of the output folder	出力フォルダーの完全なパスを入力してください
+请至少勾选一种导出格式	Tick at least one format	書き出し形式を一つ以上選んでください
+输出文件夹里已经有这个名字的角色，继续会覆盖同名文件。要继续吗？	The output folder already holds a character with this name. Files with the same names will be replaced. Continue?	出力フォルダーに同じ名前のキャラクターがあります。続けると同名のファイルを上書きします。続けますか？
+找不到 Python 3，请先安装	Python 3 was not found; please install it	Python 3 が見つかりません。先にインストールしてください
+无法写入输出文件夹	The output folder cannot be written to	出力フォルダーに書き込めません
+无法启动角色流程	The character pipeline could not be started	キャラクター処理を起動できません
+正在识别五官…	Finding features…	顔を認識中…
+正在导出…	Exporting…	書き出し中…
+已停止。做完的步骤会保留，再次开始时跳过	Stopped. Finished steps are kept and skipped next time	中止しました。終わった工程は保持され、次回は省略されます
+有的地方认不出来。请点「从图上取肤色」取一次颜色，再点「识别五官」	Something was not recognised. Use Pick skin colour on the picture, then Find features again	認識できない所があります。「画像から肌色を取る」で色を取り、もう一度「顔を認識」を押してください
+有的地方认不出来。请把图上的标记拖到正确位置，再点「识别五官」	Something was not recognised. Drag the marks to the right places, then use Find features again	認識できない所があります。印を正しい位置にドラッグし、もう一度「顔を認識」を押してください
+识别完成。看看标记对不对，不对就直接拖动	Features found. Check the marks and drag any that are off	認識完了。印を確かめ、違っていればドラッグしてください
+导出完成	Export finished	書き出し完了
+有步骤失败，没有失败的格式已经导出：	Some steps failed; the other formats were exported: 	失敗した工程があります。他の形式は書き出し済み：
+没有开始：	Not started: 	開始できません：
+导出角色：有步骤失败	Character export: some steps failed	キャラクター書き出し：失敗した工程があります
+导出角色：完成	Character export: finished	キャラクター書き出し：完了
+识别标记	Marks	認識した印
+检查图	Check picture	確認画像
+正在准备脸部图片…	Preparing the picture of the face…	顔の画像を準備中…
+还没有识别五官	Features not found yet	まだ顔を認識していません
+眼睛	Eyes	目
+眉毛	Brows	眉
+嘴	Mouth	口
+下巴	Chin	あご
+肤色	Skin colour	肌色
+发色	Hair colour	髪色

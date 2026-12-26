@@ -29,6 +29,7 @@ struct GltfModel {
     bool   outline     = true;      // inverted-hull ink lines; off for hard-surface props
     int    numJoints   = 0;
     int    animCount   = 0;
+    bool   humanoid    = false;     // limbs found by bone name: the procedural clips below work
     bool   composed    = false;     // several or unskinned meshes: vertices need the bind pose
     float  animDuration = 0.0f;     // duration of animation 0 (seconds)
     float  fitScale    = 1.0f;      // suggested uniform scale to ~1.8 units tall
@@ -53,6 +54,13 @@ void      gltfSkinVertex(GltfVertex& v, const float* joints);
 void gltfPoseReference(const GltfModel& m,float t,int anim,float* out,float scale,float ox,float oy,float oz);
 void gltfPose(const GltfModel& m, float t, int anim, float* outJoints,
               float scale, float ox, float oy, float oz);
+
+// Procedural clips for a humanoid without its own: arms at the sides, breathing, a walk and a run.
+// They take the place of a clip number, so they fade to and from real clips. On any other model
+// they are the bind pose, like -1.
+constexpr int gltfStand=-2,gltfWalk=-3,gltfRun=-4;
+// How far the thighs turn over a clip, in radians: large for walking, small for standing.
+float gltfLegSwing(const GltfModel& m,int clip);
 
 // Blend local TRS before hierarchy evaluation; never blend final skin matrices.
 void gltfPoseBlend(const GltfModel& m, float sourceTime, int sourceClip,

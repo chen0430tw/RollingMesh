@@ -9,6 +9,7 @@
 #include <bit>
 #include <map>
 #include <cmath>
+#include <cstdio>
 namespace rme {
 using namespace rhi;
 struct SkinnedRenderer::Impl {
@@ -23,7 +24,18 @@ struct SkinnedRenderer::Impl {
     std::vector<uint8_t> shader(const std::string&dir,const char*stage,const char*name="skin"){std::ifstream f(std::filesystem::u8path(dir+"/"+name+"."+stage+(d.backend()==Backend::Vulkan?".vk":".dx")),std::ios::binary);if(!f)throw std::runtime_error("missing RHI skin shader");return {std::istreambuf_iterator<char>(f),{}};}
     void init(const std::string&asset,const std::string&dir){
         if(!asset.empty())model=loadGltf(asset);if(model.vertices.empty()||model.numJoints<=0||model.numJoints>256)throw std::runtime_error("skinned asset needs 1..256 joints: "+asset);
-        if(model.animCount>0){for(auto clip:{clips.idle,clips.walk,clips.run})if(clip<0||clip>=model.animCount)throw std::invalid_argument("locomotion clip outside asset");}
+        // Clips the asset does not have: a humanoid gets procedural ones, anything else the nearest it has.
+        for(auto clip:{clips.idle,clips.walk,clips.run})if(clip<0)throw std::invalid_argument("locomotion clip outside asset");
+        auto has=[&](int clip){return clip<model.animCount;};
+        if(model.humanoid){
+            // A lone clip is told apart by its legs; it is often just called "Animation".
+            if(model.animCount==1&&!(has(clips.idle)&&has(clips.walk)&&has(clips.run)))clips=gltfLegSwing(model,0)>.35f?LocomotionClips{gltfStand,0,0}:LocomotionClips{0,gltfWalk,gltfRun};
+            if(!has(clips.idle))clips.idle=gltfStand;
+            if(!has(clips.run))clips.run=has(clips.walk)&&clips.walk>=0?clips.walk:gltfRun;
+            if(!has(clips.walk))clips.walk=gltfWalk;
+        }else{int last=std::max(0,model.animCount-1);clips={std::min(clips.idle,last),std::min(clips.walk,last),std::min(clips.run,last)};}
+        motion=Locomotion(clips);
+        std::printf("[skin] clips idle=%d walk=%d run=%d%s\n",clips.idle,clips.walk,clips.run,model.humanoid?" humanoid":"");
         vb=d.createBuffer({model.vertices.size()*sizeof(GltfVertex),BufferUsage::Vertex,Memory::DeviceLocal,"skinned vertices"},bytes(model.vertices));
         std::vector<Vertex> geometry(model.vertices.size());std::vector<uint32_t> classes;std::map<std::array<uint32_t,8>,uint32_t> classIds;
         for(size_t index=0;index<model.vertices.size();++index){auto&v=model.vertices[index];auto&out=geometry[index];out.position={v.pos[0],v.pos[1],v.pos[2]};out.normal={v.nrm[0],v.nrm[1],v.nrm[2]};out.uv={v.uv[0],v.uv[1]};radius=std::max(radius,length(out.position));std::array<uint32_t,8> key;for(unsigned j=0;j<4;++j){key[j]=v.j[j];key[j+4]=std::bit_cast<uint32_t>(v.w[j]);}auto [entry,inserted]=classIds.try_emplace(key,uint32_t(classIds.size()));classes.push_back(entry->second);}
@@ -56,7 +68,9 @@ void SkinnedRenderer::draw(GraphicsCommandList&c,const float*vp,Vec3 eye,float p
     auto&i=*impl_;Impl::Constants pc{};std::copy_n(vp,16,pc.vp);pc.positionYaw[0]=i.position.x;pc.positionYaw[1]=i.position.y;pc.positionYaw[2]=i.position.z;pc.positionYaw[3]=i.yaw;pc.eye[0]=eye.x;pc.eye[1]=eye.y;pc.eye[2]=eye.z;
     c.setVertexBuffer(i.vb,sizeof(GltfVertex));c.setIndexBuffer(i.ib);
     i.drawnTriangles=0;for(size_t index=0;index<i.lods.size();++index){auto&levels=i.lods[index];unsigned level=0;if(i.lodEnabled){float depth=std::max(.05f,length(eye-i.position)-i.radius*i.poseScale-i.poseTranslation);for(unsigned l=1;l<levels.size();++l)if(levels[l].error*i.poseScale*projectionPixels/depth<=(l<=i.selected[index]?1.15f:.85f))level=l;}i.selected[index]=level;i.drawnTriangles+=levels[level].count/3;}
-    for(int pass=i.model.outline?0:1;pass<2;++pass){c.setPipeline(pass==0?i.outline:i.fill);for(size_t index=0;index<i.model.primitives.size();++index){auto&p=i.model.primitives[index];auto&m=i.model.materials.at(p.material);auto&range=i.lods[index][i.selected[index]];std::copy_n(m.color,4,pc.color);pc.params[0]=m.metallic;pc.params[1]=m.roughness;pc.params[2]=m.alphaMask?m.alphaCutoff:.003f;pc.params[3]=pass==0?.015f:0;c.setBindings(i.groups.at(p.material*3+pass));c.setConstants(bytes(pc));c.drawIndexed(range.count,1,range.first);}}
+    // Ink about a pixel wide up close; from afar it stops at 4 mm rather than swallow the figure.
+    float ink=std::clamp(1.1f*std::max(.05f,length(eye-i.position-Vec3{0,.9f,0}))/std::max(1.f,projectionPixels),.0004f,.004f);
+    for(int pass=i.model.outline?0:1;pass<2;++pass){c.setPipeline(pass==0?i.outline:i.fill);for(size_t index=0;index<i.model.primitives.size();++index){auto&p=i.model.primitives[index];auto&m=i.model.materials.at(p.material);auto&range=i.lods[index][i.selected[index]];std::copy_n(m.color,4,pc.color);pc.params[0]=m.metallic;pc.params[1]=m.roughness;pc.params[2]=m.alphaMask?m.alphaCutoff:.003f;pc.params[3]=pass==0?ink:0;c.setBindings(i.groups.at(p.material*3+pass));c.setConstants(bytes(pc));c.drawIndexed(range.count,1,range.first);}}
 }
 void SkinnedRenderer::setLodEnabled(bool enabled){impl_->lodEnabled=enabled;}
 uint64_t SkinnedRenderer::triangles()const{return impl_->drawnTriangles;}

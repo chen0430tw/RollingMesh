@@ -18,6 +18,9 @@
 #define CGLTF_IMPLEMENTATION
 #include "../../third_party/cgltf/cgltf.h"
 
+#include <cctype>
+#include <functional>
+#include <initializer_list>
 #define STBI_WINDOWS_UTF8
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
@@ -28,6 +31,8 @@
 
 namespace rme {
 namespace {
+struct GltfImpl;
+bool findHuman(GltfImpl& impl);
 
 // cgltf file callbacks use UTF-8 on all platforms, including external .bin files.
 cgltf_result readGltfFile(const cgltf_memory_options* memory, const cgltf_file_options*,
@@ -75,6 +80,12 @@ struct GltfImpl {
     std::vector<animation::Transform> localPose;
     std::vector<animation::Matrix> localMatrices,worldMatrices;
     bool matrixNodes=false;
+    // A body part to turn: its node and the bind-pose world rotation of the node's parent.
+    struct Part { int node=-1; float parent[4]{0,0,0,1}; };
+    struct Human {
+        Part thigh[2],shin[2],arm[2],forearm[2],spine,hips; // 0 left, 1 right
+        float lower[2]{},side[2]{1,-1},front=1,leg=0;       // arm drop, arm side (+X / -X), facing, leg length in hips units
+    } human;
 };
 
 const cgltf_attribute* findAttr(const cgltf_primitive* p, cgltf_attribute_type t) {
@@ -200,6 +211,7 @@ GltfModel loadGltf(const std::string& path) {
     model.baseOffsetY = mny;
 
     model.animCount = int(data->animations_count);
+    model.humanoid=findHuman(*impl);if(!model.humanoid)impl->human={};
     if (data->animations_count) {
         float dur = 0.0f;
         const cgltf_animation* a = &data->animations[0];
@@ -295,8 +307,83 @@ float duration(const cgltf_animation& anim) {
     }
     return dur;
 }
+void quatMul(const float* a,const float* b,float* out){
+    float r[4]{a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0],
+               a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3],a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]};
+    std::copy_n(r,4,out);
+}
+void quatTurn(const float* q,const float* v,float* out){
+    float inverse[4]{-q[0],-q[1],-q[2],q[3]},p[4]{v[0],v[1],v[2],0};quatMul(q,p,p);quatMul(p,inverse,p);std::copy_n(p,3,out);
+}
+// Turn a part about model-space axes as it stands in the bind pose; its parents carry it along.
+void turnPart(std::vector<GltfImpl::Pose>& pose,const GltfImpl::Part& part,const float* turn){
+    if(part.node<0)return;
+    float inverse[4]{-part.parent[0],-part.parent[1],-part.parent[2],part.parent[3]},q[4];
+    quatMul(turn,part.parent,q);quatMul(inverse,q,q);quatMul(q,pose[size_t(part.node)].q,pose[size_t(part.node)].q);
+    normalizeQuat(pose[size_t(part.node)].q);
+}
+void humanPose(const GltfImpl& impl,int clip,float time,std::vector<GltfImpl::Pose>& pose){
+    auto& h=impl.human;
+    auto axis=[](int k,float angle,float* q){q[0]=q[1]=q[2]=0;q[k]=std::sin(angle/2);q[3]=std::cos(angle/2);};
+    const bool run=clip==gltfRun,moving=run||clip==gltfWalk;
+    float phase=time*(run?11.5f:6.8f),stride=!moving?0:run?.8f:.48f,swing=std::sin(phase)*stride,q[4],r[4];
+    for(int i=0;i<2;++i){
+        float back=i?-swing:swing,lift=i?std::cos(phase):-std::cos(phase); // the leg coming forward bends
+        axis(0,h.front*back,q);turnPart(pose,h.thigh[i],q);
+        axis(0,h.front*(std::max(0.f,lift)*stride*1.5f+(moving?.06f:0)),q);turnPart(pose,h.shin[i],q);
+        axis(2,-h.side[i]*h.lower[i],q);axis(0,-h.front*back*.8f,r);quatMul(r,q,q);turnPart(pose,h.arm[i],q);
+        axis(1,-h.side[i]*h.front*(run?1.2f:moving?.35f:.18f),q);turnPart(pose,h.forearm[i],q);
+    }
+    axis(1,moving?-swing*.18f:0,q);axis(0,h.front*(run?.14f:.012f*std::sin(time*1.8f)),r);quatMul(q,r,q);turnPart(pose,h.spine,q);
+    // The body sinks as the legs part, so the feet stay near the ground.
+    if(h.hips.node>=0){
+        float down[3]{0,-h.leg*(1-std::cos(swing))*.8f,0},inverse[4]{-h.hips.parent[0],-h.hips.parent[1],-h.hips.parent[2],h.hips.parent[3]};
+        quatTurn(inverse,down,down);for(int k=0;k<3;++k)pose[size_t(h.hips.node)].t[k]+=down[k];
+    }
+}
+// Limbs by the names Mixamo, VRM, Unreal, Blender and most exporters give them.
+bool findHuman(GltfImpl& impl){
+    if(impl.matrixNodes)return false;
+    auto& data=*impl.data;std::map<std::string,int> nodes;
+    for(auto* node:impl.jointNodes){
+        std::string name;for(const char* c=node->name?node->name:"";*c;++c)if(std::isalnum((unsigned char)*c)||*c==':')name+=char(std::tolower((unsigned char)*c));
+        if(auto colon=name.rfind(':');colon!=std::string::npos)name.erase(0,colon+1);
+        for(auto prefix:{"mixamorig","jbipl","jbipr","jbipc","bip01","def"})if(name.rfind(prefix,0)==0){
+            auto rest=name.substr(std::strlen(prefix));if(rest.empty())break;
+            name=prefix==std::string("jbipl")?"left"+rest:prefix==std::string("jbipr")?"right"+rest:rest;break;}
+        nodes.try_emplace(name,int(node-data.nodes));
+    }
+    auto find=[&](int side,std::initializer_list<const char*> names){
+        const char* word=side?"right":"left";const char* letter=side?"r":"l";
+        for(std::string name:names)for(auto& full:{word+name,name+word,name+letter,letter+name})if(auto i=nodes.find(full);i!=nodes.end())return i->second;
+        return -1;};
+    auto middle=[&](std::initializer_list<const char*> names){for(auto name:names)if(auto i=nodes.find(name);i!=nodes.end())return i->second;return -1;};
+    struct World{float q[4]{0,0,0,1},t[3]{},s=1;};
+    std::function<World(int)> world=[&](int node){
+        World w;if(node<0)return w;
+        auto* parent=data.nodes[node].parent;w=world(parent?int(parent-data.nodes):-1);
+        auto& p=impl.bindPose[size_t(node)];float t[3]{p.t[0]*w.s,p.t[1]*w.s,p.t[2]*w.s};quatTurn(w.q,t,t);for(int k=0;k<3;++k)w.t[k]+=t[k];
+        quatMul(w.q,p.q,w.q);normalizeQuat(w.q);w.s*=std::abs(p.s[1]);return w;};
+    auto part=[&](int node){GltfImpl::Part out;out.node=node;if(node>=0){auto* parent=data.nodes[node].parent;auto w=world(parent?int(parent-data.nodes):-1);std::copy_n(w.q,4,out.parent);}return out;};
+    auto& h=impl.human;float forward=0,length=0;
+    for(int i=0;i<2;++i){
+        int thigh=find(i,{"upleg","upperleg","thigh"}),shin=find(i,{"leg","lowerleg","calf","shin","knee"}),foot=find(i,{"foot","ankle"}),
+            arm=find(i,{"arm","upperarm","uparm"}),forearm=find(i,{"forearm","lowerarm","elbow"}),toe=find(i,{"toebase","toe","toes","ball"});
+        if(thigh<0||shin<0||foot<0||arm<0||forearm<0)return false;
+        h.thigh[i]=part(thigh);h.shin[i]=part(shin);h.arm[i]=part(arm);h.forearm[i]=part(forearm);
+        auto a=world(arm),b=world(forearm),c=world(thigh),d=world(foot);
+        h.side[i]=b.t[0]>=a.t[0]?1.f:-1.f;
+        h.lower[i]=std::max(0.f,1.24f-std::atan2(a.t[1]-b.t[1],std::abs(b.t[0]-a.t[0])));
+        length+=(c.t[1]-d.t[1])/2;if(toe>=0)forward+=world(toe).t[2]-d.t[2];
+    }
+    if(!(length>0))return false;
+    h.front=forward<0?-1.f:1.f;h.spine=part(middle({"spine1","spine","spine01","chest"}));h.hips=part(middle({"hips","pelvis","hip"}));
+    if(h.hips.node>=0){auto* parent=data.nodes[h.hips.node].parent;h.leg=length/std::max(1e-6f,world(parent?int(parent-data.nodes):-1).s);}
+    return true;
+}
 void sample(const GltfImpl& impl, int clip, float time,std::vector<GltfImpl::Pose>& pose) {
     pose=impl.bindPose; // Reset every unanimated channel to its bind transform.
+    if(clip<=gltfStand&&clip>=gltfRun&&impl.human.thigh[0].node>=0){humanPose(impl,clip,time,pose);return;}
     if (clip<0 || clip>=int(impl.data->animations_count)) return;
     const auto& anim=impl.data->animations[clip];
     float dur=duration(anim);
@@ -342,6 +429,12 @@ void sample(const GltfImpl& impl, int clip, float time,std::vector<GltfImpl::Pos
     }
     return;
 }
+}
+float gltfLegSwing(const GltfModel& m,int clip){
+    auto impl=static_cast<GltfImpl*>(m.impl);if(!impl||!m.humanoid||clip<0||clip>=m.animCount)return 0;
+    float most=0,length=duration(impl->data->animations[clip]);std::vector<GltfImpl::Pose> first,pose;sample(*impl,clip,0,first);
+    for(int i=1;i<24;++i){sample(*impl,clip,length*float(i)/24,pose);for(auto& part:impl->human.thigh){float dot=0;for(int k=0;k<4;++k)dot+=first[size_t(part.node)].q[k]*pose[size_t(part.node)].q[k];most=std::max(most,2*std::acos(std::min(1.f,std::abs(dot))));}}
+    return most;
 }
 static void poseBlend(const GltfModel& m, float sourceTime, int sourceClip,
                    float targetTime, int targetClip, float alpha, float* outJoints,
