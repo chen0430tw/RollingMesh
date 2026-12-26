@@ -2,6 +2,22 @@
 from pathlib import Path
 SHAPED=True;exec(compile((Path(__file__).parent/'rig.py').read_text(encoding='utf8'),'rig','exec'))
 OUT=Path(os.environ['RMC_OUT'])/f'{NAME}MMD';OUT.mkdir(parents=True,exist_ok=True);TX=canon.ID
+# ---- the skirt hangs on hidden bones that turn with the thighs: the front most of the way, the back hardly. Physics alone lets a raised thigh through
+HELP={} # first bone of a skirt chain -> the hidden bone that carries it
+if skirt:
+    new=[]
+    for c in chains:
+        if c['kind']!='skirt':continue
+        a=c['ang'];r=float(np.interp(-np.cos(a),[-1,-.8,-.3,.3,.8],[.10,.12,.30,.60,.75]));l=float(np.clip(.5+np.sin(a),0,1));par='下半身'
+        for j,q in(('左',l),('右',1-l)):
+            if q*r>.02:n=f'スカート補助{len(new)+1}';new.append(dict(n=n,e=f'skirt helper{len(new)+1}',p=par,h=(J['LeftUpLeg']+J['RightUpLeg'])/2 if .02<l<.98 else J[('Left' if j=='左' else 'Right')+'UpLeg'],tail=None,move=False,give=(j+'足',q*r),layer=1));par=n
+        HELP[c['b'][0]]=par
+    for b in B:b['p']=B[b['p']]['n'] if b['p']>=0 else None
+    for k,n in HELP.items():B[ix[k]]['p']=n
+    for c in chains:
+        for n in c['b'] if c['kind']=='skirt' else ():B[ix[n]]['layer']=1
+    W=np.insert(W,[std]*len(new),0,1);B[std:std]=[dict(b,h=np.array(b['h'],float)) for b in new];std+=len(new);NB=len(B);ix.clear();ix.update({b['n']:i for i,b in enumerate(B)})
+    for b in B:b['p']=ix[b['p']] if b['p'] else -1
 # ---- A-pose: both arms down 36 degrees, blended by the same weights
 L=np.tile(np.eye(3),(NB,1,1));T=np.zeros((NB,3))
 for s,j,sg in(('Left','左',1),('Right','右',-1)):
@@ -72,8 +88,9 @@ PH={'hair':dict(g=1,m=(1.2,.9,.7,.5),lo=(-25,-12,-25),hi=(25,12,25),k=(110,60,11
  'coat':dict(g=4,m=(1.0,.8,.6),lo=(-35,-6,-22),hi=(35,6,22),k=(260,120,260),mask=0b1),'skirt':dict(g=5,m=(.8,.5),lo=(-60,-8,-25),hi=(60,8,25),k=(140,60,140),mask=0b1)}
 def joint(n,a,b,p,r,lo,hi,k,pl=(0,0,0),kp=(0,0,0)):JT.append((n,rid[a],rid[b],p,r,-np.array(pl,float),np.array(pl,float),np.array(lo)*deg,np.array(hi)*deg,kp,k))
 base={'hair':'頭','light':'頭','stiff':'頭','hairs':'頭','coat':'腰','skirt':'腰'}
+for n in dict.fromkeys(HELP.values()):body(n,n,5,0,0,(.2,0,0),pt(B[ix[n]]['h']),np.eye(3),0) # what the skirt's joints hold on to
 for c in chains:
-    h=PH[c['kind']];prev=base[c['kind']]
+    h=PH[c['kind']];prev=HELP.get(c['b'][0],base[c['kind']])
     for i,b in enumerate(c['b']):
         a,z=pt(c['pts'][i]),pt(c['pts'][i+1]);d=z-a;l=np.linalg.norm(d);r=c['rad'][i]*K
         if 'ang' in c: # flat boxes facing outwards
@@ -101,8 +118,10 @@ for (n,e,edge,on),fc in zip(mats,faces):out.append(t(n)+t(e)+struct.pack('<4f3ff
 out.append(struct.pack('<i',NB))
 for b in B:
     isn=isinstance(b['tail'],str);tw='axis' in b;fl=(1 if isn else 0)|2|8|16|(4 if b['move'] else 0)|(0x20 if 'ik' in b else 0)|(0x400 if tw else 0)
-    if b.get('phys') or b['n'].endswith('つま先') and False:fl&=~16
-    x=t(b['n'])+t(b['e'])+v3(pt(b['h']))+struct.pack('<hiH',b['p'],1 if 'ik' in b else 0,fl);x+=struct.pack('<h',ix[b['tail']]) if isn else v3(vc(b['tail']) if b['tail'] is not None else (0,0,0))
+    if b.get('phys'):fl&=~16
+    if 'give' in b:fl=2|0x100 # turns with another bone; not shown
+    x=t(b['n'])+t(b['e'])+v3(pt(b['h']))+struct.pack('<hiH',b['p'],b.get('layer',1 if 'ik' in b else 0),fl);x+=struct.pack('<h',ix[b['tail']]) if isn else v3(vc(b['tail']) if b['tail'] is not None else (0,0,0))
+    if 'give' in b:x+=struct.pack('<hf',ix[b['give'][0]],b['give'][1])
     if tw:a=vc(b['axis']);x+=v3(a/np.linalg.norm(a))
     if 'ik' in b:
         tg,n,li,lk=b['ik'];x+=struct.pack('<hifi',ix[tg],n,li,len(lk))
@@ -113,7 +132,7 @@ for n,e,pn,ty,rows in MO:out.append(t(n)+t(e)+struct.pack('<BBi',pn,ty,len(rows)
 hasn=lambda *k:[b['n'] for b in B[:std] if any(q in b['n'] for q in k)]
 fing=hasn('指');arms=[n for n in hasn('肩','腕','ひじ','手') if n not in fing];legs=[n for n in hasn('足','ひざ','つま先') if 'ＩＫ' not in n]
 fr=[('Root','Root',1,['全ての親']),('表情','Exp',1,None),('センター','center',0,['センター','グルーブ']),('ＩＫ','IK',0,hasn('ＩＫ')),('体(上)','upper',0,['上半身','上半身2','首','頭']),('腕','arms',0,arms),('指','fingers',0,fing),('体(下)','lower',0,['下半身']+legs),('髪','hair',0,[b for c in chains if c['kind'] in('hair','light','stiff','hairs') for b in c['b']]),('コート' if coat else '衣装','coat',0,[b for c in chains if c['kind'] in('coat','skirt') for b in c['b']])];fr=[f for f in fr if f[3] is None or f[3]]
-assert sorted(n for f in fr if f[3] for n in f[3])==sorted(ix),set(ix)-{n for f in fr if f[3] for n in f[3]}
+assert sorted(n for f in fr if f[3] for n in f[3])==sorted(b['n'] for b in B if 'give' not in b),set(ix)-{n for f in fr if f[3] for n in f[3]}
 out.append(struct.pack('<i',len(fr)))
 for n,e,sp,q in fr:
     r=[struct.pack('<Bh',1,i) for i,m in enumerate(MO) if m[2]] if q is None else [struct.pack('<Bh',0,ix[b]) for b in q];out.append(t(n)+t(e)+struct.pack('<Bi',sp,len(r))+b''.join(r))

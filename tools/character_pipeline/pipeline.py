@@ -231,10 +231,11 @@ class Pipeline:
         f = self.facts("mmd_facts.json")
         kinds, own = set(f["kinds"]), []
         if "skirt" in kinds:
-            own.append("高抬腿时，大腿可能从裙子前面稍微穿出来。")
+            own.append("裙子前面跟着大腿抬起（隐藏的「スカート補助」骨）。踢腿超过水平时，裙子会翻起来，可能露出一点里面的深色部分。")
         if kinds:
             own.append("头发或衣摆太飘或太硬，可以在 PMX Editor 里改对应关节（髪、コート、スカート）的弹簧数值。")
-        return dict(faces=f"{f['faces']:,}", texture=4096 if (self.work / "look.png").is_file() else 2048, moving=moving(kinds), notes=self.notes("mmd", *own).strip() or "- 没有发现。")
+        return dict(tested=self.profile.get("tested", {}).get("mmd", "**没有在 MMD 本体里试过。**"),
+                    faces=f"{f['faces']:,}", texture=4096 if (self.work / "look.png").is_file() else 2048, moving=moving(kinds), notes=self.notes("mmd", *own).strip() or "- 没有发现。")
 
     def about_vrchat(self):
         f = self.facts("vrc/facts.json")
