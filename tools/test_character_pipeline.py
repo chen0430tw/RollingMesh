@@ -88,6 +88,53 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(self.run_quiet(self.chain(ran)), {})
         self.assertEqual(ran, ["b", "c"])
 
+    def test_progress_lines(self):
+        p = self.chain([], fail="b")
+        p.args.progress = True
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            p.run()
+        lines = [x for x in out.getvalue().splitlines() if x.startswith("@")]
+        self.assertEqual(lines[0], "@plan 4")
+        self.assertEqual(sorted(lines[1:]), ["@done a", "@done d", "@fail b", "@fail c", "@start a", "@start b", "@start d"])
+
+    def test_corrected_marks_keep_the_meshes(self):
+        p = self.make()
+        p.plan([*pl.GENERIC, pl.MARKS])
+        p.done = {n: "" for n in p.stages}
+        before = {n: p.key(s) for n, s in p.stages.items()}
+        p.profile["marks"] = {"mouth": 1.47}
+        changed = {n for n, s in p.stages.items() if p.key(s) != before[n]}
+        self.assertEqual(changed, {"detect", "pack_sa", "pack_vc", "pack_pes"})
+        p.profile["triangles"] = {"sa": 5}
+        self.assertNotEqual(p.key(p.stages["mesh_sa"]), before["mesh_sa"])
+
+    def test_pointed_chin_reaches_every_3d_format(self):
+        p = self.make()
+        p.plan(pl.GENERIC + pl.DETAILED)
+        self.assertNotIn("look", p.stages)
+        p = self.make()
+        p.profile["jaw"] = .5
+        p.plan(pl.GENERIC + pl.DETAILED)
+        for t in ("sa", "vc", "pes", "mmd", "vrc"):
+            self.assertIn("look", p.stages[t].needs)
+        self.assertNotIn("look", p.stages["l2d_split"].needs)  # Live2D shapes its own chin
+        self.assertFalse(any(m.name == "look.png" for m in p.stages["look"].makes))
+        old = p.work / "look_sa.npz"
+        old.write_bytes(b"x")
+        p = self.make()
+        p.args.plan = True
+        p.plan(["sa"])
+        self.assertTrue(old.exists())  # only listing the steps deletes nothing
+        p = self.make()
+        p.plan(["sa"])
+        self.assertFalse(old.exists())
+        self.assertEqual(set(p.stages), {"mesh_sa", "sa", "check_sa", "pack_sa"})
+
+    def test_only_marks(self):
+        p = self.make()
+        p.plan([pl.MARKS])
+        self.assertEqual(set(p.stages), {"mesh_mmd", "face_photo", "detect"})
+
     def test_every_need_exists(self):
         p = self.make()
         p.plan(pl.GENERIC + pl.DETAILED)

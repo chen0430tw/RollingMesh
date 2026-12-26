@@ -206,7 +206,7 @@ CPU 蒙皮实现、运行参数、验证结果及边界见 [MMD 接入](docs/MMD
 ## 角色一条龙
 
 一个绑好 Mixamo 骨骼的动画风格 GLB，一条命令同时做成 GTA SA/VC、PES 2021、MMD、VRChat
-和 Live2D 模型，五官、头发和衣摆自动识别。用法及限制见 [角色一条龙](docs/CHARACTER_PIPELINE.md)。
+和 Live2D 模型，五官、头发和衣摆自动识别。在 RME Studio 里点「文件 → 导出角色…」就能用，认错的位置可以直接拖动修正。用法及限制见 [角色一条龙](docs/CHARACTER_PIPELINE.md)。
 
 ```powershell
 python tools/character_pipeline/pipeline.py --source model.glb --name Mira

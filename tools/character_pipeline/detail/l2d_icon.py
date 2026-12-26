@@ -2,7 +2,7 @@
 import hashlib,canon
 from check_l2d import *
 from scipy.ndimage import gaussian_filter
-m=Moc(R/f'{NAME}.moc3');t,b=[(1.93-canon.real_z(v))*2000 for v in(1.865,1.315)];BOX=tuple(round(v) for v in(1500-(b-t)/2,t,1500+(b-t)/2,b));N=1024 # drawn at 4x, then reduced
+m=Moc(R/f'{NAME}.moc3');t,b=[(1.93-canon.real_z(v))*2000 for v in(1.865,1.315)];side=round(b-t);BOX=(round(1500-side/2),round(t),round(1500-side/2)+side,round(t)+side);N=1024 # exactly square; drawn at 4x, then reduced
 i=np.asarray(raster(m,load(1),BOX,N/(BOX[2]-BOX[0]),dict(AngleX=-6,AngleZ=6,EyeLOpen=1,EyeROpen=1,MouthForm=1,MouthOpenY=.45,HairAhoge=.3)).convert('RGB')).astype(float)/255
 flat=np.array([.74,.79,.86]);a=np.clip(gaussian_filter((abs(i-flat).max(-1)>.02).astype(float),.8),0,1)[...,None] # raster() draws on this one flat colour
 y,x=np.mgrid[:N,:N]/N;r=np.hypot(x-.5,y-.45)[...,None];bg=np.array([1,.97,.90])*(1-np.clip(r*1.35,0,1))+np.array([.55,.74,.93])*np.clip(r*1.35,0,1)

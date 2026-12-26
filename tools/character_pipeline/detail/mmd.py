@@ -1,6 +1,6 @@
 # MMD PMX 2.0: standard bones with leg IK, A-pose, painted expressions, hair and cloth physics
 from pathlib import Path
-exec(compile((Path(__file__).parent/'rig.py').read_text(encoding='utf8'),'rig','exec'))
+SHAPED=True;exec(compile((Path(__file__).parent/'rig.py').read_text(encoding='utf8'),'rig','exec'))
 OUT=Path(os.environ['RMC_OUT'])/f'{NAME}MMD';OUT.mkdir(parents=True,exist_ok=True);TX=canon.ID
 # ---- A-pose: both arms down 36 degrees, blended by the same weights
 L=np.tile(np.eye(3),(NB,1,1));T=np.zeros((NB,3))
@@ -25,7 +25,7 @@ hairy=(col[:,2]<.72)&(col[:,0]>.6)|(col[:,2]>col[:,0]*1.4) if ALICE else canon.h
 Vp,Vn,Vu,Vw=[pos2[vi]],[nrm2[vi]],[uv],[W[vi]];nV=len(vi)
 mats=[('顔・頭','face',1,1),('髪・リボン','hair',1,1),('服・体','body',1,1),('コート・スカート','coat',1,1)];faces=[T3[tm==i] for i in range(4)];print('tris',[len(f) for f in faces])
 # ---- expression patches
-face=Image.open(S/'hi_std.png').convert('RGB');PT=mmdface.paint(face);at,RG=mmdface.atlas(PT);at.save(OUT/f'{TX}_face.png');f=mmdface.surface(posC,nrm,col,W[:,ix['頭']]>.9,F)
+face=Image.open(canon.look('hi_look.png','hi_std.png')).convert('RGB');PT=mmdface.paint(face);at,RG=mmdface.atlas(PT);at.save(OUT/f'{TX}_face.png');f=mmdface.surface(posC,nrm,col,W[:,ix['頭']]>.9,F)
 groups=[('まばたき左','blinkL',('blinkL',)),('まばたき右','blinkR',('blinkR',)),('笑い左','smileL',('smileL',)),('笑い右','smileR',('smileR',)),('困り眉','brow sad',('sadL','sadR')),('怒り眉','brow angry',('angryL','angryR')),('照れ頬','blush',('blushL','blushR'))]+[('口'+a,'mouth '+b,(b,)) for a,b in(('あ','a'),('い','i'),('う','u'),('え','e'),('お','o'),('にっこり','grin'),('への字','frown'))]
 mouthv={}
 for n,e,ks in groups:
@@ -121,6 +121,6 @@ out.append(struct.pack('<i',len(RB)))
 for r in RB:out.append(t(r['n'])+t('')+struct.pack('<hBHB',r['b'],r['g'],r['mask'],r['s'])+v3(r['size'])+v3(r['p'])+v3(r['r'])+struct.pack('<5fB',*r['phys'],r['mode']))
 out.append(struct.pack('<i',len(JT)))
 for n,a,b,p,r,pl,ph,al_,ah,kp,ka in JT:out.append(t(n)+t('')+struct.pack('<Bhh',0,a,b)+b''.join(map(v3,(p,r,pl,ph,al_,ah,kp,ka))))
-(OUT/f'{NAME}.pmx').write_bytes(b''.join(out));Image.open(S/'mmd.png').convert('RGB').save(OUT/f'{TX}.png')
+(OUT/f'{NAME}.pmx').write_bytes(b''.join(out));Image.open(canon.look('look.png','mmd.png')).convert('RGB').save(OUT/f'{TX}.png')
 kinds=[k for k in('hair','light','stiff','hairs','coat','skirt') if any(c['kind']==k for c in chains)];json.dump(dict(faces=len(al),kinds=kinds,bones=NB),open(S/'mmd_facts.json','w'))
 print('verts',nV,'faces',len(al),'bones',NB,'morphs',len(MO),'bodies',len(RB),'joints',len(JT),'height',Vp[:,1].max().round(2),{n:pt(B[ix[n]]['h']).round(2).tolist() for n in('センター','上半身','頭','左足','左腕')},(OUT/f'{NAME}.pmx').stat().st_size)

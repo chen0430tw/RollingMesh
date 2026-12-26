@@ -3,7 +3,7 @@ import struct,io,os,re,numpy as np
 from pathlib import Path
 from PIL import Image
 NAME,FILE=os.environ['RMC_NAME'],os.environ['RMC_ID'];S=Path(os.environ['RMC_WORK']);OUT=Path(os.environ['RMC_OUT'])/(NAME+'VC');OUT.mkdir(parents=True,exist_ok=True)
-A=dict(np.load(S/'vc.npz'));J={n.replace('mixamorig:',''):p for n,p in zip(A['jn'],A['jp'])}
+A=dict(np.load(S/'vc.npz'));A.update(np.load(S/'look_vc.npz') if (S/'look_vc.npz').is_file() else {});J={n.replace('mixamorig:',''):p for n,p in zip(A['jn'],A['jp'])}
 VER=0x0C02FFFF;TEX=FILE.encode();hips=J['Hips']
 # ---- stock skeleton: names, ids, parents, axes (Z up, facing -Y, left +X, as our mesh)
 t=(Path(os.environ['RMC_REFS'])/'vcdata.ms').read_text(encoding='utf-8',errors='replace')
@@ -84,7 +84,7 @@ binm=struct.pack('<IIIII',0,1,nt*3,nt*3,0)+T.astype('<u4').tobytes()
 geo=ch(0xF,st(g)+ch(8,st(struct.pack('<Ii',1,-1))+mat)+ch(3,ch(0x50E,binm)+ch(0x116,skin)))
 at=ch(0x14,st(struct.pack('<4I',0,0,5,0))+ch(3,ch(0x1F,struct.pack('<II',0x116,1))))
 (OUT/(FILE+'.dff')).write_bytes(ch(0x10,st(struct.pack('<III',1,0,0))+ch(0xE,st(fs)+fe)+ch(0x1A,st(struct.pack('<I',1))+geo)+at+ch(3,b'')))
-im=Image.open(S/'vc.png').convert('RGB').resize((1024,1024),Image.LANCZOS);lv=[]
+im=Image.open(S/'look.png' if (S/'look.png').is_file() else S/'vc.png').convert('RGB').resize((1024,1024),Image.LANCZOS);lv=[]
 while True:
     x=im if min(im.size)>=4 else im.resize((4,4),Image.NEAREST);b=io.BytesIO();x.save(b,'DDS',pixel_format='DXT1');d=b.getvalue()[128:];lv.append(struct.pack('<I',len(d))+d)
     if im.size==(1,1):break

@@ -9,6 +9,7 @@
 // clang-format on
 #include "rme/platform/ControlGui.hpp"
 #include "CelCanvas.hpp"
+#include "CharacterExport.hpp"
 #include "rme/platform/Localization.hpp"
 #include "TimelineView.hpp"
 #include "rme/platform/WindowsIcon.hpp"
@@ -400,6 +401,7 @@ struct Window::Impl {
     }
   }
   ~Impl() {
+    characterExport.reset();
     if (IsWindow(owner))
       RemoveWindowSubclass(owner, closeOwner, reinterpret_cast<UINT_PTR>(this));
     if (suite && IsWindow(suite))
@@ -1029,6 +1031,26 @@ struct Window::Impl {
   bool anime = false, showTimeline = false, timelinePlaying = false;
   std::unique_ptr<TimelineView> timelineView;
   std::unique_ptr<CelCanvas> celCanvas;
+  std::unique_ptr<CharacterExport> characterExport;
+  // A GLB chosen in the asset list is what the window starts with.
+  void openCharacterExport() {
+    try {
+      if (!characterExport)
+        characterExport = std::make_unique<CharacterExport>(
+            suite ? suite : hwnd, [this](const std::wstring &line, bool failed) { feedback(utf8(line), failed); });
+      std::wstring model;
+      auto index = SendMessageW(item(3, AssetList), LB_GETCURSEL, 0, 0);
+      if (index >= 0 && size_t(index) < content.assets.size()) {
+        std::filesystem::path source = wide(content.assets[size_t(index)].source);
+        auto ext = source.extension().wstring();
+        if (!_wcsicmp(ext.c_str(), L".glb") || !_wcsicmp(ext.c_str(), L".gltf"))
+          model = std::filesystem::absolute(source).wstring();
+      }
+      characterExport->open(model);
+    } catch (const std::exception &e) {
+      feedback(e.what(), true);
+    }
+  }
   bool canvas2d = false; // the timeline is in hand-drawn 2D mode: the drawing desk replaces the 3D view
   std::vector<std::string> morphNames;
   int dragging = 0;
@@ -3464,6 +3486,8 @@ struct Window::Impl {
     }
     if (celCanvas)
       celCanvas->retranslate();
+    if (characterExport)
+      characterExport->retranslate();
     for (unsigned i = 0; i < panels.size(); ++i)
       layoutPanel(i);
     if (suite)
@@ -3921,6 +3945,7 @@ struct Window::Impl {
     AppendMenuW(file,MF_STRING,SaveProjectAs,tr(L"另存为…\tCtrl+Shift+S"));
     AppendMenuW(file,MF_SEPARATOR,0,nullptr);
     AppendMenuW(file,MF_STRING,MenuExport,tr(L"导出游戏…"));
+    AppendMenuW(file,MF_STRING,MenuCharacter,tr(L"导出角色…"));
     AppendMenuW(file,MF_STRING,RegisterProject,tr(L"关联 .rmeproj 扩展名"));
     AppendMenuW(file,MF_SEPARATOR,0,nullptr);
     AppendMenuW(file,MF_STRING,MenuExit,tr(L"退出"));
@@ -3986,6 +4011,7 @@ struct Window::Impl {
     if(id>=MenuLanguageFirst&&id<=MenuLanguageLast){language(Language(id-MenuLanguageFirst));applyLanguage();return;}
     if(id==MenuCelImport){if(!celCanvas||!canvas2d){feedback(utf8(tr(L"请先打开「2D 作画」模式")),true);return;}SendMessageW(celCanvas->hwnd(),WM_COMMAND,MAKEWPARAM(CvImport,BN_CLICKED),0);return;}
     if(id==MenuExport){select(7);return;}
+    if(id==MenuCharacter){openCharacterExport();return;}
     if(id==MenuSceneColorReset){queue({ActionType::SetBackground,-1});return;}
     if(id==MenuSceneColor||id==MenuFloorColor){pickScenery(id==MenuFloorColor);return;}
     if(id==MenuSceneImage||id==MenuFloorImage){pickSceneryImage(id==MenuFloorImage);return;}
@@ -4216,6 +4242,8 @@ Window::Window(void *owner, Options o, bool hidden)
 Window::~Window() = default;
 bool Window::message(void *p) {
   auto &m = *static_cast<MSG *>(p);
+  if (impl->characterExport && impl->characterExport->message(m))
+    return true;
   if (impl->hwnd && m.message == WM_KEYDOWN && m.wParam == VK_RETURN &&
       GetParent(m.hwnd) == impl->panels[10].hwnd) {
     auto id = unsigned(GetDlgCtrlID(m.hwnd));

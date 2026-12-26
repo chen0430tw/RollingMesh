@@ -1,5 +1,5 @@
 # The rig shared by MMD, VRChat and Live2D: standard Japanese bones, chains for hair and cloth, weights.
-# Run with exec(); set LITE=True first for fewer cloth bones.
+# Run with exec(); set LITE=True first for fewer cloth bones, SHAPED=True for the pointed chin (3D versions).
 import numpy as np,struct,json,os
 from pathlib import Path
 from PIL import Image
@@ -8,7 +8,7 @@ from scipy.sparse.csgraph import connected_components
 import canon,mmdface
 from canon import CFG,ALICE,NAME,to_std,to_real,real_z
 S=canon.WORK;K=10.8;LITE=globals().get('LITE',False);WD_=canon.WIDE
-A=canon.load_mesh('mmd');pos,nrm=A['pos'].astype(float),A['nrm'].astype(float);F=A['lv'][A['tri']].astype(int);nv=len(pos)
+A=canon.load_mesh('mmd',globals().get('SHAPED',False));pos,nrm=A['pos'].astype(float),A['nrm'].astype(float);F=A['lv'][A['tri']].astype(int);nv=len(pos)
 names=[str(n).replace('mixamorig:','') for n in A['names']];J={str(n).replace('mixamorig:',''):np.array(p,float) for n,p in zip(A['jn'],A['jp'])};W0=A['w'].astype(float);W0/=W0.sum(1,keepdims=True);JP={str(n).replace('mixamorig:',''):str(p).replace('mixamorig:','') for n,p in zip(A['jn'],A['jpar'])}
 tex=np.asarray(Image.open(S/'mmd.png').convert('RGB'))/255.;H,WD=tex.shape[:2];c=tex[((1-A['uv'][:,1])%1*(H-1)).astype(int),(A['uv'][:,0]%1*(WD-1)).astype(int)];col=np.zeros((nv,3));k=np.zeros(nv);np.add.at(col,A['lv'],c);np.add.at(k,A['lv'],1);col/=np.maximum(k,1)[:,None]
 posC=to_std(pos) # the same points in standard proportions, for every rule with fixed heights
@@ -138,3 +138,5 @@ for v,(k,w) in P2.items():
     low2=keep[ix['左足']]+keep[ix['右足']] # cloth never follows a thigh, only the pelvis
     W[v,ix['左足']]=W[v,ix['右足']]=0;W[v,ix['下半身']]+=low2*(1-k)
     for n,x in w.items():W[v,ix[n]]+=k*x
+if ALICE and globals().get('SHAPED'): # eyes and the skin round them follow the skull alone: the source ties their outer corners partly to the hair
+    e=(np.hypot((abs(posC[:,0])-.0692)/.0425,(posC[:,2]-1.615)/.04)<1.15)&(posC[:,1]<-.08)&((col[:,2]>.66)|(col[:,0]-col[:,2]<.10))&(W[:,ix['頭']]>.5);print('eye points held by the skull',e.sum());W[e]=0;W[e,ix['頭']]=1

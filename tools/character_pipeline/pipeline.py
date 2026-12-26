@@ -7,6 +7,7 @@ See docs/CHARACTER_PIPELINE.md.
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -23,6 +24,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 GENERIC = ("sa", "vc", "pes")
 DETAILED = ("mmd", "vrchat", "live2d")
+MARKS = "marks"  # not a product: only find the features of the face and draw them
 FOLDER = dict(sa="SA", vc="VC", pes="PES2021", mmd="MMD", vrchat="VRChat", live2d="Live2D")
 DEFAULT_TRIANGLES = dict(sa=12000, vc=8000, pes=24000, mmd=999999, vrc_pc=62000, vrc_quest=12600)
 
@@ -159,6 +161,11 @@ class Pipeline:
                         RMC_ID=self.id, RMC_DISPLAY=profile["display"],
                         RMC_PROFILE=json.dumps(profile, default=str, ensure_ascii=False), RMC_SA_REFERENCE=str(args.sa_reference), RMC_CUBISM_CORE=str(self.core or ""))
 
+    def report(self, *words):
+        """Lines for a program that shows the progress (RME Studio): @plan 41, @start sa, @done sa, @skip sa, @fail sa."""
+        if getattr(self.args, "progress", False):
+            print("@" + " ".join(str(w) for w in words), flush=True)
+
     # ---- running programs
     def call(self, log, command):
         run = subprocess.run([str(c) for c in command], env=self.env, cwd=self.work, stdout=subprocess.PIPE,
@@ -227,7 +234,7 @@ class Pipeline:
             own.append("高抬腿时，大腿可能从裙子前面稍微穿出来。")
         if kinds:
             own.append("头发或衣摆太飘或太硬，可以在 PMX Editor 里改对应关节（髪、コート、スカート）的弹簧数值。")
-        return dict(faces=f"{f['faces']:,}", moving=moving(kinds), notes=self.notes("mmd", *own).strip() or "- 没有发现。")
+        return dict(faces=f"{f['faces']:,}", texture=4096 if (self.work / "look.png").is_file() else 2048, moving=moving(kinds), notes=self.notes("mmd", *own).strip() or "- 没有发现。")
 
     def about_vrchat(self):
         f = self.facts("vrc/facts.json")
@@ -256,36 +263,51 @@ class Pipeline:
     def plan(self, targets):
         P, W, tri = self, self.work, self.profile["triangles"]
         meshes = {"sa": ["sa"], "vc": ["vc", "sa"], "pes": ["pes"], "mmd": ["mmd"],
-                  "vrchat": ["mmd", "vrc_pc", "vrc_quest"], "live2d": ["mmd"]}
-        for m in sorted({m for t in targets for m in meshes[t]}):
+                  "vrchat": ["mmd", "vrc_pc", "vrc_quest"], "live2d": ["mmd"], MARKS: ["mmd"]}
+        wanted = {m for t in targets for m in meshes[t]}
+        if self.profile.get("jaw") or self.profile.get("detail") == "alice":
+            wanted.add("mmd")  # the face is measured on the full mesh
+        for m in sorted(wanted):
             P.add(f"mesh_{m}", P.blend("generic/reduce.py", W / m, tri.get(m, DEFAULT_TRIANGLES[m])),
                   makes=[W / f"{m}.npz", W / f"{m}.png"], uses=["generic/reduce.py"])
+        solid = [m for m in ("sa", "vc", "pes", "mmd", "vrc_pc", "vrc_quest") if f"mesh_{m}" in P.stages]
+        P.styled = bool(set(targets) - {"live2d", MARKS}) and bool(self.profile.get("jaw") or self.profile.get("detail") == "alice")
+        look = ["look"] if P.styled else []
+        if P.styled or set(targets) & {*DETAILED, MARKS}:
+            P.add("face_photo", P.blend("detail/face_photo.py", W / "hi"), uses=["detail/face_photo.py"],
+                  makes=[W / "hi_face.png", W / "hi_wide.png", W / "hi_depth.npz"])
+            P.add("detect", P.detect, needs=["face_photo", "mesh_mmd"],
+                  makes=[W / "character.json", W / "hi_std.png", P.out / f"{P.name}-marks.png"],
+                  uses=["detail/detect.py", "detail/canon.py", "detail/standard_marks.json"])
+        if P.styled:  # pointed chin and, for the standard figure, the repainted texture
+            P.add("look", P.python("detail/look.py", *solid), needs=["detect", *(f"mesh_{m}" for m in solid)],
+                  makes=[W / f"look_{m}.npz" for m in solid if self.profile.get("jaw")]
+                  + [W / n for n in ("look.png", "hi_look.png") if self.profile.get("detail") == "alice"],
+                  uses=["detail/look.py", "detail/l2d_art.py", "detail/l2d_clean.py", "detail/canon.py", "detail/mmdface.py"])
+        elif set(targets) - {"live2d", MARKS} and not getattr(self.args, "plan", False):  # nothing of an earlier setting may stay
+            for f in W.glob("*look*"):
+                if f.name in ("look.png", "hi_look.png") or f.name.startswith("look_") and f.suffix == ".npz":
+                    f.unlink()
         last = {}
         for t in ("sa", "vc"):
             if t in targets:
                 made = [P.folder(t) / f"{P.id}.dff", P.folder(t) / f"{P.id}.txd"]
-                P.add(t, P.python(f"generic/{t}.py"), needs=[f"mesh_{t}"], makes=made,
+                P.add(t, P.python(f"generic/{t}.py"), needs=[f"mesh_{t}", *look], makes=made,
                       uses=[f"generic/{t}.py", "generic/dffread.py"])
                 P.add(f"check_{t}", P.python("generic/check_dff.py", P.folder(t).name), needs=[t, "mesh_sa"],
                       makes=[P.out / (P.folder(t).name + "-check.png")], check=check_dff,
                       uses=["generic/check_dff.py", "generic/dffread.py"])
                 last[t] = [f"check_{t}"]
         if "pes" in targets:
-            P.add("pes", P.python("generic/pes.py"), needs=["mesh_pes"], uses=["generic/pes.py", "generic/pesfmt.py"],
+            P.add("pes", P.python("generic/pes.py"), needs=["mesh_pes", *look], uses=["generic/pes.py", "generic/pesfmt.py"],
                   makes=[P.folder("pes") / f"livecpk/{P.name}PES2021/Asset/model/character/boots/k2180/#Win/boots.fpk"])
             P.add("check_pes", P.python("generic/check_pes.py"), needs=["pes"], check=check_pes,
                   makes=[P.out / (P.folder("pes").name + "-check.png")], uses=["generic/check_pes.py"])
             last["pes"] = ["check_pes"]
-        if set(targets) & set(DETAILED):
-            P.add("face_photo", P.blend("detail/face_photo.py", W / "hi"), uses=["detail/face_photo.py"],
-                  makes=[W / "hi_face.png", W / "hi_wide.png", W / "hi_depth.npz"])
-            P.add("detect", P.detect, needs=["face_photo", "mesh_mmd"],
-                  makes=[W / "character.json", W / "hi_std.png", P.out / f"{P.name}-marks.png"],
-                  uses=["detail/detect.py", "detail/canon.py", "detail/standard_marks.json"])
         face = ["detail/canon.py", "detail/rig.py", "detail/mmdface.py"]
         if "mmd" in targets:
             (W / "mmd_shots").mkdir(exist_ok=True)
-            P.add("mmd", P.python("detail/mmd.py"), needs=["mesh_mmd", "detect"], uses=[*face, "detail/mmd.py"],
+            P.add("mmd", P.python("detail/mmd.py"), needs=["mesh_mmd", "detect", *look], uses=[*face, "detail/mmd.py"],
                   makes=[P.folder("mmd") / f"{P.name}.pmx"])
             P.add("check_mmd", P.blend("detail/check_mmd.py", W / "mmd_shots/c_"), needs=["mmd"], check=check_mmd,
                   uses=["detail/check_mmd.py", "detail/pmxread.py"], makes=[W / "mmd_shots/c_f7.png"])
@@ -296,7 +318,7 @@ class Pipeline:
             assets, shots = P.folder("vrchat") / f"Assets/{P.name}", W / "vrc_shots"
             assets.mkdir(parents=True, exist_ok=True)
             shots.mkdir(exist_ok=True)
-            P.add("vrc", P.python("detail/vrc.py"), needs=["mesh_mmd", "mesh_vrc_pc", "mesh_vrc_quest", "detect"],
+            P.add("vrc", P.python("detail/vrc.py"), needs=["mesh_mmd", "mesh_vrc_pc", "mesh_vrc_quest", "detect", *look],
                   makes=[W / "vrc/vrc_pc.npz", W / "vrc/vrc_quest.npz"], uses=[*face, "detail/vrc.py"])
 
             def textures(log):
@@ -325,7 +347,7 @@ class Pipeline:
                 P.add(f"l2d_render_{part}", P.blend("detail/l2d_render.py", part), needs=["l2d_split"], makes=[L / made],
                       uses=["detail/l2d_render.py"])
             P.add("l2d_layers", P.python("detail/l2d_layers.py"), needs=["l2d_render_lo", "l2d_render_hi", "detect"],
-                  makes=[L / "layers.npz"], uses=["detail/l2d_layers.py", "detail/mmdface.py", "detail/canon.py"])
+                  makes=[L / "layers.npz"], uses=["detail/l2d_layers.py", "detail/l2d_clean.py", "detail/l2d_art.py", "detail/mmdface.py", "detail/canon.py"])
             P.add("l2d", P.python("detail/l2d_build.py"), needs=["l2d_layers"], uses=["detail/l2d_build.py", "detail/canon.py"],
                   makes=[model / f"{P.name}.moc3", model / f"{P.name}.model3.json"])
             P.add("l2d_psd", P.python("detail/l2d_psd.py"), needs=["l2d_layers"], uses=["detail/l2d_psd.py", "detail/canon.py"],
@@ -347,7 +369,7 @@ class Pipeline:
                 last["live2d"].append("check_l2d_core")
             else:
                 P.warnings.append("没有官方 Cubism Core 或 Node，Live2D 只用自带程序检查")
-        for t in targets:
+        for t in (t for t in targets if t != MARKS):
             uses = [f"templates/{n}" for n in {"pes": ("pes.md", "pes_setup.py")}.get(
                 t, (f"{t}.md",) if t in DETAILED else ())]
             P.add(f"pack_{t}", P.pack(t), needs=last[t], uses=uses, makes=[P.out / (P.folder(t).name + ".zip")])
@@ -356,7 +378,11 @@ class Pipeline:
     def key(self, stage):
         h = hashlib.sha256()
         s = self.source.stat()
-        h.update(json.dumps([str(self.source), s.st_size, s.st_mtime_ns, self.profile, str(self.blender)],
+        # meshes and pictures do not depend on what was corrected by hand: a new mark must not redo them
+        plain = stage.uses and all(u.startswith("generic/") or u == "detail/face_photo.py" for u in stage.uses)
+        profile = {k: v for k, v in self.profile.items() if not (plain and k in ("marks", "without", "jaw", "display")
+                                                                     or k in ("notes", "tested") and not stage.name.startswith("pack_"))}
+        h.update(json.dumps([str(self.source), s.st_size, s.st_mtime_ns, profile, str(self.blender)],
                             default=str, sort_keys=True).encode())
         for u in stage.uses:
             h.update((HERE / u).read_bytes())
@@ -388,12 +414,15 @@ class Pipeline:
         for d in ("stamps", "logs"):
             (self.work / d).mkdir(parents=True, exist_ok=True)
         waiting, running, failed, start = dict(self.stages), {}, {}, time.time()
+        self.report("plan", len(self.stages))
         with ThreadPoolExecutor(self.args.jobs) as pool:
             while waiting or running:
                 for name in [n for n, s in waiting.items() if any(x in failed for x in s.needs)]:
                     failed[name] = None
                     del waiting[name]
+                    self.report("fail", name)
                 for name in [n for n, s in waiting.items() if all(x in self.done for x in s.needs)]:
+                    self.report("start", name)
                     running[pool.submit(self.execute, waiting.pop(name))] = name
                 if not running:
                     continue
@@ -401,9 +430,11 @@ class Pipeline:
                     name = running.pop(f)
                     try:
                         self.done[name], seconds = f.result()
+                        self.report("skip" if seconds is None else "done", name)
                         print(f"  {'跳过' if seconds is None else '完成'} {name}" + (f"  {seconds:.1f} 秒" if seconds else ""), flush=True)
                     except Exception as e:
                         failed[name] = str(e)
+                        self.report("fail", name)
                         print(f"  失败 {name}\n{e}\n  日志：{self.work / 'logs' / (name + '.log')}", flush=True)
         print(f"用时 {time.time() - start:.0f} 秒")
         return failed
@@ -415,13 +446,14 @@ def main():
     a.add_argument("--source", type=Path, help="GLB 文件（Mixamo 骨骼名，一张颜色贴图）")
     a.add_argument("--name", help="英文名，用在文件夹和文件名里")
     a.add_argument("--display", help="说明文件里显示的名字")
-    a.add_argument("--targets", default="all", help="逗号分隔：" + ",".join(GENERIC + DETAILED) + "，或 all")
+    a.add_argument("--targets", default="all", help="逗号分隔：" + ",".join(GENERIC + DETAILED) + "，或 all；marks 只识别五官")
     a.add_argument("--out", type=Path, help="输出目录，默认 out/exports/characters/<名字>")
     a.add_argument("--refs", type=Path, default=REPO / "out/profiling/character_refs", help="参考骨架数据所在目录")
     a.add_argument("--sa-reference", type=Path, default=REPO / "vulkan/assets/GTA3IMG/ALI4.dff", help="San Andreas 原版人物 DFF")
     a.add_argument("--blender")
     a.add_argument("--jobs", type=int, default=3, help="同时运行的步骤数")
     a.add_argument("--force", action="store_true", help="全部重做")
+    a.add_argument("--progress", action="store_true", help="另外输出 @ 开头的进度行，给 RME Studio 用")
     a.add_argument("--plan", action="store_true", help="只列出步骤")
     args = a.parse_args()
     profile = {}
@@ -448,11 +480,14 @@ def main():
         raise Failed(f"找不到 GLB 文件：{source}")
     targets = list(GENERIC + DETAILED) if args.targets == "all" else list(dict.fromkeys(args.targets.split(",")))
     for t in targets:
-        if t not in GENERIC + DETAILED:
+        if t not in (*GENERIC, *DETAILED, MARKS):
             raise Failed(f"没有这个目标：{t}")
     for t, f in (("sa", args.sa_reference), ("vc", args.sa_reference), ("vc", args.refs / "vcdata.ms"), ("pes", args.refs / "pesbones.json")):
         if t in targets and not f.is_file():
             raise Failed(f"{t} 需要参考文件：{f}")
+    lacking = [n for n, m in (("numpy", "numpy"), ("scipy", "scipy"), ("pillow", "PIL")) if not importlib.util.find_spec(m)]
+    if lacking:
+        raise Failed(f"Python 缺少 {'、'.join(lacking)}，请运行：\"{sys.executable}\" -m pip install {' '.join(lacking)}")
     args.refs, args.sa_reference = args.refs.resolve(), args.sa_reference.resolve()
     args.out = args.out or REPO / "out/exports/characters" / profile["name"]
     p = Pipeline(args, profile)
@@ -467,7 +502,8 @@ def main():
     for w in p.warnings:
         print("注意：" + w)
     for t in targets:
-        print(f"  {'×' if 'pack_' + t in failed else '√'} {t}: {p.folder(t)}")
+        last, made = ("detect", p.out / f"{p.name}-marks.png") if t == MARKS else ("pack_" + t, p.folder(t))
+        print(f"  {'×' if last in failed else '√'} {t}: {made}")
     return 1 if failed else 0
 
 

@@ -31,8 +31,10 @@ def to_real(P):
 def real_z(z):return float(to_real(np.array([0.,z]))[1])
 WIDE=1. if ALICE or not CFG else 1/CFG['map']['body_x'] # shoulder width against the standard figure
 J_HEAD_Y=CFG.get('head_y',-.0521) # depth of the head joint
-def load_mesh(name): # a reduced mesh, brought to standard size
-    A=dict(np.load(WORK/f'{name}.npz',allow_pickle=True));s,x0,z0=CFG.get('scale',1.),CFG.get('x0',0.),CFG.get('z0',0.)
+def look(name,other): # the 3D versions' own picture, or the plain one
+    return WORK/name if (WORK/name).is_file() else WORK/other
+def load_mesh(name,shaped=False): # a reduced mesh, brought to standard size; shaped: with the pointed chin
+    A=dict(np.load(WORK/f'{name}.npz',allow_pickle=True));A.update(np.load(WORK/f'look_{name}.npz') if shaped and (WORK/f'look_{name}.npz').is_file() else {});s,x0,z0=CFG.get('scale',1.),CFG.get('x0',0.),CFG.get('z0',0.)
     if (s,x0,z0)!=(1.,0.,0.):
         for k in('pos','jp'):A[k]=(A[k].astype(float)-[x0,0,z0])*s
     return A

@@ -1,10 +1,13 @@
 # Live2D step 2: pixel layers, in standard proportions. Head parts at 4000 px/m, the rest at 2000 px/m.
-import os,numpy as np
+import json,os
+os.environ['OPENBLAS_NUM_THREADS']='1' # layers are painted in threads; parallel BLAS calls from them crash
+import numpy as np
 from pathlib import Path
 from PIL import Image,ImageDraw
 from scipy.ndimage import gaussian_filter,binary_dilation,binary_erosion,binary_closing,binary_opening,distance_transform_edt,label
 from scipy.interpolate import PchipInterpolator
-import canon,mmdface
+import canon,mmdface,l2d_clean
+if canon.ALICE:import l2d_art
 from canon import CFG,ALICE
 S=Path(os.environ['RMC_WORK'])/'l2d';HK,HX,HZ=4000,-.32,1.93;LK,LX,LZ=2000,-.75,1.93
 has=lambda n:(S/f'{n}.png').is_file()
@@ -130,6 +133,10 @@ for s,sg in(('R',-1),('L',1)): # the character's right eye is on screen left
 C,lum,hair,X,Y,wx,wz,A=full
 known|=(crease|nose)&~hair&(A>.98)&~ey
 known&=~(binary_dilation(brow,iterations=6)|binary_dilation(mouth,iterations=6))
+JAW=float(json.loads(os.environ.get('RMC_PROFILE') or '{}').get('jaw',0))
+if JAW: # a more pointed chin than the model's own ("jaw", 0..1): below the cheeks the outline runs down to a tip
+    w=FM.sum(1)/2;r=np.where(w>1)[0];tip=r[-1]+JAW*12;top=1455;u=(tip-np.arange(Hh))/(tip-top);g=PchipInterpolator([0,.012,.035,.13,.28,.475,.72,1],[0,.05,.105,.255,.44,.65,.855,1])(u.clip(0,1))*w[top]
+    w=np.where((u>=0)&(u<1),w*(1-JAW)+g*JAW,np.where(u<0,0,w));k=slice(top-60,top+60);w[k]=gaussian_filter(w,12)[k];FM=np.clip(w[:,None]-abs(X+.5-1280)+.5,0,1)*np.clip(w,0,1)[:,None]
 y0,y1,x0,x1=490,1850,800,1760;sub=(slice(y0,y1,2),slice(x0,x1,2));f=mmdface.fill(np.clip(C[sub],0,1),known[sub]);f=np.asarray(Image.fromarray((f.clip(0,1)*255).astype('u1')).resize((x1-x0,y1-y0),Image.BICUBIC)).astype(float)/255;sk=C.copy();km=np.clip(gaussian_filter(known.astype(float),2)*2-1,0,1)[y0:y1,x0:x1,None];sk[y0:y1,x0:x1]=C[y0:y1,x0:x1]*km+f*(1-km)
 edge=np.clip((FM-.5)*2,0,1);d=distance_transform_edt(FM>.5);ol=np.clip((5.5-d)/3,0,1)*np.clip((YY-1150)/200,0,1)*.55;sk=sk*(1-ol[...,None])+(np.array([.80,.52,.42]) if ALICE else canon.SKIN*[.81,.58,.50])*ol[...,None];put('face',np.dstack([sk.clip(0,1),FM]),HK,HX,HZ)
 P=mmdface.paint(Image.open(S/'../hi_std.png').convert('RGB'))
@@ -147,6 +154,8 @@ if not ALICE: # as wide as the model's own neck, whose ragged upper end is hidde
     t,k,x0,z0=OUT['torso'];x,z=grid(t,k,x0,z0);c=(canon.shadeless(t[...,:3],NECK)<.12)&(abs(x)>HW/2000-.0005)&(abs(x)<.12)&(z>1.466);t[...,3]*=~binary_dilation(c,iterations=2)
 a=np.zeros((260,360,4));yy,xx=np.mgrid[:260,:360];a[...,:3]=NECK;a[...,3]=np.clip(HW-abs(xx-180),0,1);OUT['neck']=(a,LK*1.0,-.09,1.585)
 a=np.zeros((180,220,4));yy,xx=np.mgrid[:180,:220];a[...,:3]=NECK;a[...,3]=np.clip((56-abs(xx-110))/4,0,1)*np.clip((174-yy)/10,0,1);OUT['neckfront']=(a,LK*1.0,-.055,1.560)
+l2d_clean.clean(OUT,grid,ALICE)
+if ALICE:l2d_art.redraw(OUT,grid,fu,fl,XL,XR,np.asarray(Image.open(S/'r_all.png'))[...,3]/255.,None)
 np.savez(S/'layers.npz',**{n:(v[0].clip(0,1)*255+.5).astype('u1') for n,v in OUT.items()},meta=np.array([(n,*v[1:]) for n,v in OUT.items()],dtype='U32'),up=up,lo=lo)
 print('layers',len(OUT),{n:v[0].shape[:2] for n,v in OUT.items()})
 if __name__=='__main__':

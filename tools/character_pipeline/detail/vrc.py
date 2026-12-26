@@ -1,9 +1,9 @@
 # VRChat arrays for PC and Quest: weights come from the full mesh (MMD build), patches become blend shapes
 import json,sys
 from pathlib import Path
-LITE=True;exec(compile((Path(__file__).parent/'rig.py').read_text(encoding='utf8'),'rig','exec'))
+LITE=SHAPED=True;exec(compile((Path(__file__).parent/'rig.py').read_text(encoding='utf8'),'rig','exec'))
 from scipy.spatial import cKDTree
-SC=.85;low=pos[:,2].min();ORG=np.array([0,-.06,low]);P0=pos;N0=nrm;face=Image.open(S/'hi_std.png').convert('RGB')
+SC=.85;low=pos[:,2].min();ORG=np.array([0,-.06,low]);P0=pos;N0=nrm;face=Image.open(canon.look('hi_look.png','hi_std.png')).convert('RGB')
 # ---- Unity names (Mixamo style maps to Humanoid by itself)
 U={'下半身':'Hips','上半身':'Spine','上半身2':'Spine1','首':'Neck','頭':'Head'}
 for s,j in(('Left','左'),('Right','右')):
@@ -37,7 +37,7 @@ assert abs(WU.sum(1)-1).max()<1e-6
 ncol=col;PT=mmdface.paint(face)
 for s,sg in(('L',1),('R',-1)): # opaque blush: painted over the real skin
     bx,im=PT['blush'+s];_,b,_=mmdface.skin(face,bx,(sg*.074,1.57),(1e-3,1e-3));b=b.convert('RGBA');b.alpha_composite(im);PT['blush'+s]=(bx,b)
-at,RG=mmdface.atlas({k:(b,i.convert('RGB').convert('RGBA')) for k,(b,i) in PT.items()});bg=Image.new('RGB',at.size,(253,230,214));bg.paste(at,(0,0),at.split()[3]);(S/'vrc').mkdir(exist_ok=True);NAME_B,NAME_F=f'{NAME}_Body.png',f'{NAME}_Face.png';bg.resize((1024,1024),Image.LANCZOS).save(S/'vrc'/NAME_F);Image.open(S/'mmd.png').convert('RGB').save(S/'vrc'/NAME_B)
+at,RG=mmdface.atlas({k:(b,i.convert('RGB').convert('RGBA')) for k,(b,i) in PT.items()});bg=Image.new('RGB',at.size,(253,230,214));bg.paste(at,(0,0),at.split()[3]);(S/'vrc').mkdir(exist_ok=True);NAME_B,NAME_F=f'{NAME}_Body.png',f'{NAME}_Face.png';bg.resize((1024,1024),Image.LANCZOS).save(S/'vrc'/NAME_F);Image.open(canon.look('look.png','mmd.png')).convert('RGB').save(S/'vrc'/NAME_B)
 ELL={};DEPTH=np.load(S/'hi_depth.npz')['y']
 for s,sg in(('L',1),('R',-1)):
     for k in('blink','smile'):ELL[k+s]=((sg*.0692,1.6150),(.0432,.0406),.012,.0002 if k=='smile' else 0)
@@ -59,7 +59,7 @@ def disc(f,k,seg,rings,extra):
     return to_real(np.stack([X,Y,Z],1)),np.stack([u,1-v],1),np.array(T),back
 VIS=dict(ff=('i',.55),th=('e',.55),dd=('i',.75),kk=('e',.6),ch=('i',1),ss=('i',.8),nn=('i',.45),rr=('o',.65),aa=('a',1),e=('e',1),ih=('i',1),oh=('o',1),ou=('u',1))
 def lod(name,seg,rings,extra):
-    D=canon.load_mesh(name);p,n=D['pos'].astype(float),D['nrm'].astype(float);tri=D['tri'];lv=D['lv'].astype(int);uv=D['uv']
+    D=canon.load_mesh(name,True);p,n=D['pos'].astype(float),D['nrm'].astype(float);tri=D['tri'];lv=D['lv'].astype(int);uv=D['uv']
     d,k=cKDTree(np.c_[P0,N0*.004]).query(np.c_[p,n*.004]);w=WU[k].copy();print(name,'transfer distance mm',(1000*d.max()).round(2))
     if name=='vrc_quest' and 'skirt' in parts: # no skirt bones: the skirt follows the thighs, blended in below the belt
         sk=np.zeros(nv,bool);sk[parts['skirt']]=True;m=np.where(sk[k])[0];o=k[m];b=sm(CUT-p[m,2],0,.10);leg=np.stack([W0[o,names.index(s+'UpLeg')] for s in('Left','Right')],1);t=np.minimum(leg.sum(1),1)*b*.8;leg/=np.maximum(leg.sum(1),1e-9)[:,None];w[m]=0;w[m,ui['LeftUpLeg']]=t*leg[:,0];w[m,ui['RightUpLeg']]=t*leg[:,1];w[m,ui['Hips']]=1-t

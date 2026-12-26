@@ -3,7 +3,7 @@
   "display": "爱丽丝",
   "source": "out/profiling/alice/source/Alice_Bedford_Rigged/Alice_Bedford_Rigged.glb",
   "detail": "alice",
+  "jaw": 0.85,
   "triangles": {"sa": 12000, "vc": 8000, "pes": 24000, "mmd": 999999, "vrc_pc": 62000, "vrc_quest": 12600},
-  "notes": {"mmd": ["袖子上的蓝色斑点是原模型贴图自带的。"], "live2d": ["上臂边缘的蓝色是原模型贴图自带的。"]},
   "tested": {"live2d": "已在 VTube Studio 1.35.10 里打开：贴图、头像、待机动作、眨眼和头发摆动正常，约 60 帧。摄像头面捕和点按钮切换表情还没有试过。"}
 }

@@ -5,7 +5,7 @@ from pathlib import Path
 from PIL import Image
 from dffread import read
 NAME,FILE=os.environ['RMC_NAME'],os.environ['RMC_ID'];R4=os.environ['RMC_SA_REFERENCE'];O=Path(os.environ['RMC_OUT'])/sys.argv[1]
-d=read(str(O/(FILE+'.dff')));tex=np.asarray(Image.open(Path(os.environ['RMC_WORK'])/'sa.png').convert('RGB').resize((1024,1024)))
+d=read(str(O/(FILE+'.dff')));tex=np.asarray(Image.open(next(f for f in(Path(os.environ['RMC_WORK'])/n for n in('look.png','sa.png')) if f.is_file())).convert('RGB').resize((1024,1024)))
 def signs(q):
     p=q['pos'][q['tri']];n=np.cross(p[:,1]-p[:,0],p[:,2]-p[:,0]);return ((n*q['nrm'][q['tri']].mean(1)).sum(1)>0).mean()
 print('winding agrees with normals: sample %.2f this %.2f'%(signs(read(R4)),signs(d)))

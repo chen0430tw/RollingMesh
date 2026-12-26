@@ -4,7 +4,7 @@ from pathlib import Path
 from PIL import Image
 from pesfmt import *
 NAME,FILE=os.environ['RMC_NAME'],os.environ['RMC_ID'];S=Path(os.environ['RMC_WORK']);OUT=Path(os.environ['RMC_OUT'])/(NAME+'PES2021');K='k2180';PID='00000'
-A=dict(np.load(S/'pes.npz',allow_pickle=True));PB=json.load(open(Path(os.environ['RMC_REFS'])/'pesbones.json'))
+A=dict(np.load(S/'pes.npz',allow_pickle=True));A.update(np.load(S/'look_pes.npz') if (S/'look_pes.npz').is_file() else {});PB=json.load(open(Path(os.environ['RMC_REFS'])/'pesbones.json'))
 sw=lambda p:np.stack([p[...,0],p[...,2],-p[...,1]],-1) # Blender -> Fox
 Q={k:np.array(v[1]).reshape(3,4)[:,3] for k,v in PB.items()}
 SC=1.03;short=lambda n:str(n).replace('mixamorig:','');J={short(n):sw(np.array(p,float))*SC for n,p in zip(A['jn'],A['jp'])}
@@ -67,7 +67,7 @@ def put(p,b):p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(b);print(p
 ch=OUT/f'livecpk/{NAME}PES2021/Asset/model/character'
 body=fmdl(P,N,TA,uv,q,o,F[:,::-1],used,Q,(FILE+'.dds',f'/Assets/pes16/model/character/boots/{K}/'),128|32,FILE)
 put(ch/f'boots/{K}/#Win/boots.fpk',fpk([('boots.fmdl',body),('boots.skl',skl(used,PB))]));put(ch/f'boots/{K}/#Win/boots.fpkd',fpk([],ord('d')))
-put(ch/f'boots/{K}/#windx11/{FILE}.ftex',ftex(Image.open(S/'pes.png').convert('RGB')))
+put(ch/f'boots/{K}/#windx11/{FILE}.ftex',ftex(Image.open(S/'look.png').convert('RGB').resize((2048,2048),Image.LANCZOS) if (S/'look.png').is_file() else Image.open(S/'pes.png').convert('RGB')))
 fd=ch/f'face/real/{PID}';put(fd/'#Win/face.fpk',fpk([('face_diff.bin',face_diff)]));put(fd/'#Win/face.fpkd',fpk([],ord('d')))
 put(fd/'sourceimages/#windx11/arm_bsm.ftex',ftex(Image.new('RGBA',(4,4),(0,0,0,0)),'DXT5'))
 z=np.zeros((3,3));z[:,1]=-1.6;one=lambda r:np.tile(r,(3,1))

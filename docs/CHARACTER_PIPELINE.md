@@ -18,6 +18,8 @@
 
 ## 用法
 
+不想用命令行，就在 RME Studio 里点「文件 → 导出角色…」，见 [STUDIO.md](STUDIO.md#导出角色)。
+
 ```powershell
 python tools/character_pipeline/pipeline.py --source D:\models\mira.glb --name Mira --display 米拉
 ```
@@ -30,7 +32,7 @@ python tools/character_pipeline/pipeline.py --profile alice
 
 ### 认错了怎么改
 
-看输出目录里的 `<名字>-marks.png`，识别到的位置都画在上面。不对的话，
+最方便的是在 Studio 的导出角色窗口里直接拖动标记。用命令行时，看输出目录里的 `<名字>-marks.png`，识别到的位置都画在上面。不对的话，
 写一个 json 配置，只填要改的项，再用 `--profile 路径.json` 运行，不用改脚本：
 
 ```json
@@ -45,12 +47,18 @@ python tools/character_pipeline/pipeline.py --profile alice
 
 - `eye` 是一只眼的内侧、外侧、下沿、上沿；`mouth`、`brow`、`chin` 是高度。数字照图上的刻度读。
 - `skin`、`hair` 是颜色，写成 0 到 1 的三个数；`cut` 是裙子或外套从腰部开始的高度，0 表示没有。
+- `jaw` 是下巴尖度，写在最外层，0 到 1。0（默认）照原模型，1 最尖。原模型脸太圆时用，六种格式都会改；原来的 GLB 不动。
+- Live2D 的图层会先清理：去掉贴图放大后的斑驳，保留线条（`detail/l2d_clean.py`，所有角色都做）。
+- 爱丽丝的 Live2D 另外按角色立绘重画（`detail/l2d_art.py`）：头发、眼睛、脸、蝴蝶结、衣领、领巾、皮带扣和裙摆花边是矢量线稿，其余衣服照贴图整理成清晰的色块再换成立绘的配色。形状都留在原来的位置，绑定和物理不变。这份画稿只适用于爱丽丝，别的角色只做清理。
+- 3D 格式由 `detail/look.py` 改：所有减面后的网格一起把下巴改尖；爱丽丝的贴图另外照立绘重画成 4096（眼睛、脸、头发、配色、星形胸针、皮带扣），GTA 用 1024，实况足球用 2048，MMD 用 4096，VRChat 放 4096 原图、由 Unity 导入设置缩到 2048（手机 1024）。别的角色的 3D 贴图不改。
 - `without` 里写 `coat` 或 `skirt`，表示不要当成会飘的外套或裙子。
 - 完全认不出时会停下并说明缺哪一项，这时看 `_work/marks_raw.png`（带刻度，没有标记）。
 
 - 默认输出到 `out/exports/characters/<名字>`（已被 git 忽略），`--out` 可以改。
-- `--targets sa,vc` 只做一部分；`--plan` 只列步骤，不运行。
+- `--targets sa,vc` 只做一部分；`--targets marks` 只识别五官；`--plan` 只列步骤，不运行。
 - 没有变化的步骤自动跳过，中途失败后重新运行会从失败处继续。`--force` 全部重做。
+- 改标记只会重做识别和它后面的步骤，减面和拍照不用重来。
+- `--progress` 另外输出 `@` 开头的进度行，给 Studio 用。
 - `--jobs` 是同时运行的步骤数，默认 3。电脑吃力就改成 1。
 - 每一步的日志在输出目录的 `_work/logs`。某个目标失败不影响其他目标。
 
