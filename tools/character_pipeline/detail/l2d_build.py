@@ -218,8 +218,8 @@ b.pad();b.b[64:64+4*len(off)]=struct.pack(f'<{len(off)}I',*off);(OUT/f'{NAME}.mo
 print('meshes',nM,'verts',sum(len(m['uv']) for m in meshes),'max mesh',max(len(m['uv']) for m in meshes),'tris',sum(len(m['tri']) for m in meshes),'keyforms',len(mk),'pages',len(pages),'moc bytes',len(b.b),'sections',len(sec))
 # ---- json
 J=lambda n,o:(OUT/n).write_text(json.dumps(o,ensure_ascii=False,indent=1),encoding='utf8')
-ex=dict(笑=dict(ParamEyeLOpen=(0,'Multiply'),ParamEyeROpen=(0,'Multiply'),ParamEyeLSmile=1,ParamEyeRSmile=1,ParamMouthForm=1,ParamMouthOpenY=.85),生气=dict(ParamBrowLForm=-1,ParamBrowRForm=-1,ParamBrowLY=-.5,ParamBrowRY=-.5,ParamMouthForm=-1),困扰=dict(ParamBrowLForm=1,ParamBrowRForm=1,ParamMouthForm=-.6),害羞=dict(ParamCheek=1,ParamBrowLForm=.7,ParamBrowRForm=.7),惊讶=dict(ParamBrowLY=1,ParamBrowRY=1,ParamMouthOpenY=.6,ParamMouthForm=-.5),眨眼=dict(ParamEyeLOpen=(0,'Multiply'),ParamEyeLSmile=1,ParamMouthForm=.8))
-EN=dict(笑='smile',生气='angry',困扰='troubled',害羞='shy',惊讶='surprised',眨眼='wink')
+ex=dict(笑=dict(ParamEyeLOpen=(0,'Multiply'),ParamEyeROpen=(0,'Multiply'),ParamEyeLSmile=1,ParamEyeRSmile=1,ParamMouthForm=1,ParamMouthOpenY=.85),生气=dict(ParamBrowLForm=-1,ParamBrowRForm=-1,ParamBrowLY=-.5,ParamBrowRY=-.5,ParamMouthForm=-1),困扰=dict(ParamBrowLForm=1,ParamBrowRForm=1,ParamMouthForm=-.6),害羞=dict(ParamCheek=1,ParamBrowLForm=.7,ParamBrowRForm=.7),惊讶=dict(ParamBrowLY=1,ParamBrowRY=1,ParamMouthOpenY=.6,ParamMouthForm=-.5),眨眼=dict(ParamEyeLOpen=(0,'Multiply'),ParamEyeLSmile=1,ParamMouthForm=.8),睁眼笑=dict(ParamEyeLSmile=1,ParamEyeRSmile=1,ParamMouthForm=1,ParamMouthOpenY=.85))
+EN=dict(笑='smile',生气='angry',困扰='troubled',害羞='shy',惊讶='surprised',眨眼='wink',睁眼笑='smile_open')
 for n,d in ex.items():J(f'expressions/{EN[n]}.exp3.json',dict(Type='Live2D Expression',FadeInTime=.25,FadeOutTime=.25,Parameters=[dict(Id=k,Value=v[0] if isinstance(v,tuple) else v,Blend=v[1] if isinstance(v,tuple) else 'Add') for k,v in d.items()]))
 def motion(f,dur,cv,loop):
     C=[];sg=pt=0
