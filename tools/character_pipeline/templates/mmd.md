@@ -1,7 +1,7 @@
 # {display} · MMD 模型（PMX 2.0）
 
 用 MikuMikuDance 打开 `{name}.pmx`。两张 PNG 贴图要和它放在同一个文件夹。
-请用支持 PMX 的版本（MMD 9 系列）。**没有在 MMD 本体里试过。**
+请用支持 PMX 的版本（MMD 9 系列）。{tested}
 
 - {faces} 个面，{texture} 贴图，身高约 20 个 MMD 单位
 - 标准日文骨骼名：センター、グルーブ、上半身2、捩骨、手指、腿和脚尖 IK，可以套用一般的 VMD 动作

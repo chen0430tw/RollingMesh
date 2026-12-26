@@ -65,6 +65,10 @@ def solve(m,rot={},mov={}): # rot/mov by bone name -> world rotation and head po
             if np.linalg.norm(H[tg]-H[i])<1e-3:break
         for q in range(i):
             fk(q) if q>min(ch) else None
+    for i,b in enumerate(B): # bones that turn with another one, after the IK
+        if b['fl']&0x100:
+            q=Q[b['give'][0]];t=np.arccos(np.clip((np.trace(q)-1)/2,-1,1));a=np.array([q[2,1]-q[1,2],q[0,2]-q[2,0],q[1,0]-q[0,1]]);l=np.linalg.norm(a);Q[i]=Q[i]@axr(a/l,t*b['give'][1]) if l>1e-9 else Q[i]
+    for i in range(n) if any(b['fl']&0x100 for b in B) else ():fk(i)
     return np.array(G),np.array(H)
 def skin(m,G,H,P=None):
     P=m['P'] if P is None else P;h=np.array([b['h'] for b in m['bone']]);T=H-np.einsum('bij,bj->bi',G,h);i,w=m['BI'],m['BW'];return np.einsum('vk,vkij,vj->vi',w,G[i],P)+np.einsum('vk,vkj->vj',w,T[i]),np.einsum('vk,vkij,vj->vi',w,G[i],m['N'])

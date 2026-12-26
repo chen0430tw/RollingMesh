@@ -104,15 +104,14 @@ def eyes(OUT,fu,fl,XL,XR,grid):
         pu=step((1-np.hypot(ex/.27,(ey-.02)/.32))*RX*.8,1.6)[...,None];c=c*(1-pu*.88)+rgb(.04,.17,.24)*pu*.88;gl=np.exp(-(ex/.42)**2-((ey-.66)/.17)**2)[...,None]*.75;c=c*(1-gl)+rgb(.80,1,.90)*gl
         for dx,dy,b in((-.52,.40,.055),(.55,.33,.05),(.30,.62,.045),(-.28,.76,.035)):f=step((1-np.hypot((ex-dx)/b,(ey-dy)/b))*3,1)[...,None];c=c*(1-f*.8)+f*.8*rgb(.92,1,.97)
         rim=np.clip((r-.885)/.045,0,1)[...,None];c=c*(1-rim)+(rgb(.07,.12,.19)*(1-t[...,None]*.35)+rgb(.02,.20,.24)*t[...,None]*.35)*rim;al=np.clip((1-r)*RX*3+.5,0,1);v=np.dstack([c,al]).reshape(h,3,w,3,4).mean((1,3));OUT['iris'+s]=(v,k,x0,z0)
-        a,k,x0,z0=OUT['brow'+s];a[...,:3]=rgb(.40,.24,.13)
+        a,k,x0,z0=OUT['brow'+s];a[...,:3]=rgb(.60,.43,.28)
 def face(OUT,hair,fu,XL,XR,grid):
     a,k,x0,z0=OUT['face'];X,Z=grid(a,k,x0,z0);al=a[...,3];Y=(1.93-Z)*4000-300;D=X*4000;ax=abs(D);c=np.broadcast_to(SKIN,a.shape[:2]+(3,)).copy()
     g=np.exp(-((ax-300)/150)**2-((Y-1140)/88)**2)[...,None]*.50;c=c*(1-g)+BLUSH*g;g=np.clip((Y-1330)/260,0,1)[...,None]*.12;c=c*(1-g)+SKSH*g
     i0,j0=round((1.93-z0)*4000),round((x0+.32)*4000);sh=np.zeros(hair.shape);sh[26:]=hair[:-26];sh=gaussian_filter(sh,1.2)[i0:i0+a.shape[0],j0:j0+a.shape[1]][...,None]*.95;c=c*(1-sh)+SKSH*sh # the hair's shadow
-    for sg in(1,-1): # hatched blush, fold over the eye
+    for sg in(1,-1): # hatched blush
         for j in range(5):
             u=(sg*D-(238+j*22))+(Y-1135)*.45;b=(np.clip(1.6-abs(u),0,1)*np.clip((30-abs(Y-1135-j%2*7))/16,0,1)*.38)[...,None];c=c*(1-b)+rgb(.93,.58,.50)*b
-        m=-X*-sg;u=np.clip((m-XL)/(XR-XL),0,1);w=.0010*np.sin(np.pi*np.clip((u-.12)/.76,0,1));b=(np.clip((w-abs(Z-fu(np.clip(m,XL,XR))-.0093))*4000+.4,0,1)*(w>1e-5)*.75)[...,None];c=c*(1-b)+rgb(.70,.42,.33)*b
     b=np.clip((1-np.hypot((D+3)/5,(Y-1132)/8))*5,0,1)[...,None];c=c*(1-b)+rgb(.45,.26,.22)*b;b=(np.clip(1-np.hypot((D+14)/13,(Y-1112)/17),0,1)**.6)[...,None]*.9;c=c*(1-b)+b
     d=distance_transform_edt(np.pad(al>.5,1))[1:-1,1:-1];w=(np.clip((4.6-d)/1.6,0,1)*np.clip((Y-1000)/160,0,1)*.9)[...,None];c=c*(1-w)+rgb(.62,.31,.24)*w;OUT['face']=(np.dstack([c,al]),k,x0,z0)
 # ---- clothes: colours of the texture and what they become
@@ -216,6 +215,11 @@ def lapels(OUT,grid): # smears of shirt and lining on the shoulders become coat;
     w=m&(abs(X)<.042)&(Z>1.478);skin=w&(c[...,0]-c[...,2]>.10)&(l>.55);bad=binary_dilation(w&(l<.55),iterations=5)&w
     if (skin&~bad).any():a[...,:3]=l2d_clean.refill(a[...,:3],bad,skin&~bad)
     OUT['torso']=(a,k,x,z)
+def inside(OUT): # the open mouth in (u,v) space: a strip of teeth, dark corners, tongue; and the fold over the eye, a thin stroke
+    a,k,x,z=OUT['mouthin'];v=np.mgrid[:160,:200];y,q=v[0]/160,(v[1]-100)/100;s=lambda v:(lambda t:t*t*(3-2*t))(np.clip(v,0,1))[...,None]
+    e=s((1.06-abs(q))/.34);c=rgb(.62,.26,.27)*(1-e)+rgb(.88,.47,.45)*e;t=s((1-np.hypot(q/.74,(y-1.10)/.66))*5);c=c*(1-t)+rgb(.965,.60,.57)*t
+    sh=s(1-(y-.22)/.16)*.35;c=c*(1-sh)+rgb(.70,.30,.31)*sh;w=step((.235-.05*q*q-y)*160,3)[...,None];OUT['mouthin']=(np.dstack([c*(1-w)+rgb(1,.985,.975)*w,np.ones((160,200))]),k,x,z)
+    y,x=np.mgrid[:24,:240];b=np.clip(8*np.sin(np.pi*x/239)**.8-abs(y-11.5)+.5,0,1);OUT['fold']=(np.dstack([np.broadcast_to(rgb(.80,.52,.43),b.shape+(3,)),b*.8]),k,0,0)
 def redraw(OUT,grid,fu,fl,XL,XR,whole,neck):
     whole=distance_transform_edt(np.pad(whole>.5,1))[1:-1,1:-1];clothes(OUT,grid,whole);lapels(OUT,grid);collar(OUT);fittings(OUT)
     with ThreadPoolExecutor(4) as pool:c,b,t,o=[f.result() for f in[pool.submit(g) for g in(cap,bangs,tail,ribbon)]]
@@ -223,7 +227,7 @@ def redraw(OUT,grid,fu,fl,XL,XR,whole,neck):
     a,k,x,z=o;OUT['ribbonL']=crop(a,k,x,z);OUT['ribbonR']=crop(a[:,::-1],k,-x-a.shape[1]/k,z);a,k,x,z=t;OUT['tailL']=crop(a,k,x,z);OUT['tailR']=crop(a[:,::-1],k,-x-a.shape[1]/k,z)
     OUT['ahoge']=(ahoge(*OUT['ahoge']),*OUT['ahoge'][1:]);OUT['headback']=(headback(*OUT['headback']),*OUT['headback'][1:])
     eyes(OUT,fu,fl,XL,XR,grid);face(OUT,hair[...,3],fu,XL,XR,grid)
-    a,k,x,z=OUT['mouthin'];v=np.mgrid[:160,:200];y,q=v[0]/160,(v[1]-100)/100;t=step((1-np.hypot(q/.78,(y-1.05)/.55))*30,2)[...,None];m=rgb(.90,.50,.52)*(1-t)+rgb(1,.79,.76)*t;w=step((.115-y)*160,2)[...,None];OUT['mouthin']=(np.dstack([m*(1-w)+rgb(1,.99,.98)*w,np.ones((160,200))]),k,x,z)
+    inside(OUT)
     a=OUT['lip'][0];a[...,:3]=rgb(.42,.19,.17)
     for n in('neck','neckfront'):OUT[n][0][...,:3]=rgb(.965,.745,.70)
     return OUT
