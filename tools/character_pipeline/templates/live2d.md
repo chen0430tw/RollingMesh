@@ -2,12 +2,12 @@
 
 ## 文件
 
-- `{name}/`：可直接加载的模型，入口是 `{name}.model3.json`（moc3 为 Cubism 4.0 格式，{textures} 张 4096 贴图，物理、6 个表情、3 个动作）
+- `{name}/`：可直接加载的模型，入口是 `{name}.model3.json`（moc3 为 Cubism 4.0 格式，{textures} 张 4096 贴图，物理、7 个表情、3 个动作）
 - `{name}_layers.psd`：分好的图层（4500×5880），想在 Cubism Editor 里重新绑定或改画时用它
 
 ## 怎么用
 
-- **VTube Studio**：把整个 `{name}` 文件夹复制到 `VTube Studio_Data/StreamingAssets/Live2DModels/`，再在软件里选 {name}。头像、面捕参数、待机动作和 8 个表情/动作按钮（画面右侧的淡色圆点）都已配好，不用再点“自动配置”。没有设键盘快捷键，需要的话在快捷键页面自己录。
+- **VTube Studio**：把整个 `{name}` 文件夹复制到 `VTube Studio_Data/StreamingAssets/Live2DModels/`，再在软件里选 {name}。头像、面捕参数、待机动作和 8 个表情/动作按钮（画面右侧的淡色圆点）都已配好，不用再点“自动配置”。“歪头”动作在快捷键列表里，因为屏幕按钮最多 8 个，没有给它分配。没有设键盘快捷键，需要的话在快捷键页面自己录。
 - **Cubism Viewer**：把 `{name}.model3.json` 拖进去。
 - **自己的程序**：用 Cubism SDK 4.0 或更新的版本加载 `{name}.model3.json`。
 
@@ -19,7 +19,7 @@
 - 双臂小幅摆动
 - 物理摆动：{moving}
 
-表情：笑、生气、困扰、害羞、惊讶、眨眼。动作：待机（循环）、歪头眨眼、点头。
+表情：笑（眯眼）、睁眼笑、生气、困扰、害羞、惊讶、眨眼。动作：待机（循环）、歪头眨眼、点头。
 
 ## 限制
 
