@@ -144,6 +144,11 @@ for s in 'LR':bx,i=P['blush'+s];a=np.asarray(i.resize((round((bx[1]-bx[0])*HK),r
 # mouth: inside drawn in (u,v) space, lips as strokes
 i=Image.new('RGB',(400,320),(150,50,56));D=ImageDraw.Draw(i);D.ellipse((70,170,330,430),fill=(232,122,120));D.rectangle((0,0,400,44),fill=(253,249,245));a=np.asarray(i.resize((200,160),Image.LANCZOS)).astype(float)/255;OUT['mouthin']=(np.dstack([a,np.ones(a.shape[:2])]),HK,0,0)
 y,x=np.mgrid[:24,:240];t=np.minimum(x,239-x)/239.;a=np.clip((9*np.clip(t*9+.35,0,1)-abs(y-11.5))+.5,0,1);OUT['lip']=(np.dstack([np.broadcast_to([.42,.20,.17],a.shape+(3,)),a]),HK,0,0)
+# the shut eye: a broad stroke, .070 x .022 m, from the outer corner (left) to the inner one; the model bends it
+y,x=np.mgrid[:264,:840];t=x/839.;v=(131.5-y)/12000;w=np.interp(t,[0,.035,.08,.16,.3,.5,.7,.88,.97,1],[.0003,.0024,.0038,.0043,.0046,.0047,.0041,.0025,.0009,.0002]);d=w-abs(v-.0009*np.clip(1-t/.09,0,1))
+for u0,u1,v0,v1,b in((.20,.085,.0030,.0088,.0022),(.075,.10,-.0066,-.0020,-.0016),(.90,.985,.0008,.0050,.0011)):k=np.clip((v-v0)/(v1-v0),0,1);k=k if b>0 else 1-k;d=np.maximum(d,np.where((v>v0)&(v<v1),(abs(b)*(1-k)-abs(t-(u0+(u1-u0)*k if b>0 else u1+(u0-u1)*k))*.070*.7),-1)) # single lashes
+a=np.clip(d*12000/2+.5,0,1);e=np.clip(1-d/.0016,0,1)*np.clip(abs(t-.5)*2.6-.3,.15,1);c=np.array([.17,.165,.215])*(1-e[...,None]*.6)+np.array([.38,.21,.20])*e[...,None]*.6
+a,c=[q.reshape(132,2,420,2,-1).mean((1,3)) for q in(a[...,None],c)];OUT['lidline']=(np.dstack([c,a]),HK,0,0)
 # neck: closed up behind the chin
 NECK=np.array([.975,.735,.655])
 if not ALICE:

@@ -120,24 +120,41 @@ mesh('face','脸',500,[AX,AY],HD(),cell=.028,depthf=yface)
 for s in 'LR':mesh('blush'+s,'脸',510,[K2('ParamCheek'),AX,AY],lambda p,y,c,ax,ay:turn(p,y,ax,ay),full=(4,3),depthf=yface,opa=lambda c,ax,ay:float(c))
 up,lo=D['up'],D['lo'];fu,fl=PchipInterpolator(*up.T),PchipInterpolator(*lo.T);XL,XR=up[0,0],up[-1,0]
 def closed(m,smile): # m on the screen-left eye
-    t=np.clip((m+.1015)/(.064),0,1);a,b,c=((1.6005,1.6300,1.6010) if smile else (1.6050,1.5890,1.6075));mid=2*b-(a+c)/2;return (1-t)**2*a+2*t*(1-t)*mid+t*t*c
+    t=np.clip((m+.1035)/.070,0,1);a,b,c=((1.6000,1.6132,1.5972) if smile else (1.6050,1.5890,1.6075));return a+(c-a)*t+(b-(a+c)/2)*(1-(2*t-1)**2)
+SHUT=.05
+# the smiling open eye: the upper lid comes down a little, the lower one is pushed up flat
+_m=[-.105,-.0975,-.0900,-.0817,-.070,-.0583,-.0483,-.0408,-.035];us=PchipInterpolator(_m,[1.6085,1.6130,1.6202,1.6265,1.6305,1.6305,1.6275,1.6215,1.6130]);ls=PchipInterpolator(_m,[1.6080,1.6030,1.5975,1.5935,1.5922,1.5924,1.5934,1.5968,1.6110])
+def smiling(m,z,s): # heights of the open eye -> heights of the smiling one
+    U,L=fu(m),fl(m);t=np.clip((z-L)/np.maximum(U-L,1e-4),0,1);return z+s*(t*(us(m)-U)+(1-t)*(ls(m)-L))
 def lids(p,sg,part,o,sml):
     m=np.clip(-p[:,0]*sg,XL+1e-5,XR-1e-5);U,L=fu(m),fl(m);C=closed(m,sml);z=p[:,1]
     if part=='white':
-        if o:return np.c_[p[:,0],np.maximum(z,L+(U-L)*.16*sml)]
-        return np.c_[p[:,0],C+(z-U)*.02]
-    if o:return p
-    d=z-U;return np.c_[p[:,0],C+np.where(d>0,d*.55,d*.22)]
+        if o:return np.c_[p[:,0],smiling(m,z,sml)]
+        return np.c_[p[:,0],C]
+    if o:return np.c_[p[:,0],smiling(m,z,sml)]
+    d=z-U;return np.c_[p[:,0],C+np.where(d>0,d*.55,np.maximum(d*.35,-.0028))]
 for s,sg in(('L',1),('R',-1)):
-    e=[K2(f'ParamEye{s}Open'),K2(f'ParamEye{s}Smile'),AX,AY]
-    for part,od,fu_ in(('white',520,(12,8)),('lash',540,(16,7))):mesh(part+s,'眼睛',od,e,lambda p,y,o,sml,ax,ay,part=part,sg=sg:turn(lids(p,sg,part,o,sml),y,ax,ay),full=fu_,depthf=yface)
+    sm_=K2(f'ParamEye{s}Smile');mesh('white'+s,'眼睛',520,[K2(f'ParamEye{s}Open'),sm_,AX,AY],lambda p,y,o,sml,ax,ay,sg=sg:turn(lids(p,sg,'white',o,sml),y,ax,ay),full=(12,8),depthf=yface)
+    # the last bit of closing swaps the squashed lashes for one clean stroke
+    e=[(f'ParamEye{s}Open',(0,SHUT,1)),sm_,AX,AY];mesh('lash'+s,'眼睛',540,e,lambda p,y,o,sml,ax,ay,sg=sg:turn(lids(p,sg,'lash',0,sml)*(1-o)+lids(p,sg,'lash',1,sml)*o,y,ax,ay),full=(16,7),depthf=yface,opa=lambda o,sml,ax,ay:float(o>0))
+    U,V=[a.ravel() for a in np.meshgrid(np.linspace(0,1,17),np.linspace(0,1,3))]
+    def shut(p,y,o,sml,ax,ay,sg=sg,U=U,V=V):
+        m=-.1035+.070*U;C=closed(m,sml);h=np.clip(m,XL,XR);C=C+(smiling(h,fu(h),sml)-C)*min(o,SHUT);d=np.gradient(C.reshape(3,-1),axis=1).ravel()/(.070/16);n=np.c_[-d,np.ones(len(d))]/np.hypot(d,1)[:,None];q=np.c_[m,C]+n*((.5-V)*.022*(.72+.28*sml))[:,None];q[:,0]*=-sg;return turn(q,yface(q),ax,ay)
+    mesh('lidline'+s,'眼睛',541,e,shut,full=(16,2),tex='lidline',opa=lambda o,sml,ax,ay:float(o==0))
+    def fold(p,y,o,sml,ax,ay,sg=sg,U=U,V=V):
+        a,b=(.20+.10*(1-o),.86);m=XL+(XR-XL)*(a+(b-a)*U);z=smiling(m,fu(m),sml)+.0088 if o else closed(m,sml)+.0118;q=np.c_[-sg*m,z+(.5-V)*.0026];return turn(q,yface(q),ax,ay)
+    def under(p,y,o,sml,ax,ay,sg=sg,U=U,V=V):m=XL+(XR-XL)*(.26+.66*U);z=smiling(m,fl(m),1)*o+closed(m,1)*(1-o);q=np.c_[-sg*m,z+(.5-V)*.0021];return turn(q,yface(q),ax,ay)
+    mesh('under_'+s,'眼睛',539,e,under,full=(16,2),tex='lip',opa=lambda o,sml,ax,ay:float(o>0)*sml*.85)
+    mesh('fold'+s,'眼睛',538,[K2(f'ParamEye{s}Open'),sm_,AX,AY],fold,full=(16,2),tex='fold')
     for part,od,g in(('iris',530,1.),('shine',535,.65)):mesh(part+s,'眼睛',od,[K3('ParamEyeBallX'),K3('ParamEyeBallY'),AX,AY],lambda p,y,bx,by,ax,ay,g=g:turn(p+[bx*.0125*g,by*.0085*g],y,ax,ay),full=(4,4),depthf=yface,mask=('white'+s,))
-    mesh('brow'+s,'眉毛',560,[K3(f'ParamBrow{s}Y'),K3(f'ParamBrow{s}Form'),AX,AY],lambda p,y,by,f,ax,ay:turn(p+np.c_[0*y,by*.009+f*np.interp(abs(p[:,0]),[.03,.083],[.0085,-.0065])],y,ax,ay),full=(10,2),depthf=yface)
+    mesh('brow'+s,'眉毛',560,[K3(f'ParamBrow{s}Y'),K3(f'ParamBrow{s}Form'),sm_,AX,AY],lambda p,y,by,f,sml,ax,ay:turn(p+np.c_[0*y,by*.009+f*np.interp(abs(p[:,0]),[.03,.083],[.0085,-.0065])+sml*np.interp(abs(p[:,0]),[.03,.055,.083],[.0060,.0035,-.0010])],y,ax,ay),full=(10,2),depthf=yface)
 # mouth: (u,v) grids following the lip curves
 def lips(u,op,f):
-    k=np.clip(1-(2*u-1)**2,0,1);w=.0225*(1-.22*op)*(1+.10*f);x=(2*u-1)*w;z0=1.5315+(2*u-1)**2*(.0025+.0080*f)-(.0026*f);return x,z0+op*.0035*k**.8,z0-op*(.0215+.003*f)*k**.62
+    k=np.clip(1-(2*u-1)**2,0,1);w=.0225*(1-.22*op)*(1+.10*f);x=(2*u-1)*w;z0=1.5315+(2*u-1)**2*(.0025+.0080*f)-(.0026*f)
+    if f>0 and op>0:return (2*u-1)*.0272,1.5398+.0042*k,1.5398-.0210*k**.58 # an open smile: wide, the upper lip nearly flat
+    return x,z0+op*.0035*k**.8,z0-op*(.0215+.003*f)*k**.62
 def mouth(p,y,op,f,ax,ay,kind,U,V):
-    x,a,b=lips(U,op,f);z={'in':a*(1-V)+b*V,'up':a+(.5-V)*.0030,'dn':b+(.5-V)*.0030}[kind];q=np.c_[x,z];return turn(q,yface(q),ax,ay)
+    x,a,b=lips(U,op,f);z={'in':a*(1-V)+b*V,'up':a+(.5-V)*(.0030-.0008*op),'dn':b+(.5-V)*(.0030-.0008*op)}[kind];q=np.c_[x,z];return turn(q,yface(q),ax,ay)
 md=[K2('ParamMouthOpenY'),K3('ParamMouthForm'),AX,AY]
 for kind,tx,od,fu_ in(('in','mouthin',545,(12,5)),('up','lip',547,(14,2)),('dn','lip',546,(14,2))):
     U,V=[a.ravel() for a in np.meshgrid(np.linspace(0,1,fu_[0]+1),np.linspace(0,1,fu_[1]+1))]
@@ -201,7 +218,7 @@ b.pad();b.b[64:64+4*len(off)]=struct.pack(f'<{len(off)}I',*off);(OUT/f'{NAME}.mo
 print('meshes',nM,'verts',sum(len(m['uv']) for m in meshes),'max mesh',max(len(m['uv']) for m in meshes),'tris',sum(len(m['tri']) for m in meshes),'keyforms',len(mk),'pages',len(pages),'moc bytes',len(b.b),'sections',len(sec))
 # ---- json
 J=lambda n,o:(OUT/n).write_text(json.dumps(o,ensure_ascii=False,indent=1),encoding='utf8')
-ex=dict(笑=dict(ParamEyeLOpen=(0,'Multiply'),ParamEyeROpen=(0,'Multiply'),ParamEyeLSmile=1,ParamEyeRSmile=1,ParamMouthForm=1),生气=dict(ParamBrowLForm=-1,ParamBrowRForm=-1,ParamBrowLY=-.5,ParamBrowRY=-.5,ParamMouthForm=-1),困扰=dict(ParamBrowLForm=1,ParamBrowRForm=1,ParamMouthForm=-.6),害羞=dict(ParamCheek=1,ParamBrowLForm=.7,ParamBrowRForm=.7),惊讶=dict(ParamBrowLY=1,ParamBrowRY=1,ParamMouthOpenY=.6,ParamMouthForm=-.5),眨眼=dict(ParamEyeLOpen=(0,'Multiply'),ParamEyeLSmile=1,ParamMouthForm=.8))
+ex=dict(笑=dict(ParamEyeLOpen=(0,'Multiply'),ParamEyeROpen=(0,'Multiply'),ParamEyeLSmile=1,ParamEyeRSmile=1,ParamMouthForm=1,ParamMouthOpenY=.85),生气=dict(ParamBrowLForm=-1,ParamBrowRForm=-1,ParamBrowLY=-.5,ParamBrowRY=-.5,ParamMouthForm=-1),困扰=dict(ParamBrowLForm=1,ParamBrowRForm=1,ParamMouthForm=-.6),害羞=dict(ParamCheek=1,ParamBrowLForm=.7,ParamBrowRForm=.7),惊讶=dict(ParamBrowLY=1,ParamBrowRY=1,ParamMouthOpenY=.6,ParamMouthForm=-.5),眨眼=dict(ParamEyeLOpen=(0,'Multiply'),ParamEyeLSmile=1,ParamMouthForm=.8))
 EN=dict(笑='smile',生气='angry',困扰='troubled',害羞='shy',惊讶='surprised',眨眼='wink')
 for n,d in ex.items():J(f'expressions/{EN[n]}.exp3.json',dict(Type='Live2D Expression',FadeInTime=.25,FadeOutTime=.25,Parameters=[dict(Id=k,Value=v[0] if isinstance(v,tuple) else v,Blend=v[1] if isinstance(v,tuple) else 'Add') for k,v in d.items()]))
 def motion(f,dur,cv,loop):
