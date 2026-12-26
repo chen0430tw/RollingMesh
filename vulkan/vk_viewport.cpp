@@ -311,7 +311,7 @@ void createCubeBuffers() {
 // existing raster pipeline draws the whole playable room.
 void buildLevel() {
     // Data-driven: load the scene file. Fall back to the built-in level + models
-    // if the file is missing (see SCENE_FORMAT.md).
+    // if the file is missing (see docs/SCENE_FORMAT.md).
     if(const char* scene=std::getenv("RME_SCENE")) gScenePath=scene;
     rme::SceneDocument document;
     if (rme::readSceneDocument(gScenePath,document) && rme::buildScene(document,gLevel) && !gLevel.renderMesh.vertices.empty()) {
