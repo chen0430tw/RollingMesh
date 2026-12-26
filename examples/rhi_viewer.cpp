@@ -2949,10 +2949,12 @@ int wmain(int argc, wchar_t **argv)
             if(celsOver3dNow&&timeline.celsInPhoto){
                 updateCelOverlay(true);
                 graph.addPass("cels into 撮影",{rme::FrameGraph::write(sceneColor)},[&](CommandList&){c.transition(celOverlay,ResourceState::ShaderRead);Rendering r;r.colors={{hdr,{0,0,0,1},false}};c.beginRendering(r);c.setPipeline(celHdrPipeline);c.setBindings(celOverlayGroup);c.draw(3);c.endRendering();});
-                // and the opaque paint takes over the depth, so the pass below draws neither AO nor
-                // ink lines for the 3D it covers. Half-transparent paint leaves the depth alone.
+                // and the opaque paint takes over the depth, so the 3D it hides is gone from the
+                // picture; the painting's own coverage then keeps the AO and the ink lines off it,
+                // rim included. Half-transparent paint leaves the depth alone and keeps its lines.
                 graph.addPass("cels occlude 3D",{rme::FrameGraph::write(z,ResourceState::DepthWrite)},[&](CommandList&){Rendering r;r.depth=depth;r.clearDepthEnabled=false;c.beginRendering(r);c.setPipeline(celDepthPipeline);c.setBindings(celDepthGroup);c.draw(3);c.endRendering();});
             }
+            scenePost->cels(celsOver3dNow&&timeline.celsInPhoto?celOverlay:rme::rhi::Texture{});
             auto toneSource=aoEnabled?scenePost->addAo(graph,sceneColor,z,camera):sceneColor;
 #ifdef RME_HAS_PARTICLES
             if(sparks)sparks->addPasses(graph,toneSource,aoEnabled?scenePost->output():hdr,z,depth,vp,eye,{0,.7f,0});
