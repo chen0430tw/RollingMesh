@@ -8,6 +8,8 @@ struct CameraState
 {
     Vec3 target{0, .7f, 0};
     float yaw = .78f, pitch = .51f, distance = 12, fov = 1.04719755f;
+    // The nearest view the camera accepts, for values that come from animation keys.
+    CameraState limited() const;
 };
 struct Options
 {

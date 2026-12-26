@@ -1375,7 +1375,8 @@ int wmain(int argc, wchar_t **argv)
                     auto&q=o.placement;if(q.position.x==p.position.x&&q.position.y==p.position.y&&q.position.z==p.position.z&&q.yaw==p.yaw&&q.scale==p.scale)continue;
                     o.placement=p;world.placements.replace(*id,std::move(o));moved=true;
                 }else if(t.target=="camera"){
-                    rme::preview::CameraState s;s.target={value[0],value[1],value[2]};s.yaw=value[3];s.pitch=value[4];s.distance=std::max(.05f,value[5]);s.fov=std::clamp(value[6],.05f,3.f);orbit.set(s);
+                    rme::preview::CameraState s;s.target={value[0],value[1],value[2]};s.yaw=value[3];s.pitch=value[4];s.distance=value[5];s.fov=value[6];
+                    orbit.set(s.limited()); // a key past the camera's range must not end the program
                 }else if(auto li=rme::anime::lightIndex(t.target)){
                     if(size_t(*li)>=lights.lights.size())continue;auto&l=lights.lights[size_t(*li)];
                     rme::Vec3 xyz{value[0],value[1],value[2]};

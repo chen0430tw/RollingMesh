@@ -1,4 +1,5 @@
 #include "rme/platform/OrbitCamera.hpp"
+#include <cmath>
 #include <iostream>
 #include <stdexcept>
 using namespace rme;
@@ -42,6 +43,22 @@ int main()
         check(cam.state().distance >= .15f, "zoom near clamp");
         cam.zoom(-10000);
         check(cam.state().distance <= 1000, "zoom far clamp");
+        // Animation keys may hold any number: limited() brings each one to a view set() accepts.
+        for (float wild : {-1e9f, -1.f, 0.f, .05f, 3.f, 1e9f, INFINITY, NAN})
+        {
+            CameraState k;
+            k.target = {wild, wild, wild};
+            k.yaw = k.pitch = k.distance = k.fov = wild;
+            cam.set(k.limited());
+            check(std::isfinite(cam.eye().x) && cam.state().distance >= .15f, "any key value gives a valid view");
+        }
+        CameraState lens;
+        lens.fov = .04f;
+        check(std::abs(lens.limited().fov * 57.29578f - 5) < 1e-3f, "a too narrow key stops at 5 degrees");
+        lens.fov = .5f;
+        lens.distance = 24;
+        check(lens.limited().fov == .5f && lens.limited().distance == 24 && lens.limited().yaw == lens.yaw,
+              "a view within range is left alone");
         for (auto bad : {"--preview=2", "--preview-pitch=90", "--preview-yaw=nan", "--preview-target=1,2",
                          "--preview-target=1,2,3,4", "--preview-size=10x10", "--preview-size=800x600junk",
                          "--preview-camera=unknown", "--preview-distance=-1"})

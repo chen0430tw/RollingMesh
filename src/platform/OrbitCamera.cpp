@@ -1,4 +1,5 @@
 #include "rme/platform/OrbitCamera.hpp"
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <limits>
@@ -10,6 +11,7 @@ namespace rme::preview
 namespace
 {
 constexpr float pi = std::numbers::pi_v<float>, limit = 89 * pi / 180;
+constexpr float nearest = .15f, farthest = 1000, narrowest = 5 * pi / 180, widest = 120 * pi / 180, reach = 10000;
 void require(bool ok, const char *msg)
 {
     if (!ok)
@@ -34,13 +36,30 @@ void valid(const CameraState &s)
 {
     require(std::isfinite(s.yaw) && std::isfinite(s.pitch) && std::abs(s.pitch) <= limit,
             "camera pitch must be between -89 and 89 degrees");
-    require(std::isfinite(s.distance) && s.distance >= .15f && s.distance <= 1000, "camera distance must be .15..1000");
-    require(std::isfinite(s.fov) && s.fov >= 5 * pi / 180 && s.fov <= 120 * pi / 180,
+    require(std::isfinite(s.distance) && s.distance >= nearest && s.distance <= farthest, "camera distance must be .15..1000");
+    require(std::isfinite(s.fov) && s.fov >= narrowest && s.fov <= widest,
             "camera FOV must be 5..120 degrees");
     for (float x : {s.target.x, s.target.y, s.target.z})
-        require(std::isfinite(x) && std::abs(x) <= 10000, "invalid camera target");
+        require(std::isfinite(x) && std::abs(x) <= reach, "invalid camera target");
 }
 } // namespace
+CameraState CameraState::limited() const
+{
+    CameraState s;
+    auto fit = [](float &to, float from, float low, float high) {
+        if (std::isfinite(from))
+            to = std::clamp(from, low, high);
+    };
+    fit(s.target.x, target.x, -reach, reach);
+    fit(s.target.y, target.y, -reach, reach);
+    fit(s.target.z, target.z, -reach, reach);
+    if (std::isfinite(yaw))
+        s.yaw = yaw;
+    fit(s.pitch, pitch, -limit, limit);
+    fit(s.distance, distance, nearest, farthest);
+    fit(s.fov, fov, narrowest, widest);
+    return s;
+}
 Options Options::character()
 {
     Options o;
