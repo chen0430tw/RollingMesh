@@ -15,7 +15,7 @@ using namespace rhi;
 struct SkinnedRenderer::Impl {
     RenderDevice& d;GltfModel model;Locomotion motion;UploadRing ring;
     Pipeline fill{},outline{},shadow{};Buffer vb{},ib{};std::vector<Texture> textures;std::vector<BindingGroup> groups;
-    LocomotionClips clips;Vec3 position{};float yaw=0;
+    LocomotionClips clips;Vec3 position{};float yaw=0,scale=1;
     struct Range{uint32_t first=0,count=0;float error=0;};
     std::vector<std::vector<Range>> lods;std::vector<unsigned> selected;
     float poseScale=1,poseTranslation=0,radius=0;bool lodEnabled=true;uint64_t drawnTriangles=0;
@@ -54,11 +54,21 @@ SkinnedRenderer::SkinnedRenderer(RenderDevice&d,GltfModel model,const std::strin
 SkinnedRenderer::~SkinnedRenderer()=default;
 void SkinnedRenderer::reset(Vec3 p,float yaw){impl_->position=p;impl_->yaw=yaw;impl_->motion=Locomotion(impl_->clips);std::fill(impl_->selected.begin(),impl_->selected.end(),0);}
 void SkinnedRenderer::update(Vec3 p,float yaw,float speed,float dt){impl_->position=p;impl_->yaw=yaw;impl_->motion.update(speed,dt);}
+void SkinnedRenderer::place(Vec3 p,float yaw,int clip,float time){
+    if(!std::isfinite(yaw)||!std::isfinite(time)||time<0)throw std::invalid_argument("invalid actor pose");
+    impl_->position=p;impl_->yaw=yaw;
+    auto&a=impl_->motion.animation;a.clip=a.target=clip;a.time=a.targetTime=time;a.fade=0;a.blending=false;
+}
+void SkinnedRenderer::setScale(float scale){
+    if(!std::isfinite(scale)||scale<=0)throw std::invalid_argument("actor scale must be positive");
+    impl_->scale=scale;
+}
 void SkinnedRenderer::prepare(GraphicsCommandList&c,const rs::Lighting&lighting,Texture sunDepth,Buffer sunData){
     auto&i=*impl_;for(auto g:i.groups)i.d.destroy(g);i.groups.clear();i.ring.begin();
     std::vector<float> joints(256*16,0);for(int j=0;j<256;++j)for(int k=0;k<4;++k)joints[j*16+k*5]=1;
-    if(!i.model.impl){joints[0]=joints[5]=joints[10]=i.model.fitScale;joints[13]=-i.model.baseOffsetY*i.model.fitScale;}
-    auto&a=i.motion.animation;gltfPoseBlend(i.model,a.time,a.clip,a.targetTime,a.target,a.alpha(),joints.data(),i.model.fitScale,0,-i.model.baseOffsetY*i.model.fitScale,0);
+    float fit=i.model.fitScale*i.scale;
+    if(!i.model.impl){joints[0]=joints[5]=joints[10]=fit;joints[13]=-i.model.baseOffsetY*fit;}
+    auto&a=i.motion.animation;gltfPoseBlend(i.model,a.time,a.clip,a.targetTime,a.target,a.alpha(),joints.data(),fit,0,-i.model.baseOffsetY*fit,0);
     i.poseScale=0;i.poseTranslation=0;for(int j=0;j<i.model.numJoints;++j){auto*m=joints.data()+j*16;float norm=0;for(int col=0;col<3;++col)for(int row=0;row<3;++row)norm+=m[col*4+row]*m[col*4+row];i.poseScale=std::max(i.poseScale,std::sqrt(norm));i.poseTranslation=std::max(i.poseTranslation,length(Vec3{m[12],m[13],m[14]}));}
     auto pose=i.ring.upload(bytes(joints),256);auto light=lighting.data();auto ls=i.ring.upload(bytes(light),256);
     for(auto texture:i.textures){Binding b[]{{0,texture},{1,{},pose.buffer,pose.offset,pose.size},{4,{},ls.buffer,ls.offset,ls.size},{5,sunDepth},{6,{},sunData,0,80}};i.groups.push_back(i.d.createBindings(i.outline,b));i.groups.push_back(i.d.createBindings(i.fill,b));i.groups.push_back(i.d.createBindings(i.shadow,b));}

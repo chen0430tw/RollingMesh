@@ -14,12 +14,20 @@ std::string content(const fs::path& p){std::ifstream f(p,std::ios::binary);retur
 int main(){
     auto folder=fs::temp_directory_path()/("rme_save_"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));fs::create_directory(folder);
     auto scenePath=folder/"scene.rmscene",gamePath=folder/"player.rmesave";
-    {std::ofstream file(scenePath);file<<"spawn -2 4\nfloor 3\nbox 0 2 0 1 2 1 .2 .3 .4 solid\nmodel \"assets/name # one.obj\" 1 2 3 .1 .2 .3\nprop a.dff a.txd 1 2 3 .4 .5 solid\ngimi \"assets/character one.ini\" -3 4 2 90 solid\ngoal 5 6\n";}
+    {std::ofstream file(scenePath);file<<"spawn -2 4\nfloor 3\nbox 0 2 0 1 2 1 .2 .3 .4 solid\nmodel \"assets/name # one.obj\" 1 2 3 .1 .2 .3\nprop a.dff a.txd 1 2 3 .4 .5 solid\ngimi \"assets/character one.ini\" -3 4 2 90 solid\nactor \"cast/Shuji.glb\" -1.5 .5 1.72 160\ngoal 5 6\n";}
     SceneDocument a,b;
-    check(readSceneDocument(scenePath.string(),a)&&a.items.size()==4,"all scene directives and quoted paths parse");
+    check(readSceneDocument(scenePath.string(),a)&&a.items.size()==5,"all scene directives and quoted paths parse");
     check(a.items[1].asset=="assets/name # one.obj","quoted hash is not a comment");
     check(saveSceneDocument(scenePath.string(),a)&&readSceneDocument(scenePath.string(),b),"atomic scene replacement and reload");
-    check(b.items.size()==4&&b.items[3].yawDegrees==90&&b.items[2].solid&&std::fabs(b.items[2].roughness-.5f)<1e-6f,"material/rotation/solid fields round trip");
+    check(b.items.size()==5&&b.items[3].yawDegrees==90&&b.items[2].solid&&std::fabs(b.items[2].roughness-.5f)<1e-6f,"material/rotation/solid fields round trip");
+    // 三渲二: an actor keeps its asset, its place on the floor, its height and which way it faces,
+    // and never becomes level geometry — the viewer gives it a skinned renderer of its own.
+    auto&actor=b.items[4];
+    check(actor.type==SceneItemType::Actor&&actor.asset=="cast/Shuji.glb"&&actor.position.x==-1.5f&&actor.position.z==.5f&&
+          std::fabs(actor.fit-1.72f)<1e-6f&&actor.yawDegrees==160,"actor round trips through save and load");
+    {SceneDocument only;only.floorY=0;only.items.push_back(actor);Level empty;
+     check(buildScene(only,empty)&&empty.renderMesh.triangles.empty()&&empty.props.empty()&&empty.colliders.empty(),
+           "an actor adds no level geometry");}
     auto previous=content(scenePath);a.items[0].halfExtent.x=-1;
     check(!saveSceneDocument(scenePath.string(),a)&&content(scenePath)==previous,"invalid scene cannot overwrite prior file");
     {std::ofstream f(scenePath);f<<"floor 7\nbox broken\n";}

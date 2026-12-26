@@ -316,7 +316,7 @@ public:
         editorScene=true;options.validate();streamOptions=options;interestSchedule=rme::time::DistanceSchedule(options.updateInterval,options.lookahead);
         rme::SceneDocument document;if(!rme::readSceneDocument(path,document))throw std::runtime_error("无法读取编辑场景: "+path);
         loadBackground(path);auto jobs=std::make_shared<std::vector<rme::SceneItem>>();std::vector<rme::Vec3> centers;
-        for(auto&item:document.items)if(item.type!=rme::SceneItemType::Box){auto id=sceneActor(item,document.floorY);if(options.enabled){jobActors[jobs->size()]=id;jobs->push_back(item);centers.push_back(item.position);}else {try{auto data=rme::stream::loadAsset(item,document.floorY);Batch batch;batch.owner=id;add(batch,data.model,data.images,data.toon,data.metallic,data.roughness);resident.emplace(resident.size(),std::move(batch));sceneBounds(id,data);}catch(const std::exception&e){std::cerr<<"[asset] "<<e.what()<<std::endl;}}}
+        for(auto&item:document.items)if(item.type!=rme::SceneItemType::Box&&item.type!=rme::SceneItemType::Actor){auto id=sceneActor(item,document.floorY);if(options.enabled){jobActors[jobs->size()]=id;jobs->push_back(item);centers.push_back(item.position);}else {try{auto data=rme::stream::loadAsset(item,document.floorY);Batch batch;batch.owner=id;add(batch,data.model,data.images,data.toon,data.metallic,data.roughness);resident.emplace(resident.size(),std::move(batch));sceneBounds(id,data);}catch(const std::exception&e){std::cerr<<"[asset] "<<e.what()<<std::endl;}}}
         if(options.enabled){stream=std::make_unique<rme::stream::AssetStream>(centers,options,[jobs,floor=document.floorY](size_t id){return rme::stream::loadAsset(jobs->at(id),floor);});std::cout<<"[stream] assets="<<jobs->size()<<" gpu_budget="<<options.gpuBudget<<" ready_budget="<<options.readyBudget<<std::endl;}
         std::cout<<"[editor-scene] selectable_models="<<placements.objects().size()<<std::endl;
     }
@@ -967,6 +967,27 @@ int wmain(int argc, wchar_t **argv)
         rme::Vec3 characterPosition{gameplayScene.spawn.x,gameplayScene.floorY+.03f,gameplayScene.spawn.y},locomotionVelocity{};float characterYaw=0;
         if(resumed){characterPosition=resumed->player;characterYaw=resumed->yaw;}
         if(!characterAsset.empty()&&!networkOptions.enabled){character=std::make_unique<PlayCharacter>(*d,characterAsset,runtimeShaderDirectory,characterClips);character->setLodEnabled(lodEnabled);}
+        // 三渲二演员: every `actor` in the scene is a skinned glTF figure the timeline poses.
+        // They stand on the floor, take the toon shading, the ink lines and 撮影 like the rest
+        // of the picture, and hold their pose until a key says otherwise.
+        struct SceneActor{std::unique_ptr<rme::SkinnedRenderer> skin;std::string name,asset;rme::Vec3 home{};float yaw=0;};
+        std::vector<SceneActor> actors;
+        auto buildActors=[&](const rme::SceneDocument&source){
+            actors.clear();
+            for(auto&item:source.items){
+                if(item.type!=rme::SceneItemType::Actor)continue;
+                SceneActor a;a.asset=item.asset;a.name=rme::editor::utf8(std::filesystem::u8path(item.asset).stem());
+                a.home={item.position.x,source.floorY,item.position.z};a.yaw=item.yawDegrees;
+                try{
+                    a.skin=std::make_unique<rme::SkinnedRenderer>(*d,item.asset,runtimeShaderDirectory);
+                    a.skin->setScale(std::max(.01f,item.fit)/1.8f);
+                    a.skin->place(a.home,a.yaw*3.14159265f/180.f,0,0);
+                }catch(const std::exception&e){std::cerr<<"[actor] "<<item.asset<<": "<<e.what()<<std::endl;continue;}
+                std::cout<<"[actor] "<<actors.size()<<' '<<a.name<<" clips="<<a.skin->model().animCount<<" joints="<<a.skin->model().numJoints<<std::endl;
+                actors.push_back(std::move(a));
+            }
+        };
+        if(!networkOptions.enabled)buildActors(gameplayScene);
 #ifdef RME_HAS_PHYSICS
         std::unique_ptr<rme::physics::World> physics;
         auto makePlayPhysics=[&](const rme::SceneDocument&source,rme::Vec3 feet){auto candidate=std::make_unique<rme::physics::World>();uint64_t id=1;bool floor=false;
@@ -1363,6 +1384,13 @@ int wmain(int argc, wchar_t **argv)
                     l.intensity=std::max(0.f,value[6]);lit=true;
                 }
                 else if(auto bi=rme::anime::boneIndex(t.target)){bones.push_back({unsigned(*bi),{value[0],value[1],value[2]}});}
+                else if(auto ai=rme::anime::actorIndex(t.target)){
+                    if(size_t(*ai)>=actors.size()||!actors[size_t(*ai)].skin)continue;
+                    auto&a=actors[size_t(*ai)];
+                    try{a.skin->place({value[0],gameplayScene.floorY,value[1]},value[2]*3.14159265f/180.f,
+                                      int(std::lround(value[3])),std::max(0.f,value[4]));}
+                    catch(const std::exception&e){std::cerr<<"[actor] "<<a.name<<": "<<e.what()<<std::endl;}
+                }
 #ifdef RME_HAS_MMD
                 else if(t.target.starts_with("morph:")&&mmdModel){int m=mmdModel->findMorph(t.target.substr(6));if(m>=0)mmdModel->setMorph(uint32_t(m),std::clamp(value[0],0.f,1.f));}
 #endif
@@ -1583,7 +1611,7 @@ int wmain(int argc, wchar_t **argv)
             case A::AnimeTrack:return "动画轨道";case A::AnimeSettings:return "时间轴设置";case A::AnimeStyle:return "动漫渲染";case A::AnimeOptions:return "动画选项";
             case A::AnimeMode2D:return "2D 作画模式";case A::AnimeLook:return "动漫风格 / 撮影";case A::AnimeExpose:return "律表曝光";case A::AnimeLayer:return "新建赛璐璐层";
             case A::AnimeMaterial:return a.extra=="clear"?"清除物件色指定":"物件色指定";case A::AnimePalette:return "色指定表改色";
-            case A::AnimeStylePreset:return "画风预设";
+            case A::AnimeStylePreset:return "画风预设";case A::AnimeActorTracks:return "演员轨道";
             case A::AnimeMorph:return a.second!=0?"表情关键帧":nullptr;default:return nullptr;}};
         auto animeAction=[&](const rme::gui::Action&action)->bool{
             using A=rme::gui::ActionType;
@@ -1687,6 +1715,21 @@ int wmain(int argc, wchar_t **argv)
                 auto name=action.text;if(name.empty()||name.size()>64||name.find_first_of("\\/:*?\"<>|")!=std::string::npos)throw std::invalid_argument("层名不能为空，也不能含 \\ / : * ? \" < > |");
                 if(timeline.find("cel:"+name)>=0)throw std::invalid_argument("已有同名层："+name);
                 rme::anime::Track t;t.name=name;t.target="cel:"+name;timeline.tracks.insert(timeline.tracks.begin(),t);edited("layer add "+name);break;}
+            case A::AnimeActorTracks:{
+                // 三渲二: one track per actor, keyed on this frame where the scene stands it.
+                if(timeline.mode2d)throw std::runtime_error("2D 作画模式里没有 3D 演员");
+                if(actors.empty())throw std::invalid_argument("场景里没有演员：在场景文件里写 actor \"角色.glb\" x z 高度 朝向");
+                int added=0;
+                for(size_t k=0;k<actors.size();++k){
+                    auto target=rme::anime::actorTarget(unsigned(k));
+                    if(timeline.find(target)>=0)continue;
+                    auto i=timeline.ensure(target,actors[k].name);
+                    timeline.put(i,{frame,rme::anime::Ease::Linear,{actors[k].home.x,actors[k].home.z,actors[k].yaw,0,0}});
+                    ++added;
+                }
+                if(!added)throw std::invalid_argument("每个演员都已经有轨道了");
+                edited("actor tracks="+std::to_string(added));
+                gui->feedback("已为 "+std::to_string(added)+" 位演员建立轨道");break;}
             case A::AnimeExpose:{
                 auto target="cel:"+action.text;if(!rme::anime::isCel(target))throw std::invalid_argument("请先选一个赛璐璐层");
                 int number=int(action.second);if(action.second!=std::floor(action.second)||number<-1||number>9999)throw std::invalid_argument("原画编号需要 0–9999");
@@ -2811,6 +2854,7 @@ int wmain(int argc, wchar_t **argv)
             world.prepare(c);
             if(stackOptions.enabled&&stacks)stacks->prepare(c);
             if(character)character->prepare(c,world.lights,world.sunTexture,world.sunBuffer);
+            for(auto&a:actors)if(a.skin)a.skin->prepare(c,world.lights,world.sunTexture,world.sunBuffer);
             if (networkView) networkView->prepare(c, networkPlayers, networkClient->id());
 
 #ifdef RME_HAS_MMD
@@ -2840,6 +2884,7 @@ int wmain(int argc, wchar_t **argv)
                  output = graph.importTexture("LDR", ldr), swap = graph.importTexture("swapchain", f.color);
             auto shadow=graph.importTexture("directional shadow map",world.sunTexture);
             graph.addPass("directional sun shadow",{rme::FrameGraph::write(shadow,ResourceState::DepthWrite)},[&](CommandList&){Rendering r;r.depth=world.sunTexture;c.beginRendering(r);world.renderSun(c);if(world.sunEnabled&&character)character->drawShadow(c,world.sun.matrix);
+                if(world.sunEnabled)for(auto&a:actors)if(a.skin)a.skin->drawShadow(c,world.sun.matrix);
 #ifdef RME_HAS_MMD
                 if(world.sunEnabled&&mmdRenderer)mmdRenderer->drawShadow(c,world.sun.matrix);
 #endif
@@ -2865,6 +2910,7 @@ int wmain(int argc, wchar_t **argv)
                               if(stackOptions.enabled&&stacks)for(auto&o:world.placements.objects())if(o.kind=="model"&&o.id!=world.volumeTarget)
                                   stacks->draw(c,vp,world.stackKey(o,stackOptions),o.placement.position,o.placement.yaw,o.placement.scale,stackOptions.shade);
                               if(character)character->draw(c,vp,eye,float(h)/(2*std::tan(view.fov*.5f)));
+                              for(auto&a:actors)if(a.skin)a.skin->draw(c,vp,eye,float(h)/(2*std::tan(view.fov*.5f)));
                               if (networkView) networkView->draw(c, vp, eye);
                               c.endRendering();
                           });
@@ -2986,6 +3032,7 @@ int wmain(int argc, wchar_t **argv)
             if(animeExport.active&&!animeExport.cpu2d&&!playing)captureAnimeFrame(shownTexture,w,h);
             {auto now=std::chrono::steady_clock::now();rate.worst=std::max(rate.worst,std::chrono::duration<double,std::milli>(now-rate.last).count());rate.last=now;++rate.frames;}
             if(character)character->submitted(ticket);
+            for(auto&a:actors)if(a.skin)a.skin->submitted(ticket);
             if(volumeRenderer)volumeRenderer->submitted(ticket);
             if (networkView) networkView->submitted(ticket);
 #ifdef RME_HAS_PARTICLES

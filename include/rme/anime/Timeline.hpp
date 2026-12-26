@@ -44,6 +44,9 @@ struct Key {
 //   "light:<n>"     scene light n (0-based): x y z (direction when directional), r g b, intensity
 //   "cel:<layer>"   2D cel layer: drawing number exposed (0 = blank); always held, never tweened
 //   "camera2d"      2D camera work: pan x, pan y (paper pixels), zoom, rotation (degrees)
+//   "actor:<n>"     三渲二 actor n of the scene (0-based): x, z, yaw in degrees, clip number
+//                   (stepped, not tweened) and the time in that clip, in seconds. The figure
+//                   stands on the floor, so a cut renders the same pose every time.
 //   "photo"         撮影 effects: glow (透過光), diffusion (ディフュージョン), gradient overlay (パラ)
 struct Track {
   std::string name, target;
@@ -60,6 +63,8 @@ std::optional<uint64_t> objectId(std::string_view target);
 std::optional<int> lightIndex(std::string_view target);
 std::string boneTarget(unsigned bone);
 std::optional<int> boneIndex(std::string_view target);
+std::string actorTarget(unsigned actor);
+std::optional<int> actorIndex(std::string_view target);
 bool isCel(std::string_view target);
 std::string celLayer(std::string_view target); // name after "cel:"
 bool isPegbar(std::string_view target);

@@ -66,6 +66,9 @@ bool readSceneDocument(const std::string& path,SceneDocument& out) {
             } else if(command=="prop") {
                 item.type=SceneItemType::Prop;
                 row>>std::quoted(item.asset)>>std::quoted(item.texture)>>item.position.x>>item.position.z>>item.fit>>item.metallic>>item.roughness;
+            } else if(command=="actor") {
+                item.type=SceneItemType::Actor;
+                row>>std::quoted(item.asset)>>item.position.x>>item.position.z>>item.fit>>item.yawDegrees;
             } else if(command=="gimi") {
                 item.type=SceneItemType::Gimi;
                 row>>std::quoted(item.asset)>>item.position.x>>item.position.z>>item.fit>>item.yawDegrees;
@@ -96,12 +99,12 @@ bool saveSceneDocument(const std::string& path,const SceneDocument& scene) {
         if(item.type==SceneItemType::Box)
             text<<"box "<<item.position.x<<' '<<item.position.y<<' '<<item.position.z<<' '<<item.halfExtent.x<<' '<<item.halfExtent.y<<' '<<item.halfExtent.z<<' '<<item.color.r<<' '<<item.color.g<<' '<<item.color.b;
         else {
-            text<<(item.type==SceneItemType::Model?"model ":item.type==SceneItemType::Prop?"prop ":"gimi ")<<std::quoted(item.asset)<<' ';
+            text<<(item.type==SceneItemType::Model?"model ":item.type==SceneItemType::Prop?"prop ":item.type==SceneItemType::Actor?"actor ":"gimi ")<<std::quoted(item.asset)<<' ';
             if(item.type==SceneItemType::Prop)text<<std::quoted(item.texture)<<' ';
             text<<item.position.x<<' '<<item.position.z<<' '<<item.fit;
             if(item.type==SceneItemType::Model)text<<' '<<item.color.r<<' '<<item.color.g<<' '<<item.color.b;
             if(item.type==SceneItemType::Prop)text<<' '<<item.metallic<<' '<<item.roughness;
-            if(item.type==SceneItemType::Gimi)text<<' '<<item.yawDegrees;
+            if(item.type==SceneItemType::Gimi||item.type==SceneItemType::Actor)text<<' '<<item.yawDegrees;
         }
         if(item.solid)text<<" solid";text<<'\n';
     }
@@ -116,6 +119,8 @@ bool buildScene(const SceneDocument& scene,Level& out) {
         if(item.type==SceneItemType::Box) {
             appendBox(level.renderMesh,item.position,item.halfExtent,item.color);
             if(item.solid)level.colliders.push_back({item.position-item.halfExtent,item.position+item.halfExtent});
+        } else if(item.type==SceneItemType::Actor) {
+            continue; // 三渲二 actors are skinned figures, not level geometry
         } else if(item.type==SceneItemType::Model) {
             Mesh mesh=loadModelAsset(item.asset);
             if(mesh.vertices.empty()){std::printf("[scene] model missing/empty: %s\n",item.asset.c_str());continue;}

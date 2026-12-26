@@ -250,6 +250,26 @@ int main() {
     auto posed = parseTimeline(timelineText(k));
     auto *row = &posed.tracks[size_t(posed.find("bone:4"))];
     check(row->name == "骨骼 右腕" && row->keys.size() == 2, "bone track round trips");
+    // 三渲二 actors: where the figure stands (x, z), which way it faces, and where it is in
+    // which clip — five values, so a cut renders the same pose every time.
+    check(valueWidth("actor:0") == 5 && valueWidth("actor:12") == 5 && valueWidth("actor:") == 0 &&
+              valueWidth("actor:x") == 0 && valueWidth("actorfoo") == 0,
+          "actor track width");
+    check(actorTarget(2) == "actor:2" && actorIndex("actor:2") == 2 && !actorIndex("actor:-1") &&
+              !actorIndex("actor:12345") && !actorIndex("bone:2"),
+          "actor target names");
+    auto cast = k.ensure("actor:1", "四五");
+    k.put(cast, {0, Ease::Linear, {-1.5f, .5f, 180, 0, 0}});
+    k.put(cast, {23, Ease::Linear, {1.5f, .5f, 90, 0, 1.03f}});
+    k.validate();
+    auto staged = parseTimeline(timelineText(k));
+    auto *walker = &staged.tracks[size_t(staged.find("actor:1"))];
+    check(walker->name == "四五" && walker->keys.size() == 2 && walker->keys[1].value.size() == 5 &&
+              std::fabs(walker->keys[1].value[4] - 1.03f) < 1e-5f,
+          "actor track round trips");
+    auto midway = staged.sample(*walker, 11.5);
+    check(midway && std::fabs((*midway)[0] - 0) < 1e-4f && std::fabs((*midway)[4] - .515f) < 1e-3f,
+          "an actor tweens across the cut");
     auto mid = posed.sample(*row, 6);
     check(mid && mid->size() == 3 && near((*mid)[0], 15) && near((*mid)[1], -7.5f) && near((*mid)[2], 2.5f),
           "bone rotation eases between its keys");

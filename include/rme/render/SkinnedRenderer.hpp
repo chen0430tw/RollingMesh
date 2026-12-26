@@ -14,6 +14,11 @@ public:
     ~SkinnedRenderer();
     void reset(Vec3 position,float yaw);
     void update(Vec3 position,float yaw,float actualSpeed,float dt);
+    // 三渲二: the timeline owns the pose. Stand the figure where it is wanted and show one
+    // clip at one time, with no locomotion and no crossfade, so a frame rendered twice is
+    // the same frame. `scale` is a multiple of the model's own fit (about 1.8 units tall).
+    void place(Vec3 position,float yaw,int clip,float time);
+    void setScale(float scale);
     void prepare(rhi::GraphicsCommandList&,const rs::Lighting&,rhi::Texture sunDepth,rhi::Buffer sunData);
     void drawShadow(rhi::GraphicsCommandList&,const float* vp);
     void draw(rhi::GraphicsCommandList&,const float* vp,Vec3 eye,float projectionPixels=600);

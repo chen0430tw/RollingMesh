@@ -12,7 +12,9 @@ namespace rme {
 //
 // Model paths inside the scene are resolved relative to the current working
 // directory (run the viewer from the project root / the dir that holds assets/).
-enum class SceneItemType { Box, Model, Prop, Gimi };
+// Actor: a skinned glTF figure the anime timeline poses (三渲二). It is not part of the
+// level mesh — the viewer gives each one its own skinned renderer.
+enum class SceneItemType { Box, Model, Prop, Gimi, Actor };
 struct SceneItem {
     SceneItemType type=SceneItemType::Box;
     Vec3 position{},halfExtent{.5f,.5f,.5f}; // non-box models use x/z and rest on floorY
